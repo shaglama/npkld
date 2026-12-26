@@ -16,23 +16,11 @@
       "type": "string",
       "enum": [
         "StaticExec",
+        "StaticPie",
         "DynamicExec",
         "PieExec",
         "SharedDso",
         "FlatBinary"
-      ]
-    },
-    "SymRank": {
-      "type": "string",
-      "enum": [
-        "Unseen",
-        "UndefinedWeak",
-        "UndefinedStrong",
-        "LazyArchive",
-        "SharedDef",
-        "WeakDef",
-        "CommonDef",
-        "StrongDef"
       ]
     },
     "TlsRelaxKind": {
@@ -50,8 +38,6 @@
       "additionalProperties": false,
       "required": [
         "linkerVersion",
-        "outputFile",
-        "linkMode",
         "exitCode",
         "diagnostics"
       ],
@@ -80,9 +66,6 @@
             "required": [
               "code",
               "severity",
-              "objectFile",
-              "section",
-              "offset",
               "message"
             ],
             "properties": {
@@ -93,21 +76,32 @@
               "severity": {
                 "$ref": "#/$defs/DiagSeverity"
               },
-              "objectFile": {
-                "type": "string",
-                "minLength": 1
-              },
-              "section": {
-                "type": "string",
-                "minLength": 1
-              },
-              "offset": {
-                "type": "integer",
-                "minimum": 0
-              },
               "message": {
                 "type": "string",
                 "minLength": 1
+              },
+              "place": {
+                "$ref": "#/$defs/PlaceV1"
+              },
+              "related": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "what",
+                    "place"
+                  ],
+                  "properties": {
+                    "what": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "place": {
+                      "$ref": "#/$defs/PlaceV1"
+                    }
+                  }
+                }
               }
             }
           }
@@ -181,15 +175,143 @@
             },
             "hash_style": {
               "type": "string",
-              "enum": [
-                "gnu",
-                "sysv",
-                "both"
-              ]
+              "const": "gnu"
+            }
+          }
+        }
+      }
+    },
+    "DefKind": {
+      "type": "string",
+      "enum": [
+        "None",
+        "SharedDef",
+        "WeakDef",
+        "CommonDef",
+        "StrongDef"
+      ]
+    },
+    "PlaceV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "member": {
+          "type": "string",
+          "minLength": 1
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ElfAuditReportV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auditVersion",
+        "output",
+        "outputSha256",
+        "linkMode",
+        "arguments",
+        "checks"
+      ],
+      "properties": {
+        "auditVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "linkMode": {
+          "$ref": "#/$defs/LinkMode"
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "result",
+              "examined"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "Mapping",
+                  "Sections",
+                  "Relro",
+                  "Exports",
+                  "GnuHash",
+                  "DynamicTags",
+                  "Relocations",
+                  "UnwindTable"
+                ]
+              },
+              "result": {
+                "type": "string",
+                "enum": [
+                  "Passed",
+                  "Failed",
+                  "NotRun",
+                  "DoesNotApply"
+                ]
+              },
+              "examined": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
             }
           }
         }
       }
     }
-  }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/DiagnosticReportV1"
+    },
+    {
+      "$ref": "#/$defs/ElfAuditReportV1"
+    },
+    {
+      "$ref": "#/$defs/WorkspaceConfigV1"
+    }
+  ],
+  "$comment": "$id is a name and not an address that can be fetched."
 }

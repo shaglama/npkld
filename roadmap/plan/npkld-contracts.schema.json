@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nitpick.dev/schemas/npkld-contracts.schema.json",
+  "title": "npkld Contracts Schema v1",
+  "$defs": {
+    "DiagSeverity": {
+      "type": "string",
+      "enum": [
+        "Note",
+        "Warning",
+        "Error",
+        "Fatal"
+      ]
+    },
+    "LinkMode": {
+      "type": "string",
+      "enum": [
+        "StaticExec",
+        "DynamicExec",
+        "PieExec",
+        "SharedDso",
+        "FlatBinary"
+      ]
+    },
+    "SymRank": {
+      "type": "string",
+      "enum": [
+        "Unseen",
+        "UndefinedWeak",
+        "UndefinedStrong",
+        "LazyArchive",
+        "SharedDef",
+        "WeakDef",
+        "CommonDef",
+        "StrongDef"
+      ]
+    },
+    "TlsRelaxKind": {
+      "type": "string",
+      "enum": [
+        "TlsNone",
+        "GdToLe",
+        "GdToIe",
+        "LdToLe",
+        "IeToLe"
+      ]
+    },
+    "DiagnosticReportV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "linkerVersion",
+        "outputFile",
+        "linkMode",
+        "exitCode",
+        "diagnostics"
+      ],
+      "properties": {
+        "linkerVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outputFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "linkMode": {
+          "$ref": "#/$defs/LinkMode"
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "severity",
+              "objectFile",
+              "section",
+              "offset",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "pattern": "^NPKLD-[A-Z]{3}-[0-9]{3}$"
+              },
+              "severity": {
+                "$ref": "#/$defs/DiagSeverity"
+              },
+              "objectFile": {
+                "type": "string",
+                "minLength": 1
+              },
+              "section": {
+                "type": "string",
+                "minLength": 1
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "WorkspaceConfigV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "toolchain",
+        "defaults"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "const": "npkld"
+        },
+        "toolchain": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "llvm",
+            "primary_triple",
+            "datalayout",
+            "z3"
+          ],
+          "properties": {
+            "llvm": {
+              "type": "string",
+              "const": "20.1.8"
+            },
+            "primary_triple": {
+              "type": "string",
+              "const": "x86_64-unknown-linux-gnu"
+            },
+            "datalayout": {
+              "type": "string",
+              "minLength": 10
+            },
+            "z3": {
+              "type": "string",
+              "const": "4.16.0"
+            }
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "page_size",
+            "relro",
+            "bind_now",
+            "noexecstack",
+            "hash_style"
+          ],
+          "properties": {
+            "page_size": {
+              "type": "integer",
+              "const": 4096
+            },
+            "relro": {
+              "type": "boolean"
+            },
+            "bind_now": {
+              "type": "boolean"
+            },
+            "noexecstack": {
+              "type": "boolean"
+            },
+            "hash_style": {
+              "type": "string",
+              "enum": [
+                "gnu",
+                "sysv",
+                "both"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

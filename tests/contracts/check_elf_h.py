@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Check every ELF64 constant in src/contracts/elf_raw.npk against /usr/include/elf.h (WP-03)."""
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ELF_RAW = ROOT / "src/contracts/elf_raw.npk"
+
+# Map elf_raw names that differ in casing from /usr/include/elf.h
+ALIASES = {
+    "SHT_GNU_VERDEF": "SHT_GNU_verdef",
+    "SHT_GNU_VERNEED": "SHT_GNU_verneed",
+    "SHT_GNU_VERSYM": "SHT_GNU_versym",
+}
+SKIP = {
+    "ELF64_EHDR_SIZE", "ELF64_PHDR_SIZE", "ELF64_SHDR_SIZE",
+    "ELF64_SYM_SIZE", "ELF64_RELA_SIZE", "ELF64_DYN_SIZE",
+    "VER_NDX_LOCAL", "VER_NDX_GLOBAL", "VER_NDX_HIDDEN",
+}
+
+def parse_npk_val(raw: str) -> int:
+    raw = raw.strip()
+    m = re.match(r"^0([0-9A-Fa-f]+)hexu(?:8|16|32|64)$", raw)
+    if m:
+        return int(m.group(1), 16)
+    m = re.match(r"^([0-9]+)u(?:8|16|32|64)$", raw)
+    if m:
+        return int(m.group(1), 10)
+    raise ValueError(f"cannot parse npk literal: {raw}")
+
+consts = []
+for line in ELF_RAW.read_text().splitlines():
+    m = re.match(r"^\s*pub fixed \w+:([A-Z0-9_]+)\s*=\s*([^;]+);", line)
+    if not m:
+        continue
+    name, val = m.group(1), parse_npk_val(m.group(2))
+    if name in SKIP:
+        continue
+    consts.append((name, ALIASES.get(name, name), val))
+
+assert len(consts) >= 100, f"expected >=100 constants, got {len(consts)}"
+
+c_lines = ["#include <elf.h>", "#include <stdio.h>", "#include <stdint.h>", "int main(void) {", "int bad = 0;"]
+for npk_name, c_name, val in consts:
+    c_lines.append(
+        f'if ((uint64_t)({c_name}) != (uint64_t){val}ULL) {{ '
+        f'fprintf(stderr, "MISMATCH {npk_name}: npk=%llu elf.h=%llu\\n", '
+        f'(unsigned long long){val}ULL, (unsigned long long)(uint64_t)({c_name})); bad = 1; }}'
+    )
+# Also check struct sizes against Elf64_* types
+c_lines.extend([
+    'if (sizeof(Elf64_Ehdr) != 64) bad = 1;',
+    'if (sizeof(Elf64_Phdr) != 56) bad = 1;',
+    'if (sizeof(Elf64_Shdr) != 64) bad = 1;',
+    'if (sizeof(Elf64_Sym)  != 24) bad = 1;',
+    'if (sizeof(Elf64_Rela) != 24) bad = 1;',
+    'if (sizeof(Elf64_Dyn)  != 16) bad = 1;',
+    'return bad; }',
+])
+
+with tempfile.TemporaryDirectory(prefix="npkld-elfh-") as td:
+    c_file = Path(td) / "check.c"
+    exe = Path(td) / "check"
+    c_file.write_text("\n".join(c_lines) + "\n")
+    subprocess.run(["gcc", "-Wall", "-Werror", str(c_file), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+print(f"elf_raw.npk check pass: {len(consts)} constants + 6 Elf64 struct sizes match /usr/include/elf.h")

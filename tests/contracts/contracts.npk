@@ -1,0 +1,79 @@
+// Contract smoke test: instantiates every shared type in WP-01..WP-04 and
+// verifies diagnostic code formatting and Session initialization.
+
+mod:contracts;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/contracts/handles.npk".*;
+use "../../src/contracts/elf64_spec.npk".*;
+use "../../src/contracts/diag_catalog.npk".*;
+use "../../src/contracts/elf_raw.npk".*;
+use "../../src/contracts/ir_link.npk".*;
+use "../../src/contracts/session.npk".*;
+
+error:E9;
+
+func:str_eq = bool(string:a, string:b) never fails {
+    if (a.len != b.len) { pass false; }
+    for (int64:i in 0i64...a.len) {
+        if (a.ptr[i] != b.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    Session:s = raw session_init();
+    if (s.opts.max_page_size != 4096u64) { exit 1i32; }
+    if (!s.opts.relro || !s.opts.bind_now || s.opts.execstack) { exit 2i32; }
+    if (s.strings.count != 1i64) { exit 3i32; }
+
+    // Verify canonical diagnostic codes named in the plan docs.
+    if (!(raw str_eq(raw diag_code_str(SYM_DUPLICATE), "NPKLD-SYM-001"))) { exit 4i32; }
+    if (!(raw str_eq(raw diag_code_str(REL_OVERFLOW), "NPKLD-REL-004"))) { exit 5i32; }
+    if (!(raw str_eq(raw diag_code_str(TLS_BAD_SEQ), "NPKLD-TLS-002"))) { exit 6i32; }
+    if (!(raw str_eq(raw diag_code_str(ARC_DUP_MEMBER), "NPKLD-ARC-010"))) { exit 7i32; }
+    if (!(raw str_eq(raw diag_code_str(LAY_EXEC_STACK), "NPKLD-LAY-020"))) { exit 8i32; }
+    if (!(raw str_eq(raw diag_code_str(EHF_UNSUPPORTED_AUG), "NPKLD-EHF-003"))) { exit 9i32; }
+
+    // Verify all 13 handle sentinels are 0.
+    if (NO_FILE.i != 0i64 || NO_SEC.i != 0i64 || NO_SYM.i != 0i64 ||
+        NO_RELOC.i != 0i64 || NO_OUT_SEC.i != 0i64 || NO_PHDR.i != 0i64 ||
+        NO_GOT_SLOT.i != 0i64 || NO_PLT_SLOT.i != 0i64 || NO_MERGE_FRAG.i != 0i64 ||
+        NO_GROUP.i != 0i64 || NO_STR.i != 0i64 || NO_DIAG.i != 0i64 || NO_FDE.i != 0i64) {
+        exit 10i32;
+    }
+
+    // Verify ELF64 helper bit packing.
+    if ((raw elf64_st_info(STB_GLOBAL, STT_FUNC)) != 012hexu8) { exit 11i32; }
+    if ((raw elf64_st_bind(012hexu8)) != STB_GLOBAL) { exit 12i32; }
+    if ((raw elf64_st_type(012hexu8)) != STT_FUNC) { exit 13i32; }
+    uint64:ri = raw elf64_r_info(7u32, R_X86_64_PLT32);
+    if ((raw elf64_r_sym(ri)) != 7u32 || (raw elf64_r_type(ri)) != R_X86_64_PLT32) { exit 14i32; }
+
+    NioW:out = raw nio_stdout();
+    nio_line(@out, "contracts: ok") ?! E9;
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                { exit 91i32; },
+        (RequiresViolated)  { exit 92i32; },
+        (IntOverflow)       { exit 93i32; },
+        (OutOfBounds)       { exit 94i32; },
+        (LimitViolated)     { exit 95i32; },
+        (DecreasesViolated) { exit 96i32; },
+        (ShiftRange)        { exit 97i32; },
+        (DivByZero)         { exit 98i32; },
+        (DivOverflow)       { exit 98i32; },
+        (HeapOom)           { exit 98i32; },
+        (HeapBadRequest)    { exit 98i32; },
+        (Unreachable)       { exit 98i32; },
+        (WildLeak)          { exit 98i32; },
+        (StackExhausted)    { exit 98i32; },
+        (MachineFault)      { exit 98i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

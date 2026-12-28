@@ -1,0 +1,191 @@
+// The seed program for npkld (plan doc 05 section 6, gates AT-01 & AT-02).
+//
+// Proves the pinned toolchain and PORT-01 contracts:
+// - all 25 pairs of doc 02 section 1.2 symbol precedence (`def_combine`),
+// - archive extraction trigger & ELF visibility strictness,
+// - .gnu.hash of "main" (2090499946) and exact bloom mask 0x0000040080000000,
+// - both ends of every range test (fits_i8..fits_u32),
+// - align_up and tls_tp_offset across domain bounds,
+// - relocation classification of all 43 numbers 0..42 (25 accepted, 16 refused, 2 reserved).
+//
+// Prints one line naming what was tested and exits 0; failures exit 81..99
+// (the seed's own codes, outside npkld's CLI exit-code contract).
+
+mod:seed;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/contracts/handles.npk".*;
+use "../../src/contracts/elf64_spec.npk".*;
+use "../../src/contracts/elf_raw.npk".*;
+
+error:E9;
+
+func:check_def_matrix = bool() never fails {
+    // Row 0: cur = None
+    if ((raw def_combine(DefKind.None, DefKind.None)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.None, DefKind.SharedDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.None, DefKind.WeakDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.None, DefKind.CommonDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.None, DefKind.StrongDef)) != DefOutcome.Take) { pass false; }
+    // Row 1: cur = SharedDef
+    if ((raw def_combine(DefKind.SharedDef, DefKind.None)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.SharedDef, DefKind.SharedDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.SharedDef, DefKind.WeakDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.SharedDef, DefKind.CommonDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.SharedDef, DefKind.StrongDef)) != DefOutcome.Take) { pass false; }
+    // Row 2: cur = WeakDef
+    if ((raw def_combine(DefKind.WeakDef, DefKind.None)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.WeakDef, DefKind.SharedDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.WeakDef, DefKind.WeakDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.WeakDef, DefKind.CommonDef)) != DefOutcome.Take) { pass false; }
+    if ((raw def_combine(DefKind.WeakDef, DefKind.StrongDef)) != DefOutcome.Take) { pass false; }
+    // Row 3: cur = CommonDef
+    if ((raw def_combine(DefKind.CommonDef, DefKind.None)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.CommonDef, DefKind.SharedDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.CommonDef, DefKind.WeakDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.CommonDef, DefKind.CommonDef)) != DefOutcome.MergeCommon) { pass false; }
+    if ((raw def_combine(DefKind.CommonDef, DefKind.StrongDef)) != DefOutcome.Take) { pass false; }
+    // Row 4: cur = StrongDef
+    if ((raw def_combine(DefKind.StrongDef, DefKind.None)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.StrongDef, DefKind.SharedDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.StrongDef, DefKind.WeakDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.StrongDef, DefKind.CommonDef)) != DefOutcome.Keep) { pass false; }
+    if ((raw def_combine(DefKind.StrongDef, DefKind.StrongDef)) != DefOutcome.DuplicateError) { pass false; }
+
+    // Archive extraction trigger: weak ref alone never extracts; strong ref with None def + candidate does.
+    RefFlags:r_weak = RefFlags{ bits: REF_WEAK_OBJ };
+    RefFlags:r_strong = RefFlags{ bits: REF_STRONG_OBJ };
+    RefFlags:r_both = raw ref_union(r_weak, r_strong);
+    if (raw should_extract_archive(r_weak, DefKind.None, true)) { pass false; }
+    if (!(raw should_extract_archive(r_strong, DefKind.None, true))) { pass false; }
+    if (!(raw should_extract_archive(r_both, DefKind.None, true))) { pass false; }
+    if (raw should_extract_archive(r_strong, DefKind.SharedDef, true)) { pass false; }
+    if (raw should_extract_archive(r_strong, DefKind.CommonDef, true)) { pass false; }
+    if (raw should_extract_archive(r_strong, DefKind.None, false)) { pass false; }
+
+    // ELF visibility strictness: INTERNAL(1) > HIDDEN(2) > PROTECTED(3) > DEFAULT(0).
+    if ((raw strictest_visibility(STV_DEFAULT, STV_PROTECTED)) != STV_PROTECTED) { pass false; }
+    if ((raw strictest_visibility(STV_PROTECTED, STV_HIDDEN)) != STV_HIDDEN) { pass false; }
+    if ((raw strictest_visibility(STV_HIDDEN, STV_INTERNAL)) != STV_INTERNAL) { pass false; }
+    if ((raw strictest_visibility(STV_INTERNAL, STV_DEFAULT)) != STV_INTERNAL) { pass false; }
+    pass true;
+};
+
+func:check_ranges = bool() never fails {
+    // fits_i8: [-128, 127]
+    if (!(raw fits_i8(0u64)) || !(raw fits_i8(127u64)) || (raw fits_i8(128u64))) { pass false; }
+    if (!(raw fits_i8(~0u64 - 127u64)) || (raw fits_i8(~0u64 - 128u64))) { pass false; }
+    // fits_u8: [0, 255]
+    if (!(raw fits_u8(0u64)) || !(raw fits_u8(255u64)) || (raw fits_u8(256u64)) || (raw fits_u8(~0u64))) { pass false; }
+    // fits_i8_or_u8: [-128, 255]
+    if (!(raw fits_i8_or_u8(255u64)) || (raw fits_i8_or_u8(256u64))) { pass false; }
+    if (!(raw fits_i8_or_u8(~0u64 - 127u64)) || (raw fits_i8_or_u8(~0u64 - 128u64))) { pass false; }
+    // fits_i16: [-32768, 32767]
+    if (!(raw fits_i16(32767u64)) || (raw fits_i16(32768u64))) { pass false; }
+    if (!(raw fits_i16(~0u64 - 32767u64)) || (raw fits_i16(~0u64 - 32768u64))) { pass false; }
+    // fits_u16: [0, 65535]
+    if (!(raw fits_u16(65535u64)) || (raw fits_u16(65536u64)) || (raw fits_u16(~0u64))) { pass false; }
+    // fits_i16_or_u16: [-32768, 65535]
+    if (!(raw fits_i16_or_u16(65535u64)) || (raw fits_i16_or_u16(65536u64))) { pass false; }
+    if (!(raw fits_i16_or_u16(~0u64 - 32767u64)) || (raw fits_i16_or_u16(~0u64 - 32768u64))) { pass false; }
+    // fits_i32s: [-2^31, 2^31 - 1]
+    if (!(raw fits_i32s(07FFFFFFFhexu64)) || (raw fits_i32s(080000000hexu64))) { pass false; }
+    if (!(raw fits_i32s(~07FFFFFFFhexu64)) || (raw fits_i32s(~080000000hexu64))) { pass false; }
+    // fits_u32: [0, 2^32 - 1]
+    if (!(raw fits_u32(0FFFFFFFFhexu64)) || (raw fits_u32(0100000000hexu64)) || (raw fits_u32(~0u64))) { pass false; }
+    pass true;
+};
+
+func:check_hash_align_tls = bool() never fails {
+    // .gnu.hash of "main" = 2090499946 (0x7C9A7F6A); shift 26 -> bits 42 & 31 -> 0x0000040080000000.
+    uint32:h = GNU_HASH_INIT;
+    h = raw gnu_hash_step(h, 109u8); // 'm'
+    h = raw gnu_hash_step(h, 97u8);  // 'a'
+    h = raw gnu_hash_step(h, 105u8); // 'i'
+    h = raw gnu_hash_step(h, 110u8); // 'n'
+    if (h != 2090499946u32) { pass false; }
+    uint64:mask = raw gnu_hash_bloom_mask(h, GNU_HASH_SHIFT2);
+    if (mask != 040080000000hexu64) { pass false; }
+
+    // align_up at edges and worked examples (doc 03 section 1).
+    if ((raw align_up(0u64, 1u64)) != 0u64) { pass false; }
+    if ((raw align_up(1u64, 4096u64)) != 4096u64) { pass false; }
+    if ((raw align_up(028D0hexu64, 16u64)) != 028D0hexu64) { pass false; }
+    if ((raw align_up(03AF8hexu64, 64u64)) != 03B00hexu64) { pass false; }
+    if ((raw align_up(ADDR_MAX, 4096u64)) != ADDR_MAX) { pass false; }
+    if ((raw align_up(1u64, ALIGN_MAX)) != ALIGN_MAX) { pass false; }
+
+    // align_vaddr_to_off for doc 03 section 1 worked example:
+    // LOAD 0 ends at 0x700; LOAD 1 starts at off=0x700, min_vaddr=0x1000 -> 0x1700.
+    if ((raw align_vaddr_to_off(01000hexu64, 0700hexu64, 4096u64)) != 01700hexu64) { pass false; }
+    if ((raw align_vaddr_to_off(02000hexu64, 08D0hexu64, 4096u64)) != 028D0hexu64) { pass false; }
+
+    // Variant II TLS offset: memsz=4, align=4, sym at TLS+0 -> TP = -4 (0xFFFFFFFFFFFFFFFC).
+    uint64:tp = raw tls_tp_offset(028D0hexu64, 028D0hexu64, 4u64, 4u64);
+    if (tp != (~0u64 - 3u64)) { pass false; }
+    // Worked example: .tdata=4, .tbss=28, memsz=32 (0x20), align=16 -> tcb_off=32, sym at +0 -> -32.
+    uint64:tp2 = raw tls_tp_offset(028D0hexu64, 028D0hexu64, 32u64, 16u64);
+    if (tp2 != (~0u64 - 31u64)) { pass false; }
+    // memsz=0x2C (44), align=16 -> align_up(44,16)=48, sym at +4 -> 4 - 48 = -44.
+    uint64:tp3 = raw tls_tp_offset(028D4hexu64, 028D0hexu64, 44u64, 16u64);
+    if (tp3 != (~0u64 - 43u64)) { pass false; }
+    pass true;
+};
+
+func:check_reloc_table = bool() never fails {
+    int64:acc = 0i64;
+    int64:ref = 0i64;
+    int64:res = 0i64;
+    uint32:t = 0u32;
+    while (t < 43u32) decreases 43u32 - t {
+        RelocAccept:c = raw reloc_classify(t);
+        if (c == RelocAccept.Accepted) { acc = acc + 1i64; }
+        else if (c == RelocAccept.Refused) { ref = ref + 1i64; }
+        else { res = res + 1i64; }
+        t = t + 1u32;
+    }
+    if (acc != 25i64 || ref != 16i64 || res != 2i64) { pass false; }
+    if ((raw reloc_classify(43u32)) != RelocAccept.Refused) { pass false; }
+    pass true;
+};
+
+// Single pure entry point checked by NIKOS (gate AT-02).
+pub func:seed_checks_hold = bool() never fails {
+    if (!(raw check_def_matrix())) { pass false; }
+    if (!(raw check_ranges())) { pass false; }
+    if (!(raw check_hash_align_tls())) { pass false; }
+    if (!(raw check_reloc_table())) { pass false; }
+    pass true;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    if (!(raw check_def_matrix())) { exit 81i32; }
+    if (!(raw check_ranges())) { exit 82i32; }
+    if (!(raw check_hash_align_tls())) { exit 83i32; }
+    if (!(raw check_reloc_table())) { exit 84i32; }
+    NioW:out = raw nio_stdout();
+    nio_line(@out, "npkld seed: 25 def pairs, 8 range edges, gnu.hash 0x40080000000, align_up/tls, 43 reloc classes") ?! E9;
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                { exit 85i32; },
+        (RequiresViolated)  { exit 86i32; },
+        (IntOverflow)       { exit 87i32; },
+        (OutOfBounds)       { exit 88i32; },
+        (DecreasesViolated) { exit 89i32; },
+        (ShiftRange)        { exit 90i32; },
+        (DivByZero)         { exit 91i32; },
+        (DivOverflow)       { exit 92i32; },
+        (HeapOom)           { exit 93i32; },
+        (HeapBadRequest)    { exit 94i32; },
+        (Unreachable)       { exit 95i32; },
+        (WildLeak)          { exit 96i32; },
+        (StackExhausted)    { exit 97i32; },
+        (MachineFault)      { exit 98i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

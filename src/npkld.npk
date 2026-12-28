@@ -1,0 +1,111 @@
+// npkld — Clean-room System V AMD64 ELF64 static & dynamic linker in Nitpick
+// (plan doc 00 & doc 05 WP-37).
+//
+// Exit codes:
+//   0 — clean link
+//   1 — link error (undefined, duplicate, overflow, textrel, bad input)
+//   2 — CLI usage or file I/O failure
+//   3 — internal npkld invariant defect (failsafe)
+
+mod:npkld;
+
+use "../.nitpick/lib/nio.npk".*;
+use "./contracts/handles.npk".*;
+use "./contracts/elf64_spec.npk".*;
+use "./contracts/diag_catalog.npk".*;
+use "./contracts/ir_link.npk".*;
+use "./contracts/session.npk".*;
+use "./resolve/intern.npk".*;
+use "./io/cursor.npk".*;
+use "./io/diag_json.npk".*;
+use "./driver/cli.npk".*;
+use "./input/elf_reader.npk".*;
+use "./resolve/symtab.npk".*;
+use "./layout/segments.npk".*;
+use "./emit/writer.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    Session:s = raw session_init();
+    List<string>:args = raw list_init::<string>(16i64);
+    for (int64:i in 1i64...argv.len) {
+        string:w = raw str_copy(string_from_bytes(argv[i].ptr, argv[i].len));
+        drop list_push(@args, move(w));
+    }
+
+    if (!(raw parse_cli(@s, @args))) {
+        drop flush_diagnostics(@s, EXIT_USAGE);
+        exit EXIT_USAGE;
+    }
+
+    // Load all input objects.
+    int64:order = 0i64;
+    for (int64:ii in 0i64...s.opts.inputs.count) {
+        InputArg:ia = s.opts.inputs[ii];
+        if (ia.kind != InputArgKind.ArgPath) {
+            discard(raw diag_simple(@s, CLI_LIB_NOT_FOUND, raw str_text(@s, ia.value)));
+            drop flush_diagnostics(@s, EXIT_USAGE);
+            exit EXIT_USAGE;
+        }
+        string:path = raw str_text(@s, ia.value);
+        int64:off = 0i64;
+        int64:len = 0i64;
+        if (!(raw load_file_bytes(@s, path, @off, @len))) {
+            drop flush_diagnostics(@s, EXIT_USAGE);
+            exit EXIT_USAGE;
+        }
+        order = order + 1i64;
+        FileId:fid = raw read_elf_object(@s, ia.value, NO_STR, off, len, order);
+        if (fid.i == 0i64) {
+            drop flush_diagnostics(@s, EXIT_LINK);
+            exit EXIT_LINK;
+        }
+        drop resolve_object_symbols(@s, fid);
+    }
+
+    if (s.error_count > 0i64 || s.fatal_count > 0i64) {
+        drop flush_diagnostics(@s, EXIT_LINK);
+        exit EXIT_LINK;
+    }
+
+    if (!(raw check_unresolved_symbols(@s))) {
+        drop flush_diagnostics(@s, EXIT_LINK);
+        exit EXIT_LINK;
+    }
+
+    uint64:loaded_end = raw layout_static(@s);
+    if (!(raw emit_static_elf(@s, loaded_end))) {
+        int32:ec = EXIT_LINK;
+        if (s.fatal_count > 0i64) { ec = EXIT_USAGE; }
+        drop flush_diagnostics(@s, ec);
+        exit ec;
+    }
+
+    if (s.diags.count > 0i64 || s.opts.json_diag) {
+        drop flush_diagnostics(@s, EXIT_OK);
+    }
+    exit EXIT_OK;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (cursor.ECursorBounds)   { exit EXIT_DEFECT; },
+        (cursor.ECursorOverflow) { exit EXIT_DEFECT; },
+        (RequiresViolated)       { exit EXIT_DEFECT; },
+        (EnsuresViolated)        { exit EXIT_DEFECT; },
+        (IntOverflow)            { exit EXIT_DEFECT; },
+        (OutOfBounds)            { exit EXIT_DEFECT; },
+        (LimitViolated)          { exit EXIT_DEFECT; },
+        (DecreasesViolated)      { exit EXIT_DEFECT; },
+        (ShiftRange)             { exit EXIT_DEFECT; },
+        (DivByZero)              { exit EXIT_DEFECT; },
+        (DivOverflow)            { exit EXIT_DEFECT; },
+        (HeapOom)                { exit EXIT_DEFECT; },
+        (HeapBadRequest)         { exit EXIT_DEFECT; },
+        (Unreachable)            { exit EXIT_DEFECT; },
+        (WildLeak)               { exit EXIT_DEFECT; },
+        (StackExhausted)         { exit EXIT_DEFECT; },
+        (MachineFault)           { exit EXIT_DEFECT; },
+        (*)                      { exit EXIT_DEFECT; }
+    }
+    exit EXIT_DEFECT;
+};

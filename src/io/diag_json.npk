@@ -1,0 +1,219 @@
+// Diagnostic recording, stderr text rendering, and DiagnosticReportV1 JSON
+// serialization (plan doc 00 section 2 & doc 05 WP-07).
+
+mod:diag_json;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+
+pub fixed string:LINKER_VERSION = "0.1.0";
+
+pub func:diag_record = DiagId(Session->:s, int64:code, string:detail, Place:place) never fails {
+    DiagSeverity:sev = raw diag_severity(code);
+    StrId:det_id = raw intern_str(s, detail);
+    int64:idx = s.diags.count + 1i64;
+    Diag:d = Diag{
+        id: DiagId{ i: idx },
+        code: code,
+        severity: sev,
+        detail: det_id,
+        place: place,
+        first_related: s.related_places.count,
+        related_count: 0i64
+    };
+    drop list_push(@s.diags, d);
+    if (sev == DiagSeverity.Fatal) { s.fatal_count = s.fatal_count + 1i64; }
+    else if (sev == DiagSeverity.Error) { s.error_count = s.error_count + 1i64; }
+    else if (sev == DiagSeverity.Warning) { s.warning_count = s.warning_count + 1i64; }
+    pass DiagId{ i: idx };
+};
+
+pub func:diag_add_related = NIL(Session->:s, DiagId:did, string:what, Place:place) never fails {
+    if (did.i <= 0i64 || did.i > s.diags.count) { pass NIL; }
+    StrId:wid = raw intern_str(s, what);
+    drop list_push(@s.related_places, RelatedPlace{ what: wid, place: place });
+    Diag:d = s.diags[did.i - 1i64];
+    d.related_count = d.related_count + 1i64;
+    s.diags[did.i - 1i64] = d;
+    pass NIL;
+};
+
+pub func:diag_simple = DiagId(Session->:s, int64:code, string:detail) never fails {
+    pass raw diag_record(s, code, detail, raw no_place());
+};
+
+pub func:place_has_any = bool(Place:p) pure never fails {
+    pass p.file.i > 0i64 || p.member.i > 0i64 || p.section.i > 0i64 ||
+         p.offset >= 0i64 || p.symbol.i > 0i64;
+};
+
+func:json_escape = string(string:src) never fails {
+    string:out = "\"";
+    for (int64:i in 0i64...src.len) {
+        uint8:b = src.ptr[i];
+        if (b == 34u8)      { out = string_concat(out, "\\\""); }
+        else if (b == 92u8) { out = string_concat(out, "\\\\"); }
+        else if (b == 10u8) { out = string_concat(out, "\\n"); }
+        else if (b == 13u8) { out = string_concat(out, "\\r"); }
+        else if (b == 9u8)  { out = string_concat(out, "\\t"); }
+        else if (b < 32u8)  { out = string_concat(out, "?"); }
+        else {
+            wild int8->:ch = alloc(1i64);
+            ch[0i64] = b =>! int8;
+            out = string_concat(out, string_from_bytes(ch, 1i64));
+            dalloc(ch);
+        }
+    }
+    pass string_concat(out, "\"");
+};
+
+func:format_place_text = string(Session->:s, Place:p) never fails {
+    string:out = "";
+    if (p.file.i > 0i64) {
+        out = raw str_text(s, p.file);
+        if (p.member.i > 0i64) {
+            out = string_concat(out, string_concat("(", string_concat(raw str_text(s, p.member), ")")));
+        }
+    }
+    if (p.section.i > 0i64) {
+        if (out.len > 0i64) { out = string_concat(out, ":"); }
+        out = string_concat(out, raw str_text(s, p.section));
+    }
+    if (p.offset >= 0i64) {
+        out = string_concat(out, string_concat("+0x", int_to_string(p.offset)));
+    }
+    if (p.symbol.i > 0i64) {
+        if (out.len > 0i64) { out = string_concat(out, " "); }
+        out = string_concat(out, string_concat("'", string_concat(raw str_text(s, p.symbol), "'")));
+    }
+    pass out;
+};
+
+func:format_place_json = string(Session->:s, Place:p) never fails {
+    string:out = "{";
+    bool:first = true;
+    if (p.file.i > 0i64) {
+        out = string_concat(out, string_concat("\"file\":", raw json_escape(raw str_text(s, p.file))));
+        first = false;
+    }
+    if (p.member.i > 0i64) {
+        if (!first) { out = string_concat(out, ","); }
+        out = string_concat(out, string_concat("\"member\":", raw json_escape(raw str_text(s, p.member))));
+        first = false;
+    }
+    if (p.section.i > 0i64) {
+        if (!first) { out = string_concat(out, ","); }
+        out = string_concat(out, string_concat("\"section\":", raw json_escape(raw str_text(s, p.section))));
+        first = false;
+    }
+    if (p.offset >= 0i64) {
+        if (!first) { out = string_concat(out, ","); }
+        out = string_concat(out, string_concat("\"offset\":", int_to_string(p.offset)));
+        first = false;
+    }
+    if (p.symbol.i > 0i64) {
+        if (!first) { out = string_concat(out, ","); }
+        out = string_concat(out, string_concat("\"symbol\":", raw json_escape(raw str_text(s, p.symbol))));
+    }
+    pass string_concat(out, "}");
+};
+
+pub func:diag_message = string(Session->:s, Diag:d) never fails {
+    string:base = raw diag_text(d.code);
+    if (d.detail.i > 0i64) {
+        pass string_concat(base, string_concat(": ", raw str_text(s, d.detail)));
+    }
+    pass base;
+};
+
+pub func:format_diags_json = string(Session->:s, int32:exit_code) never fails {
+    string:out = string_concat("{\"linkerVersion\":", raw json_escape(LINKER_VERSION));
+    if (!s.cli_failed) {
+        if (s.opts.output.len > 0i64) {
+            out = string_concat(out, string_concat(",\"outputFile\":", raw json_escape(s.opts.output)));
+        }
+        out = string_concat(out, string_concat(",\"linkMode\":", raw json_escape(raw link_mode_name(s.opts.mode))));
+    }
+    out = string_concat(out, string_concat(",\"exitCode\":", int_to_string(exit_code => int64)));
+    out = string_concat(out, ",\"diagnostics\":[");
+    for (int64:i in 0i64...s.diags.count) {
+        if (i > 0i64) { out = string_concat(out, ","); }
+        Diag:d = s.diags[i];
+        out = string_concat(out, "{\"code\":");
+        out = string_concat(out, raw json_escape(raw diag_code_str(d.code)));
+        out = string_concat(out, ",\"severity\":");
+        out = string_concat(out, raw json_escape(raw severity_name(d.severity)));
+        out = string_concat(out, ",\"message\":");
+        out = string_concat(out, raw json_escape(raw diag_message(s, d)));
+        if (raw place_has_any(d.place)) {
+            out = string_concat(out, ",\"place\":");
+            out = string_concat(out, raw format_place_json(s, d.place));
+        }
+        if (d.related_count > 0i64) {
+            out = string_concat(out, ",\"related\":[");
+            for (int64:r in 0i64...d.related_count) {
+                if (r > 0i64) { out = string_concat(out, ","); }
+                RelatedPlace:rp = s.related_places[d.first_related + r];
+                out = string_concat(out, "{\"what\":");
+                out = string_concat(out, raw json_escape(raw str_text(s, rp.what)));
+                out = string_concat(out, ",\"place\":");
+                out = string_concat(out, raw format_place_json(s, rp.place));
+                out = string_concat(out, "}");
+            }
+            out = string_concat(out, "]");
+        }
+        out = string_concat(out, "}");
+    }
+    pass string_concat(out, "]}\n");
+};
+
+pub func:flush_diagnostics = NIL(Session->:s, int32:exit_code) never fails {
+    NioW:err = raw nio_stderr();
+    if (s.opts.json_diag && s.opts.json_diag_file.len == 0i64) {
+        Result<NIL>:r = nio_put(@err, raw format_diags_json(s, exit_code));
+        if (r.is_error) { }
+        Result<NIL>:e2 = nio_end(@err);
+        if (e2.is_error) { }
+        pass NIL;
+    }
+    for (int64:i in 0i64...s.diags.count) {
+        Diag:d = s.diags[i];
+        string:line = string_concat("npkld: ", raw diag_code_str(d.code));
+        line = string_concat(line, string_concat(" [", string_concat(raw severity_name(d.severity), "] ")));
+        if (raw place_has_any(d.place)) {
+            line = string_concat(line, string_concat(raw format_place_text(s, d.place), ": "));
+        }
+        line = string_concat(line, raw diag_message(s, d));
+        Result<NIL>:r1 = nio_line(@err, line);
+        if (r1.is_error) { }
+        for (int64:r in 0i64...d.related_count) {
+            RelatedPlace:rp = s.related_places[d.first_related + r];
+            string:rline = string_concat("  note: ", raw str_text(s, rp.what));
+            if (raw place_has_any(rp.place)) {
+                rline = string_concat(rline, string_concat(": ", raw format_place_text(s, rp.place)));
+            }
+            Result<NIL>:r2 = nio_line(@err, rline);
+            if (r2.is_error) { }
+        }
+    }
+    Result<NIL>:re = nio_end(@err);
+    if (re.is_error) { }
+    if (s.opts.json_diag && s.opts.json_diag_file.len > 0i64) {
+        Result<cstring>:cp = to_cstring(s.opts.json_diag_file);
+        if (!cp.is_error) {
+            Result<NioW>:fw = nio_create(cp.value, NioEnding.Lf);
+            if (!fw.is_error) {
+                NioW:w = move(fw.value);
+                Result<NIL>:rw = nio_put(@w, raw format_diags_json(s, exit_code));
+                if (rw.is_error) { }
+                Result<NIL>:rc = nio_end(@w);
+                if (rc.is_error) { }
+            }
+        }
+    }
+    pass NIL;
+};

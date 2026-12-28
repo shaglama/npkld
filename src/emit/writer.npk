@@ -1,0 +1,299 @@
+// Final ELF64 writer with atomic temp-file write + rename (PORT-12,
+// plan doc 00 section 2 & doc 05 WP-35).
+
+mod:writer;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../.nitpick/lib/nsys.npk".*;
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+use "../reloc/apply_x64.npk".*;
+
+func:NR_RENAME = int64() pure never fails { pass 82i64; };
+func:NR_UNLINK = int64() pure never fails { pass 87i64; };
+
+func:append_cstr = uint32(List<uint8>->:tab, string:txt) never fails {
+    uint32:off = (tab.count =>! uint32);
+    drop list_reserve(tab, txt.len + 1i64);
+    for (int64:i in 0i64...txt.len) { drop list_push(tab, txt.ptr[i]); }
+    drop list_push(tab, 0u8);
+    pass off;
+};
+
+func:emit_shdr = NIL(List<uint8>->:out, uint32:name, uint32:typ, uint64:flags,
+                     uint64:addr, uint64:off, uint64:size, uint32:link,
+                     uint32:info, uint64:align, uint64:entsize) never fails {
+    drop emit_u32(out, name);
+    drop emit_u32(out, typ);
+    drop emit_u64(out, flags);
+    drop emit_u64(out, addr);
+    drop emit_u64(out, off);
+    drop emit_u64(out, size);
+    drop emit_u32(out, link);
+    drop emit_u32(out, info);
+    drop emit_u64(out, align);
+    drop emit_u64(out, entsize);
+    pass NIL;
+};
+
+// Atomically write `img` to `path` (beside final name + rename) with mode `mode`.
+pub func:write_file_atomic = bool(Session->:s, string:path, List<uint8>->:img, int64:mode) never fails {
+    Result<int64>:rpid = sys(raw SYS_GETPID());
+    int64:pid_num = 0i64;
+    if (!rpid.is_error) { pid_num = rpid.value; }
+    string:tmp = string_concat(path, string_concat(".npkld.tmp.", int_to_string(pid_num)));
+
+    Result<cstring>:ctmp = to_cstring(tmp);
+    if (ctmp.is_error) {
+        discard(raw diag_simple(s, OUT_WRITE, path));
+        pass false;
+    }
+    Result<cstring>:cfinal = to_cstring(path);
+    if (cfinal.is_error) {
+        discard(raw diag_simple(s, OUT_WRITE, path));
+        pass false;
+    }
+
+    int32:ofl = (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC) => int32;
+    uint8->:tp = ctmp.value.ptr =>! uint8->;
+    Result<int64>:rfd = sys(raw SYS_OPENAT(), raw AT_FDCWD(), tp, ofl, mode);
+    if (rfd.is_error) {
+        discard(raw diag_simple(s, OUT_WRITE, path));
+        pass false;
+    }
+    fd:out_fd = (rfd.value =>! int32) =>! fd;
+
+    // Write image in 64 KiB chunks through a single scratch buffer.
+    int64:chunk_cap = 65536i64;
+    wild int8->:buf = alloc(chunk_cap);
+    int64:total = img.count;
+    int64:pos = 0i64;
+    bool:write_ok = true;
+    while (pos < total) decreases total - pos {
+        int64:n = total - pos;
+        if (n > chunk_cap) { n = chunk_cap; }
+        for (int64:i in 0i64...n) {
+            buf[i] = (<-img)[pos + i] =>! int8;
+        }
+        Result<NIL>:rw = nio_write_all(out_fd, buf, n);
+        if (rw.is_error) { write_ok = false; break; }
+        pos = pos + n;
+    }
+    dalloc(buf);
+
+    Result<NIL>:rc = close(out_fd);
+    if (!write_ok || rc.is_error) {
+        Result<int64>:ru = sys(raw NR_UNLINK(), tp);
+        if (ru.is_error) { }
+        discard(raw diag_simple(s, OUT_WRITE, path));
+        pass false;
+    }
+
+    uint8->:fp = cfinal.value.ptr =>! uint8->;
+    Result<int64>:rr = sys(raw NR_RENAME(), tp, fp);
+    if (rr.is_error) {
+        Result<int64>:ru = sys(raw NR_UNLINK(), tp);
+        if (ru.is_error) { }
+        discard(raw diag_simple(s, OUT_RENAME, path));
+        pass false;
+    }
+    pass true;
+};
+
+// Emit static ELF64 executable, apply relocations, and write atomically.
+pub func:emit_static_elf = bool(Session->:s, uint64:loaded_file_end) never fails {
+    // Resolve entry point VMA.
+    StrId:entry_sid = raw intern_str(s, s.opts.entry);
+    SymId:entry_sym = raw sym_find(s, entry_sid);
+    uint64:e_entry = 0u64;
+    if (entry_sym.i > 0i64 && s.symbols[entry_sym.i - 1i64].def != DefKind.None) {
+        e_entry = s.symbols[entry_sym.i - 1i64].final_vaddr;
+    } else {
+        discard(raw diag_simple(s, LAY_NO_ENTRY, s.opts.entry));
+        for (int64:oi in 0i64...s.out_secs.count) {
+            if (s.out_secs[oi].load_idx == 1i64) { e_entry = s.out_secs[oi].vaddr; break; }
+        }
+    }
+
+    // Allocate image buffer sized to loaded_file_end, initialized to zero.
+    int64:init_len = loaded_file_end =>! int64;
+    List<uint8>:img = raw list_init::<uint8>(init_len + 4096i64);
+    drop emit_zeros(@img, init_len);
+
+    // 1. Copy input section bytes into their assigned file offsets.
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || sec.out_sec.i == 0i64 || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) {
+            continue;
+        }
+        OutSec:os = s.out_secs[sec.out_sec.i - 1i64];
+        InputFile:f = s.files[sec.file.i - 1i64];
+        int64:src_base = f.data_off + (sec.sh_offset =>! int64);
+        int64:dst_base = (os.file_off + sec.out_offset) =>! int64;
+        int64:sz = sec.sh_size =>! int64;
+        for (int64:b in 0i64...sz) {
+            img[dst_base + b] = s.raw_bytes[src_base + b];
+        }
+    }
+
+    // 2. Apply all relocations.
+    if (!(raw apply_static_relocs(s, @img))) {
+        pass false;
+    }
+
+    // 3. Build .shstrtab, optional .symtab + .strtab, and section header table.
+    List<uint8>:shstr = raw list_init::<uint8>(256i64);
+    drop list_push(@shstr, 0u8); // index 0 = ""
+    List<uint32>:osec_name_offs = raw list_init::<uint32>(s.out_secs.count + 1i64);
+    for (int64:oi in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[oi];
+        os.elf_shndx = oi + 1i64;
+        s.out_secs[oi] = os;
+        drop list_push(@osec_name_offs, raw append_cstr(@shstr, raw str_text(s, os.name)));
+    }
+
+    bool:emit_syms = !s.opts.strip_all;
+    uint32:symtab_name_off = 0u32;
+    uint32:strtab_name_off = 0u32;
+    List<uint8>:symtab_bytes = raw list_init::<uint8>(256i64);
+    List<uint8>:strtab_bytes = raw list_init::<uint8>(256i64);
+    if (emit_syms) {
+        symtab_name_off = raw append_cstr(@shstr, ".symtab");
+        strtab_name_off = raw append_cstr(@shstr, ".strtab");
+        drop list_push(@strtab_bytes, 0u8);
+        // Entry 0: STN_UNDEF
+        drop emit_zeros(@symtab_bytes, 24i64);
+        // Defined global symbols
+        for (int64:gi in 0i64...s.symbols.count) {
+            Symbol:gs = s.symbols[gi];
+            if (gs.def == DefKind.None) { continue; }
+            uint32:noff = raw append_cstr(@strtab_bytes, raw str_text(s, gs.name));
+            uint8:bind = STB_GLOBAL;
+            if (gs.def == DefKind.WeakDef) { bind = STB_WEAK; }
+            uint16:shndx = 0u16;
+            if (gs.def_shndx == SHN_ABS) {
+                shndx = SHN_ABS =>! uint16;
+            } else if (gs.def == DefKind.CommonDef) {
+                for (int64:oi in 0i64...s.out_secs.count) {
+                    if (raw str_eq_lit(s, s.out_secs[oi].name, ".bss")) {
+                        shndx = s.out_secs[oi].elf_shndx =>! uint16;
+                        break;
+                    }
+                }
+            } else if (gs.def_sec.i > 0i64) {
+                OutSecId:oid = s.input_secs[gs.def_sec.i - 1i64].out_sec;
+                if (oid.i > 0i64) { shndx = s.out_secs[oid.i - 1i64].elf_shndx =>! uint16; }
+            }
+            drop emit_u32(@symtab_bytes, noff);
+            drop emit_u8(@symtab_bytes, raw elf64_st_info(bind, gs.def_type));
+            drop emit_u8(@symtab_bytes, gs.visibility);
+            drop emit_u16(@symtab_bytes, shndx);
+            drop emit_u64(@symtab_bytes, gs.final_vaddr);
+            drop emit_u64(@symtab_bytes, gs.def_size);
+        }
+    }
+    uint32:shstr_name_off = raw append_cstr(@shstr, ".shstrtab");
+
+    // Append non-alloc metadata tables after loaded file contents.
+    uint64:symtab_off = 0u64;
+    uint64:strtab_off = 0u64;
+    if (emit_syms) {
+        uint64:pad_s = (raw align_up(img.count =>! uint64, 8u64)) - (img.count =>! uint64);
+        drop emit_zeros(@img, pad_s =>! int64);
+        symtab_off = img.count =>! uint64;
+        drop list_reserve(@img, symtab_bytes.count);
+        for (int64:i in 0i64...symtab_bytes.count) { drop list_push(@img, symtab_bytes[i]); }
+        strtab_off = img.count =>! uint64;
+        drop list_reserve(@img, strtab_bytes.count);
+        for (int64:i in 0i64...strtab_bytes.count) { drop list_push(@img, strtab_bytes[i]); }
+    }
+    uint64:shstr_off = img.count =>! uint64;
+    drop list_reserve(@img, shstr.count);
+    for (int64:i in 0i64...shstr.count) { drop list_push(@img, shstr[i]); }
+
+    uint64:pad_sh = (raw align_up(img.count =>! uint64, 8u64)) - (img.count =>! uint64);
+    drop emit_zeros(@img, pad_sh =>! int64);
+    uint64:e_shoff = img.count =>! uint64;
+
+    int64:extra_secs = 1i64; // .shstrtab
+    if (emit_syms) { extra_secs = 3i64; } // .symtab, .strtab, .shstrtab
+    int64:shnum = 1i64 + s.out_secs.count + extra_secs;
+    int64:shstrndx = shnum - 1i64;
+
+    // Shdr[0]: SHT_NULL
+    drop emit_shdr(@img, 0u32, SHT_NULL, 0u64, 0u64, 0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
+    // Shdr[1..out_secs.count]
+    for (int64:oi in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[oi];
+        drop emit_shdr(@img, osec_name_offs[oi], os.sh_type, os.sh_flags,
+                       os.vaddr, os.file_off, os.size, os.sh_link, os.sh_info,
+                       os.align, os.entsize);
+    }
+    if (emit_syms) {
+        uint32:str_shndx = (1i64 + s.out_secs.count + 1i64) =>! uint32;
+        // .symtab (sh_info = 1 since only STN_UNDEF is local here)
+        drop emit_shdr(@img, symtab_name_off, SHT_SYMTAB, 0u64, 0u64,
+                       symtab_off, symtab_bytes.count =>! uint64,
+                       str_shndx, 1u32, 8u64, ELF64_SYM_SIZE);
+        // .strtab
+        drop emit_shdr(@img, strtab_name_off, SHT_STRTAB, 0u64, 0u64,
+                       strtab_off, strtab_bytes.count =>! uint64,
+                       0u32, 0u32, 1u64, 0u64);
+    }
+    // .shstrtab
+    drop emit_shdr(@img, shstr_name_off, SHT_STRTAB, 0u64, 0u64,
+                   shstr_off, shstr.count =>! uint64, 0u32, 0u32, 1u64, 0u64);
+
+    // 4. Patch Elf64_Ehdr at offset 0.
+    uint16:e_type = ET_EXEC;
+    if (raw link_mode_is_pic(s.opts.mode)) { e_type = ET_DYN; }
+    drop patch_u8(@img, 0i64, ELFMAG0);
+    drop patch_u8(@img, 1i64, ELFMAG1);
+    drop patch_u8(@img, 2i64, ELFMAG2);
+    drop patch_u8(@img, 3i64, ELFMAG3);
+    drop patch_u8(@img, 4i64, ELFCLASS64);
+    drop patch_u8(@img, 5i64, ELFDATA2LSB);
+    drop patch_u8(@img, 6i64, EV_CURRENT);
+    drop patch_u8(@img, 7i64, ELFOSABI_NONE);
+    drop patch_u16(@img, 16i64, e_type);
+    drop patch_u16(@img, 18i64, EM_X86_64);
+    drop patch_u32(@img, 20i64, 1u32);
+    drop patch_u64(@img, 24i64, e_entry);
+    drop patch_u64(@img, 32i64, 64u64); // e_phoff
+    drop patch_u64(@img, 40i64, e_shoff);
+    drop patch_u32(@img, 48i64, 0u32);
+    drop patch_u16(@img, 52i64, ELF64_EHDR_SIZE);
+    drop patch_u16(@img, 54i64, ELF64_PHDR_SIZE);
+    drop patch_u16(@img, 56i64, s.phdrs.count =>! uint16);
+    drop patch_u16(@img, 58i64, ELF64_SHDR_SIZE);
+    drop patch_u16(@img, 60i64, shnum =>! uint16);
+    drop patch_u16(@img, 62i64, shstrndx =>! uint16);
+
+    // 5. Patch Elf64_Phdr table at offset 64.
+    for (int64:pi in 0i64...s.phdrs.count) {
+        Phdr:ph = s.phdrs[pi];
+        int64:po = 64i64 + (pi * 56i64);
+        drop patch_u32(@img, po + 0i64, ph.p_type);
+        drop patch_u32(@img, po + 4i64, ph.p_flags);
+        drop patch_u64(@img, po + 8i64, ph.p_offset);
+        drop patch_u64(@img, po + 16i64, ph.p_vaddr);
+        drop patch_u64(@img, po + 24i64, ph.p_paddr);
+        drop patch_u64(@img, po + 32i64, ph.p_filesz);
+        drop patch_u64(@img, po + 40i64, ph.p_memsz);
+        drop patch_u64(@img, po + 48i64, ph.p_align);
+    }
+
+    int64:mode = 493i64; // 0755
+    if (s.opts.mode == LinkMode.SharedDso || s.opts.mode == LinkMode.FlatBinary) {
+        mode = 420i64; // 0644
+    }
+    pass raw write_file_atomic(s, s.opts.output, @img, mode);
+};

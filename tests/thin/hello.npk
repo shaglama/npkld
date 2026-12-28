@@ -1,0 +1,35 @@
+// Minimal Nitpick program for gate AT-27 (linked with npkrt.o by npkld).
+
+mod:hello;
+
+use "../../.nitpick/lib/nio.npk".*;
+
+error:E9;
+
+func:main = int32(cstring[]:_~argv) {
+    NioW:out = raw nio_stdout();
+    nio_line(@out, "npkld thin path: Nitpick + npkrt.o ok") ?! E9;
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                { exit 91i32; },
+        (RequiresViolated)  { exit 92i32; },
+        (IntOverflow)       { exit 93i32; },
+        (OutOfBounds)       { exit 94i32; },
+        (DecreasesViolated) { exit 95i32; },
+        (ShiftRange)        { exit 96i32; },
+        (DivByZero)         { exit 97i32; },
+        (DivOverflow)       { exit 97i32; },
+        (HeapOom)           { exit 97i32; },
+        (HeapBadRequest)    { exit 97i32; },
+        (Unreachable)       { exit 97i32; },
+        (WildLeak)          { exit 97i32; },
+        (StackExhausted)    { exit 97i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

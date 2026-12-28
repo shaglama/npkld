@@ -1,0 +1,34 @@
+// The 13 typed int64 handles of npkld (PORT-01, plan doc 00 section 3 & doc 05 WP-01).
+//
+// Handle value 0 is the sentinel ("none"). Valid handles are 1-based so a
+// zero-initialized field is never mistaken for entry 0 of a table.
+
+mod:handles;
+
+#[derive(Copy)] pub struct:FileId      = { int64:i; };
+#[derive(Copy)] pub struct:SecId       = { int64:i; };
+#[derive(Copy)] pub struct:SymId       = { int64:i; };
+#[derive(Copy)] pub struct:RelocId     = { int64:i; };
+#[derive(Copy)] pub struct:OutSecId    = { int64:i; };
+#[derive(Copy)] pub struct:PhdrId      = { int64:i; };
+#[derive(Copy)] pub struct:GotSlotId   = { int64:i; };
+#[derive(Copy)] pub struct:PltSlotId   = { int64:i; };
+#[derive(Copy)] pub struct:MergeFragId = { int64:i; };
+#[derive(Copy)] pub struct:GroupId     = { int64:i; };
+#[derive(Copy)] pub struct:StrId       = { int64:i; };
+#[derive(Copy)] pub struct:DiagId      = { int64:i; };
+#[derive(Copy)] pub struct:FdeId       = { int64:i; };
+
+pub fixed FileId:NO_FILE             = FileId{ i: 0i64 };
+pub fixed SecId:NO_SEC               = SecId{ i: 0i64 };
+pub fixed SymId:NO_SYM               = SymId{ i: 0i64 };
+pub fixed RelocId:NO_RELOC           = RelocId{ i: 0i64 };
+pub fixed OutSecId:NO_OUT_SEC        = OutSecId{ i: 0i64 };
+pub fixed PhdrId:NO_PHDR             = PhdrId{ i: 0i64 };
+pub fixed GotSlotId:NO_GOT_SLOT      = GotSlotId{ i: 0i64 };
+pub fixed PltSlotId:NO_PLT_SLOT      = PltSlotId{ i: 0i64 };
+pub fixed MergeFragId:NO_MERGE_FRAG  = MergeFragId{ i: 0i64 };
+pub fixed GroupId:NO_GROUP           = GroupId{ i: 0i64 };
+pub fixed StrId:NO_STR               = StrId{ i: 0i64 };
+pub fixed DiagId:NO_DIAG             = DiagId{ i: 0i64 };
+pub fixed FdeId:NO_FDE               = FdeId{ i: 0i64 };

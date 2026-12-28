@@ -1,0 +1,328 @@
+// ELF64 constants, record sizes, and x86-64 relocation classification
+// (plan doc 01, doc 02 section 2.1, doc 05 WP-03).
+//
+// Checked against /usr/include/elf.h by tests/contracts/check_elf_h.py.
+
+mod:elf_raw;
+
+// Identification
+pub fixed uint8:ELFMAG0      = 07Fhexu8;
+pub fixed uint8:ELFMAG1      = 045hexu8; // 'E'
+pub fixed uint8:ELFMAG2      = 04Chexu8; // 'L'
+pub fixed uint8:ELFMAG3      = 046hexu8; // 'F'
+pub fixed uint8:ELFCLASS64   = 2u8;
+pub fixed uint8:ELFDATA2LSB  = 1u8;
+pub fixed uint8:EV_CURRENT   = 1u8;
+pub fixed uint8:ELFOSABI_NONE = 0u8;
+pub fixed uint8:ELFOSABI_GNU  = 3u8;
+
+// Object file types (e_type)
+pub fixed uint16:ET_NONE = 0u16;
+pub fixed uint16:ET_REL  = 1u16;
+pub fixed uint16:ET_EXEC = 2u16;
+pub fixed uint16:ET_DYN  = 3u16;
+
+// Machine (e_machine)
+pub fixed uint16:EM_X86_64 = 62u16;
+
+// Struct sizes
+pub fixed uint16:ELF64_EHDR_SIZE = 64u16;
+pub fixed uint16:ELF64_PHDR_SIZE = 56u16;
+pub fixed uint16:ELF64_SHDR_SIZE = 64u16;
+pub fixed uint64:ELF64_SYM_SIZE  = 24u64;
+pub fixed uint64:ELF64_RELA_SIZE = 24u64;
+pub fixed uint64:ELF64_DYN_SIZE  = 16u64;
+
+// Special section indices
+pub fixed uint32:SHN_UNDEF     = 0u32;
+pub fixed uint32:SHN_LORESERVE = 0FF00hexu32;
+pub fixed uint32:SHN_ABS       = 0FFF1hexu32;
+pub fixed uint32:SHN_COMMON    = 0FFF2hexu32;
+pub fixed uint32:SHN_XINDEX    = 0FFFFhexu32;
+
+// Section types (sh_type)
+pub fixed uint32:SHT_NULL           = 0u32;
+pub fixed uint32:SHT_PROGBITS       = 1u32;
+pub fixed uint32:SHT_SYMTAB         = 2u32;
+pub fixed uint32:SHT_STRTAB         = 3u32;
+pub fixed uint32:SHT_RELA           = 4u32;
+pub fixed uint32:SHT_HASH           = 5u32;
+pub fixed uint32:SHT_DYNAMIC        = 6u32;
+pub fixed uint32:SHT_NOTE           = 7u32;
+pub fixed uint32:SHT_NOBITS         = 8u32;
+pub fixed uint32:SHT_REL            = 9u32;
+pub fixed uint32:SHT_DYNSYM         = 11u32;
+pub fixed uint32:SHT_INIT_ARRAY     = 14u32;
+pub fixed uint32:SHT_FINI_ARRAY     = 15u32;
+pub fixed uint32:SHT_PREINIT_ARRAY  = 16u32;
+pub fixed uint32:SHT_GROUP          = 17u32;
+pub fixed uint32:SHT_SYMTAB_SHNDX   = 18u32;
+pub fixed uint32:SHT_GNU_HASH       = 06FFFFFF6hexu32;
+pub fixed uint32:SHT_GNU_VERDEF     = 06FFFFFFDhexu32;
+pub fixed uint32:SHT_GNU_VERNEED    = 06FFFFFFEhexu32;
+pub fixed uint32:SHT_GNU_VERSYM     = 06FFFFFFFhexu32;
+pub fixed uint32:SHT_X86_64_UNWIND  = 070000001hexu32;
+
+// Section flags (sh_flags)
+pub fixed uint64:SHF_WRITE       = 01hexu64;
+pub fixed uint64:SHF_ALLOC       = 02hexu64;
+pub fixed uint64:SHF_EXECINSTR   = 04hexu64;
+pub fixed uint64:SHF_MERGE       = 010hexu64;
+pub fixed uint64:SHF_STRINGS     = 020hexu64;
+pub fixed uint64:SHF_INFO_LINK   = 040hexu64;
+pub fixed uint64:SHF_LINK_ORDER  = 080hexu64;
+pub fixed uint64:SHF_GROUP       = 0200hexu64;
+pub fixed uint64:SHF_TLS         = 0400hexu64;
+pub fixed uint64:SHF_COMPRESSED  = 0800hexu64;
+pub fixed uint64:SHF_GNU_RETAIN  = 0200000hexu64;
+
+// Group flags
+pub fixed uint32:GRP_COMDAT = 1u32;
+
+// Symbol binding (STB_*)
+pub fixed uint8:STB_LOCAL      = 0u8;
+pub fixed uint8:STB_GLOBAL     = 1u8;
+pub fixed uint8:STB_WEAK       = 2u8;
+pub fixed uint8:STB_GNU_UNIQUE = 10u8;
+
+// Symbol types (STT_*)
+pub fixed uint8:STT_NOTYPE    = 0u8;
+pub fixed uint8:STT_OBJECT    = 1u8;
+pub fixed uint8:STT_FUNC      = 2u8;
+pub fixed uint8:STT_SECTION   = 3u8;
+pub fixed uint8:STT_FILE      = 4u8;
+pub fixed uint8:STT_COMMON    = 5u8;
+pub fixed uint8:STT_TLS       = 6u8;
+pub fixed uint8:STT_GNU_IFUNC = 10u8;
+
+// Symbol visibility (STV_*)
+pub fixed uint8:STV_DEFAULT   = 0u8;
+pub fixed uint8:STV_INTERNAL  = 1u8;
+pub fixed uint8:STV_HIDDEN    = 2u8;
+pub fixed uint8:STV_PROTECTED = 3u8;
+
+pub func:elf64_st_bind = uint8(uint8:info) pure never fails { pass info >> 4u8; };
+pub func:elf64_st_type = uint8(uint8:info) pure never fails { pass info & 0Fhexu8; };
+pub func:elf64_st_info = uint8(uint8:bind, uint8:typ) pure never fails {
+    pass ((bind & 0Fhexu8) << 4u8) | (typ & 0Fhexu8);
+};
+pub func:elf64_st_vis = uint8(uint8:other) pure never fails { pass other & 3u8; };
+
+pub func:elf64_r_sym = uint32(uint64:info) pure never fails { pass (info >> 32u64) =>! uint32; };
+pub func:elf64_r_type = uint32(uint64:info) pure never fails { pass (info & 0FFFFFFFFhexu64) =>! uint32; };
+pub func:elf64_r_info = uint64(uint32:sym, uint32:typ) pure never fails {
+    pass ((sym => uint64) << 32u64) | (typ => uint64);
+};
+
+// Program header types (p_type)
+pub fixed uint32:PT_NULL         = 0u32;
+pub fixed uint32:PT_LOAD         = 1u32;
+pub fixed uint32:PT_DYNAMIC      = 2u32;
+pub fixed uint32:PT_INTERP       = 3u32;
+pub fixed uint32:PT_NOTE         = 4u32;
+pub fixed uint32:PT_PHDR         = 6u32;
+pub fixed uint32:PT_TLS          = 7u32;
+pub fixed uint32:PT_GNU_EH_FRAME = 06474E550hexu32;
+pub fixed uint32:PT_GNU_STACK    = 06474E551hexu32;
+pub fixed uint32:PT_GNU_RELRO    = 06474E552hexu32;
+pub fixed uint32:PT_GNU_PROPERTY = 06474E553hexu32;
+
+// Program header flags (p_flags)
+pub fixed uint32:PF_X = 1u32;
+pub fixed uint32:PF_W = 2u32;
+pub fixed uint32:PF_R = 4u32;
+
+// Dynamic tags (d_tag)
+pub fixed uint64:DT_NULL            = 0u64;
+pub fixed uint64:DT_NEEDED          = 1u64;
+pub fixed uint64:DT_PLTRELSZ        = 2u64;
+pub fixed uint64:DT_PLTGOT          = 3u64;
+pub fixed uint64:DT_HASH            = 4u64;
+pub fixed uint64:DT_STRTAB          = 5u64;
+pub fixed uint64:DT_SYMTAB          = 6u64;
+pub fixed uint64:DT_RELA            = 7u64;
+pub fixed uint64:DT_RELASZ          = 8u64;
+pub fixed uint64:DT_RELAENT         = 9u64;
+pub fixed uint64:DT_STRSZ           = 10u64;
+pub fixed uint64:DT_SYMENT          = 11u64;
+pub fixed uint64:DT_INIT            = 12u64;
+pub fixed uint64:DT_FINI            = 13u64;
+pub fixed uint64:DT_SONAME          = 14u64;
+pub fixed uint64:DT_RPATH           = 15u64;
+pub fixed uint64:DT_SYMBOLIC        = 16u64;
+pub fixed uint64:DT_PLTREL          = 20u64;
+pub fixed uint64:DT_DEBUG           = 21u64;
+pub fixed uint64:DT_JMPREL          = 23u64;
+pub fixed uint64:DT_BIND_NOW        = 24u64;
+pub fixed uint64:DT_INIT_ARRAY      = 25u64;
+pub fixed uint64:DT_FINI_ARRAY      = 26u64;
+pub fixed uint64:DT_INIT_ARRAYSZ    = 27u64;
+pub fixed uint64:DT_FINI_ARRAYSZ    = 28u64;
+pub fixed uint64:DT_RUNPATH         = 29u64;
+pub fixed uint64:DT_FLAGS           = 30u64;
+pub fixed uint64:DT_PREINIT_ARRAY   = 32u64;
+pub fixed uint64:DT_PREINIT_ARRAYSZ = 33u64;
+pub fixed uint64:DT_GNU_HASH        = 06FFFFEF5hexu64;
+pub fixed uint64:DT_VERSYM          = 06FFFFFF0hexu64;
+pub fixed uint64:DT_RELACOUNT       = 06FFFFFF9hexu64;
+pub fixed uint64:DT_FLAGS_1         = 06FFFFFFBhexu64;
+pub fixed uint64:DT_VERDEF          = 06FFFFFFChexu64;
+pub fixed uint64:DT_VERDEFNUM       = 06FFFFFFDhexu64;
+pub fixed uint64:DT_VERNEED         = 06FFFFFFEhexu64;
+pub fixed uint64:DT_VERNEEDNUM      = 06FFFFFFFhexu64;
+
+// DT_FLAGS & DT_FLAGS_1 bits
+pub fixed uint64:DF_SYMBOLIC   = 02hexu64;
+pub fixed uint64:DF_BIND_NOW   = 08hexu64;
+pub fixed uint64:DF_STATIC_TLS = 010hexu64;
+
+pub fixed uint64:DF_1_NOW      = 01hexu64;
+pub fixed uint64:DF_1_NODELETE = 08hexu64;
+pub fixed uint64:DF_1_PIE      = 08000000hexu64;
+
+// GNU symbol version flags & special indices
+pub fixed uint16:VER_NDX_LOCAL  = 0u16;
+pub fixed uint16:VER_NDX_GLOBAL = 1u16;
+pub fixed uint16:VER_NDX_HIDDEN = 08000hexu16;
+pub fixed uint16:VER_FLG_BASE   = 1u16;
+pub fixed uint16:VER_FLG_WEAK   = 2u16;
+
+// Note types
+pub fixed uint32:NT_GNU_ABI_TAG         = 1u32;
+pub fixed uint32:NT_GNU_BUILD_ID        = 3u32;
+pub fixed uint32:NT_GNU_PROPERTY_TYPE_0 = 5u32;
+
+// x86-64 relocations 0..42 (doc 02 section 2.1: 25 accepted, 16 refused, 2 reserved)
+pub fixed uint32:R_X86_64_NONE            = 0u32;
+pub fixed uint32:R_X86_64_64              = 1u32;
+pub fixed uint32:R_X86_64_PC32            = 2u32;
+pub fixed uint32:R_X86_64_GOT32           = 3u32;
+pub fixed uint32:R_X86_64_PLT32           = 4u32;
+pub fixed uint32:R_X86_64_COPY            = 5u32;
+pub fixed uint32:R_X86_64_GLOB_DAT        = 6u32;
+pub fixed uint32:R_X86_64_JUMP_SLOT       = 7u32;
+pub fixed uint32:R_X86_64_RELATIVE        = 8u32;
+pub fixed uint32:R_X86_64_GOTPCREL        = 9u32;
+pub fixed uint32:R_X86_64_32              = 10u32;
+pub fixed uint32:R_X86_64_32S             = 11u32;
+pub fixed uint32:R_X86_64_16              = 12u32;
+pub fixed uint32:R_X86_64_PC16            = 13u32;
+pub fixed uint32:R_X86_64_8               = 14u32;
+pub fixed uint32:R_X86_64_PC8             = 15u32;
+pub fixed uint32:R_X86_64_DTPMOD64        = 16u32;
+pub fixed uint32:R_X86_64_DTPOFF64        = 17u32;
+pub fixed uint32:R_X86_64_TPOFF64         = 18u32;
+pub fixed uint32:R_X86_64_TLSGD           = 19u32;
+pub fixed uint32:R_X86_64_TLSLD           = 20u32;
+pub fixed uint32:R_X86_64_DTPOFF32        = 21u32;
+pub fixed uint32:R_X86_64_GOTTPOFF        = 22u32;
+pub fixed uint32:R_X86_64_TPOFF32         = 23u32;
+pub fixed uint32:R_X86_64_PC64            = 24u32;
+pub fixed uint32:R_X86_64_GOTOFF64        = 25u32;
+pub fixed uint32:R_X86_64_GOTPC32         = 26u32;
+pub fixed uint32:R_X86_64_GOT64           = 27u32;
+pub fixed uint32:R_X86_64_GOTPCREL64      = 28u32;
+pub fixed uint32:R_X86_64_GOTPC64         = 29u32;
+pub fixed uint32:R_X86_64_GOTPLT64        = 30u32;
+pub fixed uint32:R_X86_64_PLTOFF64        = 31u32;
+pub fixed uint32:R_X86_64_SIZE32          = 32u32;
+pub fixed uint32:R_X86_64_SIZE64          = 33u32;
+pub fixed uint32:R_X86_64_GOTPC32_TLSDESC = 34u32;
+pub fixed uint32:R_X86_64_TLSDESC_CALL    = 35u32;
+pub fixed uint32:R_X86_64_TLSDESC         = 36u32;
+pub fixed uint32:R_X86_64_IRELATIVE       = 37u32;
+pub fixed uint32:R_X86_64_RELATIVE64      = 38u32;
+pub fixed uint32:R_X86_64_GOTPCRELX       = 41u32;
+pub fixed uint32:R_X86_64_REX_GOTPCRELX   = 42u32;
+
+#[derive(Copy)]
+pub enum:RelocAccept = { Accepted; Refused; Reserved; };
+
+// Classification of every relocation number per doc 02 section 2.1.
+pub func:reloc_classify = RelocAccept(uint32:t) pure never fails {
+    if (t == 39u32 || t == 40u32) { pass RelocAccept.Reserved; }
+    if (t == R_X86_64_NONE || t == R_X86_64_64 || t == R_X86_64_PC32 ||
+        t == R_X86_64_PLT32 || t == R_X86_64_GOTPCREL || t == R_X86_64_32 ||
+        t == R_X86_64_32S || t == R_X86_64_16 || t == R_X86_64_PC16 ||
+        t == R_X86_64_8 || t == R_X86_64_PC8 || t == R_X86_64_DTPOFF64 ||
+        t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_DTPOFF32 ||
+        t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32 || t == R_X86_64_PC64 ||
+        t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
+        t == R_X86_64_SIZE32 || t == R_X86_64_SIZE64 ||
+        t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX) {
+        pass RelocAccept.Accepted;
+    }
+    pass RelocAccept.Refused;
+};
+
+pub func:reloc_width = int64(uint32:t) pure never fails {
+    if (t == R_X86_64_NONE) { pass 0i64; }
+    if (t == R_X86_64_8 || t == R_X86_64_PC8) { pass 1i64; }
+    if (t == R_X86_64_16 || t == R_X86_64_PC16) { pass 2i64; }
+    if (t == R_X86_64_64 || t == R_X86_64_DTPOFF64 || t == R_X86_64_PC64 ||
+        t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC64 || t == R_X86_64_SIZE64) {
+        pass 8i64;
+    }
+    pass 4i64;
+};
+
+pub func:reloc_is_tls = bool(uint32:t) pure never fails {
+    pass t == R_X86_64_TLSGD || t == R_X86_64_TLSLD ||
+         t == R_X86_64_DTPOFF32 || t == R_X86_64_DTPOFF64 ||
+         t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32;
+};
+
+pub func:reloc_is_pcrel = bool(uint32:t) pure never fails {
+    pass t == R_X86_64_PC32 || t == R_X86_64_PLT32 || t == R_X86_64_GOTPCREL ||
+         t == R_X86_64_PC16 || t == R_X86_64_PC8 || t == R_X86_64_PC64 ||
+         t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
+         t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX ||
+         t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_GOTTPOFF;
+};
+
+pub func:reloc_name = string(uint32:t) pure never fails {
+    if (t == 0u32)  { pass "R_X86_64_NONE"; }
+    if (t == 1u32)  { pass "R_X86_64_64"; }
+    if (t == 2u32)  { pass "R_X86_64_PC32"; }
+    if (t == 3u32)  { pass "R_X86_64_GOT32"; }
+    if (t == 4u32)  { pass "R_X86_64_PLT32"; }
+    if (t == 5u32)  { pass "R_X86_64_COPY"; }
+    if (t == 6u32)  { pass "R_X86_64_GLOB_DAT"; }
+    if (t == 7u32)  { pass "R_X86_64_JUMP_SLOT"; }
+    if (t == 8u32)  { pass "R_X86_64_RELATIVE"; }
+    if (t == 9u32)  { pass "R_X86_64_GOTPCREL"; }
+    if (t == 10u32) { pass "R_X86_64_32"; }
+    if (t == 11u32) { pass "R_X86_64_32S"; }
+    if (t == 12u32) { pass "R_X86_64_16"; }
+    if (t == 13u32) { pass "R_X86_64_PC16"; }
+    if (t == 14u32) { pass "R_X86_64_8"; }
+    if (t == 15u32) { pass "R_X86_64_PC8"; }
+    if (t == 16u32) { pass "R_X86_64_DTPMOD64"; }
+    if (t == 17u32) { pass "R_X86_64_DTPOFF64"; }
+    if (t == 18u32) { pass "R_X86_64_TPOFF64"; }
+    if (t == 19u32) { pass "R_X86_64_TLSGD"; }
+    if (t == 20u32) { pass "R_X86_64_TLSLD"; }
+    if (t == 21u32) { pass "R_X86_64_DTPOFF32"; }
+    if (t == 22u32) { pass "R_X86_64_GOTTPOFF"; }
+    if (t == 23u32) { pass "R_X86_64_TPOFF32"; }
+    if (t == 24u32) { pass "R_X86_64_PC64"; }
+    if (t == 25u32) { pass "R_X86_64_GOTOFF64"; }
+    if (t == 26u32) { pass "R_X86_64_GOTPC32"; }
+    if (t == 27u32) { pass "R_X86_64_GOT64"; }
+    if (t == 28u32) { pass "R_X86_64_GOTPCREL64"; }
+    if (t == 29u32) { pass "R_X86_64_GOTPC64"; }
+    if (t == 30u32) { pass "R_X86_64_GOTPLT64"; }
+    if (t == 31u32) { pass "R_X86_64_PLTOFF64"; }
+    if (t == 32u32) { pass "R_X86_64_SIZE32"; }
+    if (t == 33u32) { pass "R_X86_64_SIZE64"; }
+    if (t == 34u32) { pass "R_X86_64_GOTPC32_TLSDESC"; }
+    if (t == 35u32) { pass "R_X86_64_TLSDESC_CALL"; }
+    if (t == 36u32) { pass "R_X86_64_TLSDESC"; }
+    if (t == 37u32) { pass "R_X86_64_IRELATIVE"; }
+    if (t == 38u32) { pass "R_X86_64_RELATIVE64"; }
+    if (t == 39u32) { pass "R_X86_64_RESERVED_39"; }
+    if (t == 40u32) { pass "R_X86_64_RESERVED_40"; }
+    if (t == 41u32) { pass "R_X86_64_GOTPCRELX"; }
+    if (t == 42u32) { pass "R_X86_64_REX_GOTPCRELX"; }
+    pass "R_X86_64_UNKNOWN";
+};

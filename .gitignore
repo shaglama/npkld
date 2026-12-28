@@ -1,1 +1,5 @@
 .internal
+.nitpick/
+build/
+__pycache__/
+*.pyc

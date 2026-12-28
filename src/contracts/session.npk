@@ -1,0 +1,267 @@
+// Diagnostic places, CLI Options, and the single Session passed through the
+// linker pipeline (PORT-02, plan doc 00 section 2 & doc 05 WP-02).
+
+mod:session;
+
+use "./handles.npk".*;
+use "./elf64_spec.npk".*;
+use "./diag_catalog.npk".*;
+use "./ir_link.npk".*;
+
+// Matches PlaceV1 in npkld-contracts.schema.json.
+#[derive(Copy)]
+pub struct:Place = {
+    StrId:file;
+    StrId:member;
+    StrId:section;
+    int64:offset;        // -1 when absent
+    StrId:symbol;
+};
+
+pub func:no_place = Place() pure never fails {
+    pass Place{ file: NO_STR, member: NO_STR, section: NO_STR,
+                offset: 0i64 - 1i64, symbol: NO_STR };
+};
+
+#[derive(Copy)]
+pub struct:RelatedPlace = {
+    StrId:what;
+    Place:place;
+};
+
+#[derive(Copy)]
+pub struct:Diag = {
+    DiagId:id;
+    int64:code;
+    DiagSeverity:severity;
+    StrId:detail;        // extra context appended after catalog message, or NO_STR
+    Place:place;
+    int64:first_related;
+    int64:related_count;
+};
+
+#[derive(Copy)]
+pub enum:BuildIdKind = {
+    BuildIdNone;
+    BuildIdFast;
+    BuildIdSha1;
+    BuildIdHex;
+};
+
+#[derive(Copy)]
+pub enum:OrphanMode = {
+    OrphanPlace;
+    OrphanWarn;
+    OrphanError;
+    OrphanDiscard;
+};
+
+#[derive(Copy)]
+pub enum:InputArgKind = {
+    ArgPath;             // literal path to .o/.a/.so/script
+    ArgLib;              // -l<name>
+    ArgLibFile;          // -l:<filename>
+};
+
+// One positional input on the CLI with the stateful flags active at that point.
+#[derive(Copy)]
+pub struct:InputArg = {
+    InputArgKind:kind;
+    StrId:value;
+    bool:as_needed;
+    bool:whole_archive;
+    bool:bstatic;
+};
+
+// Parsed CLI options covering doc 00 section 1 and docs 01..03.
+pub struct:Options = {
+    LinkMode:mode;
+    bool:mode_explicit;
+    string:output;
+    string:entry;
+    string:interp;
+    bool:no_dynamic_linker;
+    string:soname;
+    string:sysroot;
+    string:map_file;
+    string:script_file;         // -T <script>
+    string:version_script;      // --version-script=<file>
+    string:dynamic_list;        // --dynamic-list=<file>
+    string:init_sym;            // -init <sym>
+    string:fini_sym;            // -fini <sym>
+    string:json_diag_file;      // --json-diag[=FILE]
+    bool:json_diag;
+    bool:oformat_binary;        // --oformat=binary
+    bool:export_dynamic;        // -E / --export-dynamic
+    bool:strip_all;             // -s / --strip-all
+    bool:gc_sections;           // --gc-sections
+    bool:start_stop_gc;         // -z start-stop-gc
+    bool:eh_frame_hdr;          // --eh-frame-hdr
+    bool:relro;                 // -z relro (default true) / -z norelro
+    bool:bind_now;              // -z now (default true) / -z lazy
+    bool:execstack;             // -z execstack (default false, noexecstack)
+    bool:z_defs;                // -z defs / --no-undefined
+    bool:z_nocopyreloc;         // -z nocopyreloc
+    bool:z_nodelete;            // -z nodelete
+    bool:bsymbolic;             // -Bsymbolic
+    bool:disable_new_dtags;     // --disable-new-dtags
+    bool:warn_backrefs;         // --warn-backrefs
+    bool:warn_dup_archive;      // enables NPKLD-ARC-010
+    bool:relocatable;           // -r (tracked to diagnose cleanly if unsupported or handled)
+    uint64:max_page_size;       // -z max-page-size (default 4096)
+    BuildIdKind:build_id;
+    string:build_id_hex;
+    OrphanMode:orphan_handling;
+    List<string>:lib_paths;     // -L
+    List<string>:rpaths;        // -rpath
+    List<string>:undef_syms;    // -u / --undefined
+    List<string>:req_def_syms;  // --require-defined
+    List<InputArg>:inputs;
+};
+
+// Interned string entry: bytes live in Session.str_bytes.
+#[derive(Copy)]
+pub struct:StrEntry = {
+    int64:off;
+    int64:len;
+    uint64:hash;
+};
+
+// The single mutable linker state created in `main` and passed by pointer.
+pub struct:Session = {
+    Options:opts;
+    // Flat string pool (1-based StrId; index 0 is empty string sentinel)
+    List<uint8>:str_bytes;
+    List<StrEntry>:strings;
+    List<int64>:str_ht;        // open-addressing hash table: StrId.i (0 = empty)
+    List<int64>:sym_ht;        // open-addressing hash table: SymId.i (0 = empty)
+    // Flat raw file bytes storage (all loaded inputs appended contiguously)
+    List<uint8>:raw_bytes;
+    // Linker IR tables
+    List<InputFile>:files;
+    List<InputSec>:input_secs;
+    List<InputSym>:input_syms;
+    List<InputReloc>:relocs;
+    List<ComdatGroup>:groups;
+    List<MergeFrag>:merge_frags;
+    List<Symbol>:symbols;
+    List<OutSec>:out_secs;
+    List<Phdr>:phdrs;
+    List<GotSlot>:got_slots;
+    List<PltSlot>:plt_slots;
+    List<DynReloc>:dyn_relocs;
+    List<EhCie>:eh_cies;
+    List<EhFde>:eh_fdes;
+    SlotPlan:slot_plan;
+    // Diagnostics
+    List<Diag>:diags;
+    List<RelatedPlace>:related_places;
+    int64:error_count;
+    int64:fatal_count;
+    int64:warning_count;
+    bool:cli_failed;
+};
+
+pub func:options_default = Options() never fails {
+    pass Options{
+        mode: LinkMode.DynamicExec,
+        mode_explicit: false,
+        output: "a.out",
+        entry: "_start",
+        interp: "",
+        no_dynamic_linker: false,
+        soname: "",
+        sysroot: "",
+        map_file: "",
+        script_file: "",
+        version_script: "",
+        dynamic_list: "",
+        init_sym: "_init",
+        fini_sym: "_fini",
+        json_diag_file: "",
+        json_diag: false,
+        oformat_binary: false,
+        export_dynamic: false,
+        strip_all: false,
+        gc_sections: false,
+        start_stop_gc: false,
+        eh_frame_hdr: false,
+        relro: true,
+        bind_now: true,
+        execstack: false,
+        z_defs: false,
+        z_nocopyreloc: false,
+        z_nodelete: false,
+        bsymbolic: false,
+        disable_new_dtags: false,
+        warn_backrefs: false,
+        warn_dup_archive: false,
+        relocatable: false,
+        max_page_size: 4096u64,
+        build_id: BuildIdKind.BuildIdNone,
+        build_id_hex: "",
+        orphan_handling: OrphanMode.OrphanPlace,
+        lib_paths: raw list_init::<string>(8i64),
+        rpaths: raw list_init::<string>(4i64),
+        undef_syms: raw list_init::<string>(4i64),
+        req_def_syms: raw list_init::<string>(4i64),
+        inputs: raw list_init::<InputArg>(16i64)
+    };
+};
+
+pub func:slot_plan_empty = SlotPlan() pure never fails {
+    pass SlotPlan{
+        allow_got_relax: false,
+        has_tls_ld_slot: false,
+        tls_ld_got_off: 0u64,
+        has_static_tls: false,
+        got_count: 0i64,
+        plt_count: 0i64,
+        plt_got_count: 0i64,
+        iplt_count: 0i64,
+        rela_dyn_count: 0i64,
+        rela_plt_count: 0i64,
+        rela_iplt_count: 0i64,
+        copy_bss_size: 0i64,
+        copy_relro_size: 0i64
+    };
+};
+
+pub func:session_init = Session() never fails {
+    List<StrEntry>:strs = raw list_init::<StrEntry>(64i64);
+    // Index 0 is the empty sentinel for NO_STR.
+    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64 });
+    List<int64>:sht = raw list_init::<int64>(256i64);
+    for (int64:i in 0i64...256i64) { drop list_push(@sht, 0i64); }
+    List<int64>:symht = raw list_init::<int64>(256i64);
+    for (int64:j in 0i64...256i64) { drop list_push(@symht, 0i64); }
+    pass Session{
+        opts: raw options_default(),
+        str_bytes: raw list_init::<uint8>(4096i64),
+        strings: move(strs),
+        str_ht: move(sht),
+        sym_ht: move(symht),
+        raw_bytes: raw list_init::<uint8>(4096i64),
+        files: raw list_init::<InputFile>(16i64),
+        input_secs: raw list_init::<InputSec>(64i64),
+        input_syms: raw list_init::<InputSym>(128i64),
+        relocs: raw list_init::<InputReloc>(128i64),
+        groups: raw list_init::<ComdatGroup>(8i64),
+        merge_frags: raw list_init::<MergeFrag>(16i64),
+        symbols: raw list_init::<Symbol>(128i64),
+        out_secs: raw list_init::<OutSec>(32i64),
+        phdrs: raw list_init::<Phdr>(16i64),
+        got_slots: raw list_init::<GotSlot>(16i64),
+        plt_slots: raw list_init::<PltSlot>(16i64),
+        dyn_relocs: raw list_init::<DynReloc>(16i64),
+        eh_cies: raw list_init::<EhCie>(8i64),
+        eh_fdes: raw list_init::<EhFde>(16i64),
+        slot_plan: raw slot_plan_empty(),
+        diags: raw list_init::<Diag>(16i64),
+        related_places: raw list_init::<RelatedPlace>(16i64),
+        error_count: 0i64,
+        fatal_count: 0i64,
+        warning_count: 0i64,
+        cli_failed: false
+    };
+};

@@ -1,0 +1,356 @@
+// Segment & output-section layout (PORT-09, plan doc 03 section 1 & WP-26).
+//
+// Four-load W^X layout:
+//   LOAD 0 (R)   : Ehdr, Phdrs, .rodata, .eh_frame
+//   LOAD 1 (RX)  : .init, .text, .fini
+//   LOAD 2 (RW->R): .preinit_array, .init_array, .fini_array, .data.rel.ro (PT_GNU_RELRO)
+//   LOAD 3 (RW)  : .data, .bss (+ COMMON)
+// Plus PT_GNU_STACK (RW unless -z execstack).
+
+mod:segments;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+
+pub fixed uint64:STATIC_BASE_VADDR = 0400000hexu64;
+
+// Map an alloc input section to its canonical output section name and load index (0..3).
+func:classify_sec_name = string(Session->:s, InputSec:sec, int64->:out_load) never fails {
+    uint64:fl = sec.sh_flags;
+    if ((fl & SHF_ALLOC) == 0u64) {
+        (<-out_load) = 0i64 - 1i64;
+        pass raw str_text(s, sec.name);
+    }
+    if ((fl & SHF_EXECINSTR) != 0u64) {
+        (<-out_load) = 1i64;
+        if (raw str_eq_lit(s, sec.name, ".init")) { pass ".init"; }
+        if (raw str_eq_lit(s, sec.name, ".fini")) { pass ".fini"; }
+        pass ".text";
+    }
+    if ((fl & SHF_WRITE) != 0u64) {
+        if (sec.sh_type == SHT_PREINIT_ARRAY || raw str_starts_lit(s, sec.name, ".preinit_array")) {
+            (<-out_load) = 2i64;
+            pass ".preinit_array";
+        }
+        if (sec.sh_type == SHT_INIT_ARRAY || raw str_starts_lit(s, sec.name, ".init_array")) {
+            (<-out_load) = 2i64;
+            pass ".init_array";
+        }
+        if (sec.sh_type == SHT_FINI_ARRAY || raw str_starts_lit(s, sec.name, ".fini_array")) {
+            (<-out_load) = 2i64;
+            pass ".fini_array";
+        }
+        if (raw str_starts_lit(s, sec.name, ".data.rel.ro")) {
+            (<-out_load) = 2i64;
+            pass ".data.rel.ro";
+        }
+        (<-out_load) = 3i64;
+        if (sec.sh_type == SHT_NOBITS) { pass ".bss"; }
+        pass ".data";
+    }
+    // Read-only alloc section -> LOAD 0.
+    (<-out_load) = 0i64;
+    if (raw str_eq_lit(s, sec.name, ".eh_frame") || sec.sh_type == SHT_X86_64_UNWIND) {
+        pass ".eh_frame";
+    }
+    if (sec.sh_type == SHT_NOTE || raw str_starts_lit(s, sec.name, ".note")) {
+        pass raw str_text(s, sec.name);
+    }
+    pass ".rodata";
+};
+
+func:find_or_create_outsec = OutSecId(Session->:s, string:name, uint32:sh_type,
+                                      uint64:sh_flags, int64:load_idx) never fails {
+    StrId:nid = raw intern_str(s, name);
+    for (int64:i in 0i64...s.out_secs.count) {
+        if (s.out_secs[i].name.i == nid.i && s.out_secs[i].load_idx == load_idx) {
+            pass s.out_secs[i].id;
+        }
+    }
+    int64:oid = s.out_secs.count + 1i64;
+    drop list_push(@s.out_secs, OutSec{
+        id: OutSecId{ i: oid },
+        name: nid,
+        sh_type: sh_type,
+        sh_flags: sh_flags,
+        vaddr: 0u64,
+        lma: 0u64,
+        file_off: 0u64,
+        size: 0u64,
+        align: 1u64,
+        entsize: 0u64,
+        sh_link: 0u32,
+        sh_info: 0u32,
+        load_idx: load_idx,
+        elf_shndx: 0i64
+    });
+    pass OutSecId{ i: oid };
+};
+
+// Assign input sections to output sections, compute W^X PT_LOAD segments,
+// and assign final VMAs to every OutSec, InputSec, and Symbol.
+pub func:layout_static = uint64(Session->:s) never fails {
+    uint64:page = s.opts.max_page_size;
+    uint64:base_vaddr = STATIC_BASE_VADDR;
+    if (raw link_mode_is_pic(s.opts.mode)) { base_vaddr = 0u64; }
+
+    // Warn on executable or missing .note.GNU-stack (doc 03 section 1, NPKLD-LAY-020).
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind == InputFileKind.ObjFile) {
+            if (f.gnu_stack_exec || (f.has_code && !f.has_gnu_stack)) {
+                Place:p = Place{ file: f.path, member: f.member, section: NO_STR,
+                                 offset: 0i64 - 1i64, symbol: NO_STR };
+                discard(raw diag_record(s, LAY_EXEC_STACK, "", p));
+            }
+        }
+    }
+
+    // 1. Group all kept alloc input sections into output sections in load order 0..3.
+    int64:load = 0i64;
+    while (load <= 3i64) decreases 4i64 - load {
+        // Two passes inside each load: PROGBITS/arrays before NOBITS so NOBITS is always last.
+        int64:nobits_pass = 0i64;
+        while (nobits_pass < 2i64) decreases 2i64 - nobits_pass {
+            for (int64:si in 0i64...s.input_secs.count) {
+                InputSec:sec = s.input_secs[si];
+                if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+                bool:is_nb = (sec.sh_type == SHT_NOBITS);
+                if (nobits_pass == 0i64 && is_nb) { continue; }
+                if (nobits_pass == 1i64 && !is_nb) { continue; }
+                int64:sec_load = 0i64 - 1i64;
+                string:oname = raw classify_sec_name(s, sec, @sec_load);
+                if (sec_load != load) { continue; }
+
+                uint32:otype = sec.sh_type;
+                if (otype == SHT_X86_64_UNWIND) { otype = SHT_PROGBITS; }
+                uint64:out_fl = sec.sh_flags & (SHF_WRITE | SHF_ALLOC | SHF_EXECINSTR | SHF_TLS);
+                OutSecId:oid = raw find_or_create_outsec(s, oname, otype, out_fl, load);
+                OutSec:os = s.out_secs[oid.i - 1i64];
+                uint64:al = sec.sh_addralign;
+                if (al == 0u64 || !(raw is_pow2_u64(al))) { al = 1u64; }
+                if (al > os.align) { os.align = al; }
+                uint64:off_in_out = raw align_up(os.size, al);
+                os.size = off_in_out + sec.sh_size;
+                s.out_secs[oid.i - 1i64] = os;
+
+                sec.out_sec = oid;
+                sec.out_offset = off_in_out;
+                s.input_secs[si] = sec;
+            }
+            nobits_pass = nobits_pass + 1i64;
+        }
+        load = load + 1i64;
+    }
+
+    // Place SHN_COMMON symbols into .bss (LOAD 3).
+    bool:has_common = false;
+    for (int64:ci in 0i64...s.symbols.count) {
+        if (s.symbols[ci].def == DefKind.CommonDef) { has_common = true; break; }
+    }
+    OutSecId:bss_oid = NO_OUT_SEC;
+    if (has_common) {
+        bss_oid = raw find_or_create_outsec(s, ".bss", SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 3i64);
+        OutSec:bs = s.out_secs[bss_oid.i - 1i64];
+        for (int64:ci in 0i64...s.symbols.count) {
+            Symbol:gs = s.symbols[ci];
+            if (gs.def == DefKind.CommonDef) {
+                uint64:ca = gs.def_align;
+                if (ca == 0u64 || !(raw is_pow2_u64(ca))) { ca = 1u64; }
+                if (ca > bs.align) { bs.align = ca; }
+                uint64:off = raw align_up(bs.size, ca);
+                gs.def_value = off;
+                bs.size = off + gs.def_size;
+                s.symbols[ci] = gs;
+            }
+        }
+        s.out_secs[bss_oid.i - 1i64] = bs;
+    }
+
+    // Determine which loads (1..3) are non-empty; LOAD 0 always holds Ehdr + Phdrs.
+    bool:has_l1 = false;
+    bool:has_l2 = false;
+    bool:has_l3 = false;
+    for (int64:oi in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[oi];
+        if (os.load_idx == 1i64) { has_l1 = true; }
+        if (os.load_idx == 2i64) { has_l2 = true; }
+        if (os.load_idx == 3i64) { has_l3 = true; }
+    }
+    int64:phdr_count = 1i64; // LOAD 0
+    if (has_l1) { phdr_count = phdr_count + 1i64; }
+    if (has_l2) { phdr_count = phdr_count + 1i64; }
+    if (has_l3) { phdr_count = phdr_count + 1i64; }
+    if (has_l2 && s.opts.relro) { phdr_count = phdr_count + 1i64; } // PT_GNU_RELRO
+    phdr_count = phdr_count + 1i64; // PT_GNU_STACK
+
+    // 2. Lay out LOAD 0..3 and build Phdr table.
+    uint64:cur_off = (ELF64_EHDR_SIZE => uint64) + ((phdr_count =>! uint64) * (ELF64_PHDR_SIZE => uint64));
+    uint64:cur_vaddr = base_vaddr + cur_off;
+
+    // LOAD 0 (R): starts at file_off=0, vaddr=base_vaddr.
+    uint64:l0_align = page;
+    for (int64:oi in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[oi];
+        if (os.load_idx != 0i64) { continue; }
+        if (os.align > l0_align) { l0_align = os.align; }
+        cur_off = raw align_up(cur_off, os.align);
+        cur_vaddr = base_vaddr + cur_off;
+        os.file_off = cur_off;
+        os.vaddr = cur_vaddr;
+        os.lma = cur_vaddr;
+        s.out_secs[oi] = os;
+        cur_off = cur_off + os.size;
+        cur_vaddr = base_vaddr + cur_off;
+    }
+    drop list_push(@s.phdrs, Phdr{
+        id: PhdrId{ i: s.phdrs.count + 1i64 },
+        p_type: PT_LOAD,
+        p_flags: PF_R,
+        p_offset: 0u64,
+        p_vaddr: base_vaddr,
+        p_paddr: base_vaddr,
+        p_filesz: cur_off,
+        p_memsz: cur_off,
+        p_align: l0_align
+    });
+    uint64:prev_end_vaddr = base_vaddr + cur_off;
+
+    // Helper loop for LOAD 1 (RX), LOAD 2 (RELRO), LOAD 3 (RW).
+    bool:have_relro = false;
+    uint64:relro_off = 0u64;
+    uint64:relro_vaddr = 0u64;
+    uint64:relro_filesz = 0u64;
+    uint64:relro_memsz = 0u64;
+
+    int64:li = 1i64;
+    while (li <= 3i64) decreases 4i64 - li {
+        bool:active = (li == 1i64 && has_l1) || (li == 2i64 && has_l2) || (li == 3i64 && has_l3);
+        if (!active) { li = li + 1i64; continue; }
+
+        uint64:seg_align = page;
+        uint64:first_sec_align = 1u64;
+        bool:saw_first = false;
+        for (int64:oi in 0i64...s.out_secs.count) {
+            OutSec:os = s.out_secs[oi];
+            if (os.load_idx != li) { continue; }
+            if (os.align > seg_align) { seg_align = os.align; }
+            if (!saw_first) { first_sec_align = os.align; saw_first = true; }
+        }
+
+        // Align file_off to first section's alignment, then choose vaddr on a new page
+        // congruent to file_off modulo seg_align (doc 03 section 1).
+        cur_off = raw align_up(cur_off, first_sec_align);
+        uint64:min_vaddr = raw align_up(prev_end_vaddr, page);
+        uint64:seg_off = cur_off;
+        uint64:seg_vaddr = raw align_vaddr_to_off(min_vaddr, seg_off, seg_align);
+        cur_vaddr = seg_vaddr;
+        uint64:seg_file_end = seg_off;
+
+        for (int64:oi in 0i64...s.out_secs.count) {
+            OutSec:os = s.out_secs[oi];
+            if (os.load_idx != li) { continue; }
+            cur_vaddr = raw align_up(cur_vaddr, os.align);
+            if (os.sh_type == SHT_NOBITS) {
+                os.file_off = seg_file_end;
+                os.vaddr = cur_vaddr;
+                os.lma = cur_vaddr;
+                cur_vaddr = cur_vaddr + os.size;
+            } else {
+                // Keep file_off in lockstep with vaddr for PROGBITS inside a load.
+                uint64:foff = seg_off + (cur_vaddr - seg_vaddr);
+                os.file_off = foff;
+                os.vaddr = cur_vaddr;
+                os.lma = cur_vaddr;
+                cur_vaddr = cur_vaddr + os.size;
+                seg_file_end = foff + os.size;
+            }
+            s.out_secs[oi] = os;
+        }
+        uint64:seg_filesz = seg_file_end - seg_off;
+        uint64:seg_memsz = cur_vaddr - seg_vaddr;
+        if (li == 2i64 && s.opts.relro) {
+            // RELRO memory size rounds up to the next page boundary (doc 03 section 1).
+            uint64:relro_end = raw align_up(seg_vaddr + seg_memsz, page);
+            seg_memsz = relro_end - seg_vaddr;
+            have_relro = true;
+            relro_off = seg_off;
+            relro_vaddr = seg_vaddr;
+            relro_filesz = seg_filesz;
+            relro_memsz = seg_memsz;
+        }
+        uint32:pflags = PF_R | PF_W;
+        if (li == 1i64) { pflags = PF_R | PF_X; }
+        drop list_push(@s.phdrs, Phdr{
+            id: PhdrId{ i: s.phdrs.count + 1i64 },
+            p_type: PT_LOAD,
+            p_flags: pflags,
+            p_offset: seg_off,
+            p_vaddr: seg_vaddr,
+            p_paddr: seg_vaddr,
+            p_filesz: seg_filesz,
+            p_memsz: seg_memsz,
+            p_align: seg_align
+        });
+        cur_off = seg_file_end;
+        prev_end_vaddr = seg_vaddr + seg_memsz;
+        li = li + 1i64;
+    }
+
+    if (have_relro) {
+        drop list_push(@s.phdrs, Phdr{
+            id: PhdrId{ i: s.phdrs.count + 1i64 },
+            p_type: PT_GNU_RELRO,
+            p_flags: PF_R,
+            p_offset: relro_off,
+            p_vaddr: relro_vaddr,
+            p_paddr: relro_vaddr,
+            p_filesz: relro_filesz,
+            p_memsz: relro_memsz,
+            p_align: 1u64
+        });
+    }
+
+    uint32:stack_flags = PF_R | PF_W;
+    if (s.opts.execstack) { stack_flags = stack_flags | PF_X; }
+    drop list_push(@s.phdrs, Phdr{
+        id: PhdrId{ i: s.phdrs.count + 1i64 },
+        p_type: PT_GNU_STACK,
+        p_flags: stack_flags,
+        p_offset: 0u64,
+        p_vaddr: 0u64,
+        p_paddr: 0u64,
+        p_filesz: 0u64,
+        p_memsz: 0u64,
+        p_align: 16u64
+    });
+
+    // 3. Compute final VMA of every defined global symbol.
+    for (int64:si in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[si];
+        if (gs.def == DefKind.None) {
+            gs.final_vaddr = 0u64;
+        } else if (gs.def == DefKind.CommonDef) {
+            if (bss_oid.i > 0i64) {
+                gs.final_vaddr = s.out_secs[bss_oid.i - 1i64].vaddr + gs.def_value;
+            }
+        } else if (gs.def_shndx == SHN_ABS) {
+            gs.final_vaddr = gs.def_value;
+        } else if (gs.def_sec.i > 0i64) {
+            InputSec:isec = s.input_secs[gs.def_sec.i - 1i64];
+            if (isec.out_sec.i > 0i64) {
+                OutSec:os = s.out_secs[isec.out_sec.i - 1i64];
+                gs.final_vaddr = os.vaddr + isec.out_offset + gs.def_value;
+            }
+        }
+        s.symbols[si] = gs;
+    }
+
+    pass cur_off;
+};

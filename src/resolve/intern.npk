@@ -1,0 +1,210 @@
+// Flat FNV-1a string interner and byte-string helpers (plan doc 05 WP-14).
+//
+// All interned names live contiguously in Session.str_bytes; StrId.i == 0
+// is NO_STR (the empty string). Lookup and insertion are amortized O(1).
+
+mod:intern;
+
+use "../contracts/handles.npk".*;
+use "../contracts/session.npk".*;
+
+// FNV-1a 64-bit parameters (computed without literals above 2^63-1).
+func:fnv_basis = uint64() pure never fails {
+    pass (065E2225hexu64 << 32u64) | 084222325hexu64 | (080000000hexu64 << 32u64);
+};
+
+func:fnv_prime = uint64() pure never fails {
+    pass (0100hexu64 << 32u64) | 000001B3hexu64;
+};
+
+pub func:hash_string = uint64(string:txt) pure never fails {
+    uint64:h = raw fnv_basis();
+    uint64:p = raw fnv_prime();
+    for (int64:i in 0i64...txt.len) {
+        h = (h ^ (txt.ptr[i] => uint64)) *% p;
+    }
+    pass h;
+};
+
+pub func:hash_raw_slice = uint64(List<uint8>->:buf, int64:off, int64:len) never fails {
+    uint64:h = raw fnv_basis();
+    uint64:p = raw fnv_prime();
+    for (int64:i in 0i64...len) {
+        h = (h ^ ((<-buf)[off + i] => uint64)) *% p;
+    }
+    pass h;
+};
+
+func:str_ht_grow = NIL(Session->:s) never fails {
+    int64:old_cap = s.str_ht.count;
+    int64:new_cap = old_cap * 2i64;
+    if (new_cap < 256i64) { new_cap = 256i64; }
+    List<int64>:ht = raw list_init::<int64>(new_cap);
+    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0i64); }
+    uint64:mask = (new_cap - 1i64) =>! uint64;
+    for (int64:id in 1i64...s.strings.count) {
+        uint64:h = s.strings[id].hash;
+        int64:slot = (h & mask) =>! int64;
+        int64:steps = 0i64;
+        while (ht[slot] != 0i64 && steps < new_cap) decreases new_cap - steps {
+            slot = slot + 1i64;
+            if (slot >= new_cap) { slot = 0i64; }
+            steps = steps + 1i64;
+        }
+        ht[slot] = id;
+    }
+    s.str_ht = move(ht);
+    pass NIL;
+};
+
+func:entry_eq_string = bool(Session->:s, int64:id, string:txt) never fails {
+    StrEntry:e = s.strings[id];
+    if (e.len != txt.len) { pass false; }
+    for (int64:i in 0i64...e.len) {
+        if (s.str_bytes[e.off + i] != txt.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+func:entry_eq_raw = bool(Session->:s, int64:id, int64:off, int64:len) never fails {
+    StrEntry:e = s.strings[id];
+    if (e.len != len) { pass false; }
+    for (int64:i in 0i64...len) {
+        if (s.str_bytes[e.off + i] != s.raw_bytes[off + i]) { pass false; }
+    }
+    pass true;
+};
+
+pub func:intern_str = StrId(Session->:s, string:txt) never fails {
+    if (txt.len == 0i64) { pass NO_STR; }
+    if ((s.strings.count * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    uint64:h = raw hash_string(txt);
+    int64:cap = s.str_ht.count;
+    uint64:mask = (cap - 1i64) =>! uint64;
+    int64:slot = (h & mask) =>! int64;
+    int64:steps = 0i64;
+    while (steps < cap) decreases cap - steps {
+        int64:cur = s.str_ht[slot];
+        if (cur == 0i64) {
+            int64:off = s.str_bytes.count;
+            drop list_reserve(@s.str_bytes, txt.len);
+            for (int64:i in 0i64...txt.len) {
+                drop list_push(@s.str_bytes, txt.ptr[i]);
+            }
+            int64:new_id = s.strings.count;
+            drop list_push(@s.strings, StrEntry{ off: off, len: txt.len, hash: h });
+            s.str_ht[slot] = new_id;
+            pass StrId{ i: new_id };
+        }
+        if (s.strings[cur].hash == h && (raw entry_eq_string(s, cur, txt))) {
+            pass StrId{ i: cur };
+        }
+        slot = slot + 1i64;
+        if (slot >= cap) { slot = 0i64; }
+        steps = steps + 1i64;
+    }
+    pass NO_STR;
+};
+
+// Intern a slice directly from Session.raw_bytes without allocating an intermediate string.
+pub func:intern_raw = StrId(Session->:s, int64:off, int64:len) never fails {
+    if (len <= 0i64) { pass NO_STR; }
+    if ((s.strings.count * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    uint64:h = raw hash_raw_slice(@s.raw_bytes, off, len);
+    int64:cap = s.str_ht.count;
+    uint64:mask = (cap - 1i64) =>! uint64;
+    int64:slot = (h & mask) =>! int64;
+    int64:steps = 0i64;
+    while (steps < cap) decreases cap - steps {
+        int64:cur = s.str_ht[slot];
+        if (cur == 0i64) {
+            int64:dst_off = s.str_bytes.count;
+            drop list_reserve(@s.str_bytes, len);
+            for (int64:i in 0i64...len) {
+                drop list_push(@s.str_bytes, s.raw_bytes[off + i]);
+            }
+            int64:new_id = s.strings.count;
+            drop list_push(@s.strings, StrEntry{ off: dst_off, len: len, hash: h });
+            s.str_ht[slot] = new_id;
+            pass StrId{ i: new_id };
+        }
+        if (s.strings[cur].hash == h && (raw entry_eq_raw(s, cur, off, len))) {
+            pass StrId{ i: cur };
+        }
+        slot = slot + 1i64;
+        if (slot >= cap) { slot = 0i64; }
+        steps = steps + 1i64;
+    }
+    pass NO_STR;
+};
+
+// Copy an interned StrId into an owned Nitpick string.
+pub func:str_text = string(Session->:s, StrId:id) never fails {
+    if (id.i <= 0i64 || id.i >= s.strings.count) { pass ""; }
+    StrEntry:e = s.strings[id.i];
+    if (e.len <= 0i64) { pass ""; }
+    wild int8->:buf = alloc(e.len);
+    for (int64:i in 0i64...e.len) {
+        buf[i] = s.str_bytes[e.off + i] =>! int8;
+    }
+    string:owned = string_concat(string_from_bytes(buf, e.len), "");
+    dalloc(buf);
+    pass owned;
+};
+
+pub func:str_len = int64(Session->:s, StrId:id) never fails {
+    if (id.i <= 0i64 || id.i >= s.strings.count) { pass 0i64; }
+    pass s.strings[id.i].len;
+};
+
+pub func:str_byte = uint8(Session->:s, StrId:id, int64:idx) never fails {
+    StrEntry:e = s.strings[id.i];
+    pass s.str_bytes[e.off + idx];
+};
+
+pub func:str_eq_lit = bool(Session->:s, StrId:id, string:lit) never fails {
+    if (id.i <= 0i64 || id.i >= s.strings.count) { pass lit.len == 0i64; }
+    pass raw entry_eq_string(s, id.i, lit);
+};
+
+pub func:str_starts_lit = bool(Session->:s, StrId:id, string:prefix) never fails {
+    if (prefix.len == 0i64) { pass true; }
+    if (id.i <= 0i64 || id.i >= s.strings.count) { pass false; }
+    StrEntry:e = s.strings[id.i];
+    if (e.len < prefix.len) { pass false; }
+    for (int64:i in 0i64...prefix.len) {
+        if (s.str_bytes[e.off + i] != prefix.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+pub func:str_eq = bool(string:a, string:b) pure never fails {
+    if (a.len != b.len) { pass false; }
+    for (int64:i in 0i64...a.len) {
+        if (a.ptr[i] != b.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+pub func:str_starts = bool(string:s, string:prefix) pure never fails {
+    if (prefix.len > s.len) { pass false; }
+    for (int64:i in 0i64...prefix.len) {
+        if (s.ptr[i] != prefix.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+pub func:str_copy = string(string:s) never fails {
+    pass string_concat(s, "");
+};
+
+pub func:str_slice_safe = string(string:s, int64:lo, int64:hi) never fails {
+    int64:a = lo;
+    int64:b = hi;
+    if (a < 0i64) { a = 0i64; }
+    if (b > s.len) { b = s.len; }
+    if (a >= b) { pass ""; }
+    Result<string>:r = string_slice(s, a, b);
+    if (r.is_error) { pass ""; }
+    pass move(r.value);
+};

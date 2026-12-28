@@ -1,0 +1,257 @@
+// x86-64 relocation application & GOTPCRELX relaxation (PORT-11,
+// plan doc 02 section 2 & doc 05 WP-32).
+
+mod:apply_x64;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+
+func:reloc_place = Place(Session->:s, InputSec:sec, uint64:off, StrId:sym_name) never fails {
+    InputFile:f = s.files[sec.file.i - 1i64];
+    pass Place{
+        file: f.path,
+        member: f.member,
+        section: sec.name,
+        offset: off =>! int64,
+        symbol: sym_name
+    };
+};
+
+// Resolve target value S and size Z for an InputSym in `file`.
+func:resolve_input_sym = uint64(Session->:s, InputSym:isym, uint64->:out_size,
+                                bool->:out_is_defined, bool->:out_is_abs) never fails {
+    if (isym.bind != STB_LOCAL && isym.global_sym.i > 0i64) {
+        Symbol:gs = s.symbols[isym.global_sym.i - 1i64];
+        (<-out_size) = gs.def_size;
+        (<-out_is_defined) = (gs.def != DefKind.None);
+        (<-out_is_abs) = (gs.def_shndx == SHN_ABS);
+        pass gs.final_vaddr;
+    }
+    (<-out_size) = isym.size;
+    if (isym.shndx == SHN_UNDEF) {
+        (<-out_is_defined) = false;
+        (<-out_is_abs) = false;
+        pass 0u64;
+    }
+    if (isym.shndx == SHN_ABS) {
+        (<-out_is_defined) = true;
+        (<-out_is_abs) = true;
+        pass isym.value;
+    }
+    if (isym.sec.i > 0i64) {
+        InputSec:ts = s.input_secs[isym.sec.i - 1i64];
+        if (!ts.discarded && ts.out_sec.i > 0i64) {
+            OutSec:os = s.out_secs[ts.out_sec.i - 1i64];
+            (<-out_is_defined) = true;
+            (<-out_is_abs) = false;
+            pass os.vaddr + ts.out_offset + isym.value;
+        }
+    }
+    (<-out_is_defined) = false;
+    (<-out_is_abs) = false;
+    pass 0u64;
+};
+
+// Apply all relocations for all kept alloc sections directly onto the output image buffer.
+pub func:apply_static_relocs = bool(Session->:s, List<uint8>->:img) never fails {
+    bool:ok = true;
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || sec.out_sec.i == 0i64 || sec.reloc_count == 0i64) { continue; }
+        if (sec.sh_type == SHT_NOBITS) { continue; }
+        OutSec:os = s.out_secs[sec.out_sec.i - 1i64];
+        InputFile:f = s.files[sec.file.i - 1i64];
+        uint64:sec_vaddr = os.vaddr + sec.out_offset;
+        uint64:sec_foff = os.file_off + sec.out_offset;
+
+        int64:ri = 0i64;
+        while (ri < sec.reloc_count) decreases sec.reloc_count - ri {
+            InputReloc:rel = s.relocs[sec.first_reloc + ri];
+            ri = ri + 1i64;
+            if (rel.r_type == R_X86_64_NONE) { continue; }
+
+            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
+            StrId:sname = isym.name;
+            if (sname.i == 0i64 && isym.sec.i > 0i64) {
+                sname = s.input_secs[isym.sec.i - 1i64].name;
+            }
+            Place:rp = raw reloc_place(s, sec, rel.r_offset, sname);
+
+            RelocAccept:cls = raw reloc_classify(rel.r_type);
+            if (cls == RelocAccept.Reserved) {
+                discard(raw diag_record(s, REL_RESERVED, raw reloc_name(rel.r_type), rp));
+                ok = false;
+                continue;
+            }
+            if (cls == RelocAccept.Refused) {
+                discard(raw diag_record(s, REL_UNSUPPORTED, raw reloc_name(rel.r_type), rp));
+                ok = false;
+                continue;
+            }
+
+            int64:w = raw reloc_width(rel.r_type);
+            if (rel.r_offset > sec.sh_size || (w =>! uint64) > (sec.sh_size - rel.r_offset)) {
+                discard(raw diag_record(s, REL_BAD_OFFSET, raw reloc_name(rel.r_type), rp));
+                ok = false;
+                continue;
+            }
+
+            uint64:sym_size = 0u64;
+            bool:is_def = false;
+            bool:is_abs = false;
+            uint64:S = raw resolve_input_sym(s, isym, @sym_size, @is_def, @is_abs);
+            uint64:A = rel.r_addend =>! uint64;
+            uint64:P = sec_vaddr + rel.r_offset;
+            int64:dst = (sec_foff + rel.r_offset) =>! int64;
+            uint32:rt = rel.r_type;
+
+            if (rt == R_X86_64_64) {
+                drop patch_u64(img, dst, S +% A);
+                continue;
+            }
+            if (rt == R_X86_64_PC64) {
+                drop patch_u64(img, dst, (S +% A) -% P);
+                continue;
+            }
+            if (rt == R_X86_64_SIZE64) {
+                drop patch_u64(img, dst, sym_size +% A);
+                continue;
+            }
+            if (rt == R_X86_64_PC32 || rt == R_X86_64_PLT32) {
+                uint64:val = (S +% A) -% P;
+                if (!(raw fits_i32s(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                continue;
+            }
+            if (rt == R_X86_64_32) {
+                uint64:val = S +% A;
+                if (!(raw fits_u32(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                continue;
+            }
+            if (rt == R_X86_64_32S) {
+                uint64:val = S +% A;
+                if (!(raw fits_i32s(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                continue;
+            }
+            if (rt == R_X86_64_SIZE32) {
+                uint64:val = sym_size +% A;
+                if (!(raw fits_u32(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                continue;
+            }
+            if (rt == R_X86_64_16) {
+                uint64:val = S +% A;
+                if (!(raw fits_i16_or_u16(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u16(img, dst, (val & 0FFFFhexu64) =>! uint16);
+                continue;
+            }
+            if (rt == R_X86_64_PC16) {
+                uint64:val = (S +% A) -% P;
+                if (!(raw fits_i16(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u16(img, dst, (val & 0FFFFhexu64) =>! uint16);
+                continue;
+            }
+            if (rt == R_X86_64_8) {
+                uint64:val = S +% A;
+                if (!(raw fits_i8_or_u8(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u8(img, dst, (val & 0FFhexu64) =>! uint8);
+                continue;
+            }
+            if (rt == R_X86_64_PC8) {
+                uint64:val = (S +% A) -% P;
+                if (!(raw fits_i8(val))) {
+                    discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                    ok = false;
+                    continue;
+                }
+                drop patch_u8(img, dst, (val & 0FFhexu64) =>! uint8);
+                continue;
+            }
+            if (rt == R_X86_64_REX_GOTPCRELX || rt == R_X86_64_GOTPCRELX) {
+                // Doc 02 section 2.3: relax [REX.W] 8B /r -> 8D /r, FF 15 -> 67 E8, FF 25 -> E9 + 90.
+                if (is_def && !is_abs && rel.r_addend == (0i64 - 4i64) && rel.r_offset >= 2u64) {
+                    uint8:op = (<-img)[dst - 2i64];
+                    uint8:modrm = (<-img)[dst - 1i64];
+                    if (op == 08Bhexu8 && (modrm & 0C7hexu8) == 05hexu8) {
+                        uint64:val = (S -% P) -% 4u64;
+                        if (!(raw fits_i32s(val))) {
+                            discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                            ok = false;
+                            continue;
+                        }
+                        drop patch_u8(img, dst - 2i64, 08Dhexu8);
+                        drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                        continue;
+                    }
+                    if (op == 0FFhexu8 && modrm == 015hexu8) {
+                        uint64:val = (S -% P) -% 4u64;
+                        if (!(raw fits_i32s(val))) {
+                            discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                            ok = false;
+                            continue;
+                        }
+                        drop patch_u8(img, dst - 2i64, 067hexu8);
+                        drop patch_u8(img, dst - 1i64, 0E8hexu8);
+                        drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+                        continue;
+                    }
+                    if (op == 0FFhexu8 && modrm == 025hexu8) {
+                        uint64:val = (S -% P) -% 3u64;
+                        if (!(raw fits_i32s(val))) {
+                            discard(raw diag_record(s, REL_OVERFLOW, raw reloc_name(rt), rp));
+                            ok = false;
+                            continue;
+                        }
+                        drop patch_u8(img, dst - 2i64, 0E9hexu8);
+                        drop patch_u32(img, dst - 1i64, (val & 0FFFFFFFFhexu64) =>! uint32);
+                        drop patch_u8(img, dst + 3i64, 090hexu8);
+                        continue;
+                    }
+                }
+                discard(raw diag_record(s, REL_UNSUPPORTED, string_concat(raw reloc_name(rt), " (needs GOT slot)"), rp));
+                ok = false;
+                continue;
+            }
+            discard(raw diag_record(s, REL_UNSUPPORTED, raw reloc_name(rt), rp));
+            ok = false;
+        }
+    }
+    pass ok;
+};

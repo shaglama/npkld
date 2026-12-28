@@ -1,0 +1,292 @@
+// Flat-table linker IR structures: InputFile, InputSec, InputSym, InputReloc,
+// MergeFrag, Symbol, OutSec, Phdr, SlotPlan, EhCie, EhFde (plan doc 05 WP-04).
+
+mod:ir_link;
+
+use "./handles.npk".*;
+use "./elf64_spec.npk".*;
+use "./elf_raw.npk".*;
+
+#[derive(Copy)]
+pub enum:InputFileKind = {
+    ObjFile;
+    SharedFile;
+    ArchiveFile;
+    ScriptFile;
+};
+
+// One loaded object, shared library, or archive member.
+#[derive(Copy)]
+pub struct:InputFile = {
+    FileId:id;
+    InputFileKind:kind;
+    StrId:path;          // path as written or resolved
+    StrId:member;        // archive member name, or NO_STR
+    StrId:soname;        // DT_SONAME or derived needed name for SharedFile
+    int64:data_off;      // byte offset into Session.raw_bytes
+    int64:data_len;
+    int64:order;         // deterministic file order (doc 01 section 2.3)
+    int64:first_sec;     // range in Session.input_secs
+    int64:sec_count;
+    int64:first_sym;     // range in Session.input_syms (all symbols in file's symtab/dynsym)
+    int64:sym_count;
+    int64:local_sym_end; // sh_info of symtab
+    bool:as_needed;      // --as-needed active when library was seen
+    bool:needed;         // true if library goes into DT_NEEDED
+    bool:has_gnu_stack;
+    bool:gnu_stack_exec;
+    bool:has_code;
+};
+
+// One input section from an ET_REL object (or a synthetic section).
+#[derive(Copy)]
+pub struct:InputSec = {
+    SecId:id;
+    FileId:file;
+    int64:shndx;         // original ELF section index (resolved through SHN_XINDEX)
+    StrId:name;
+    uint32:sh_type;
+    uint64:sh_flags;
+    uint64:sh_addr;
+    uint64:sh_offset;    // offset within the file's bytes
+    uint64:sh_size;
+    uint32:sh_link;
+    uint32:sh_info;
+    uint64:sh_addralign;
+    uint64:sh_entsize;
+    int64:first_reloc;   // range in Session.relocs
+    int64:reloc_count;
+    GroupId:group;       // owning COMDAT group, or NO_GROUP
+    bool:discarded;      // dropped by COMDAT, /DISCARD/, or --gc-sections
+    bool:live;           // marked live by --gc-sections
+    bool:merged;         // true if broken into SHF_MERGE fragments
+    OutSecId:out_sec;
+    uint64:out_offset;   // offset inside output section
+};
+
+// One per-file ELF symbol entry (index i in file's symtab/dynsym).
+#[derive(Copy)]
+pub struct:InputSym = {
+    FileId:file;
+    int64:elf_index;
+    StrId:name;
+    StrId:version;       // version name for shared defs / .symver, or NO_STR
+    bool:ver_default;    // true for @@ default version, false for @ non-default
+    uint8:bind;
+    uint8:typ;
+    uint8:vis;
+    uint32:shndx;        // resolved 32-bit section index
+    SecId:sec;           // mapped InputSec, or NO_SEC
+    uint64:value;
+    uint64:size;
+    SymId:global_sym;    // resolved global Symbol handle for non-local symbols, or NO_SYM
+};
+
+// One Rela relocation entry attached to an InputSec.
+#[derive(Copy)]
+pub struct:InputReloc = {
+    RelocId:id;
+    SecId:sec;
+    uint64:r_offset;
+    uint32:r_type;
+    int64:sym_index;     // index into owning file's local+global symtab
+    int64:r_addend;      // signed 64-bit addend
+    TlsRelaxKind:tls_relax;
+    bool:got_relaxed;    // GOTPCRELX / REX_GOTPCRELX relaxed to lea/call/jmp
+    bool:consumed;       // TLS __tls_get_addr call relocation consumed by prior TLSGD/TLSLD
+};
+
+// One deduplicated piece of an SHF_MERGE section (doc 01 section 1.3).
+#[derive(Copy)]
+pub struct:MergeFrag = {
+    MergeFragId:id;
+    SecId:src_sec;
+    uint64:src_off;
+    uint64:size;
+    uint64:align;
+    uint64:entsize;
+    uint64:sh_flags;
+    uint64:hash;
+    OutSecId:out_sec;
+    uint64:out_off;
+    bool:live;
+};
+
+// One SHT_GROUP record.
+#[derive(Copy)]
+pub struct:ComdatGroup = {
+    GroupId:id;
+    FileId:file;
+    StrId:signature;
+    uint32:flags;
+    bool:kept;
+};
+
+// Global symbol table entry (doc 02 section 1.1).
+// References, definition, and archive candidate are tracked separately.
+#[derive(Copy)]
+pub struct:Symbol = {
+    SymId:id;
+    StrId:name;
+    StrId:version;       // bound version name if shared, or NO_STR
+    RefFlags:refs;
+    DefKind:def;
+    FileId:def_file;
+    SecId:def_sec;
+    uint32:def_shndx;    // SHN_ABS, SHN_COMMON, or real section
+    uint64:def_value;
+    uint64:def_size;
+    uint64:def_align;    // for SHN_COMMON merging
+    uint8:def_type;      // STT_*
+    uint8:visibility;    // strictest STV_*
+    bool:is_synth;       // linker-synthesized symbol (doc 02 section 1.6)
+    bool:is_exported;
+    bool:preemptible;
+    bool:in_dynsym;
+    bool:ver_weak;       // true if all references to versioned shared sym are weak
+    // Archive candidate (doc 01 section 2.2, doc 02 section 1.1)
+    int64:cand_archive;  // index into Session.archives, -1 if none
+    int64:cand_member;   // member offset/index in archive, -1 if none
+    // First reference site (for diagnostics & backrefs)
+    FileId:first_ref_file;
+    SecId:first_ref_sec;
+    uint64:first_ref_off;
+    // Dynamic / GOT / PLT / Copy / IFUNC slot assignments
+    int64:dynsym_idx;    // 0 if not in .dynsym
+    GotSlotId:got_slot;
+    PltSlotId:plt_slot;
+    GotSlotId:tls_gd_slot;
+    GotSlotId:tls_ie_slot;
+    bool:needs_copy;
+    bool:canonical_plt;  // function address taken in PDE -> st_shndx=0, st_value=PLT
+    uint64:copy_offset;  // offset in .bss or .bss.rel.ro
+    bool:copy_in_relro;
+    uint64:final_vaddr;  // computed after layout
+};
+
+// One output section.
+#[derive(Copy)]
+pub struct:OutSec = {
+    OutSecId:id;
+    StrId:name;
+    uint32:sh_type;
+    uint64:sh_flags;
+    uint64:vaddr;
+    uint64:lma;
+    uint64:file_off;
+    uint64:size;
+    uint64:align;
+    uint64:entsize;
+    uint32:sh_link;
+    uint32:sh_info;
+    int64:load_idx;      // 0=R, 1=RX, 2=RELRO, 3=RW, -1=non-alloc
+    int64:elf_shndx;     // final 1-based section index in output Shdr table
+};
+
+// One program header entry.
+#[derive(Copy)]
+pub struct:Phdr = {
+    PhdrId:id;
+    uint32:p_type;
+    uint32:p_flags;
+    uint64:p_offset;
+    uint64:p_vaddr;
+    uint64:p_paddr;
+    uint64:p_filesz;
+    uint64:p_memsz;
+    uint64:p_align;
+};
+
+// One planned GOT / PLT / dynamic relocation slot (WP-22, PORT-08).
+#[derive(Copy)]
+pub enum:GotKind = {
+    GotNormal;
+    GotIfunc;
+    GotTlsGd;
+    GotTlsLd;
+    GotTlsIe;
+};
+
+#[derive(Copy)]
+pub struct:GotSlot = {
+    GotSlotId:id;
+    GotKind:kind;
+    SymId:sym;
+    uint64:offset;       // offset inside .got (or .got.plt for IFUNC under lazy)
+    bool:in_got_plt;
+};
+
+#[derive(Copy)]
+pub struct:PltSlot = {
+    PltSlotId:id;
+    SymId:sym;
+    uint64:plt_off;      // offset in .plt or .iplt
+    uint64:got_plt_off;  // offset in .got.plt (or .got for .plt.got)
+    bool:is_ifunc;
+    bool:is_plt_got;     // 8-byte entry using data GOT slot
+    int64:rela_plt_idx;
+};
+
+#[derive(Copy)]
+pub struct:DynReloc = {
+    OutSecId:target_sec;
+    uint64:offset;       // offset in target_sec (converted to vaddr at emit)
+    uint32:r_type;
+    SymId:sym;           // NO_SYM for RELATIVE/IRELATIVE/local DTPMOD64
+    int64:addend;
+    bool:in_rela_plt;
+    bool:in_rela_iplt;
+};
+
+// Summary of all scan-phase sizing decisions (fixed before layout; doc 00 section 2).
+#[derive(Copy)]
+pub struct:SlotPlan = {
+    bool:allow_got_relax;
+    bool:has_tls_ld_slot;
+    uint64:tls_ld_got_off;
+    bool:has_static_tls;
+    int64:got_count;
+    int64:plt_count;
+    int64:plt_got_count;
+    int64:iplt_count;
+    int64:rela_dyn_count;
+    int64:rela_plt_count;
+    int64:rela_iplt_count;
+    int64:copy_bss_size;
+    int64:copy_relro_size;
+};
+
+// Parsed .eh_frame CIE & FDE records (WP-10, WP-28).
+#[derive(Copy)]
+pub struct:EhCie = {
+    int64:idx;
+    SecId:sec;
+    uint64:offset;
+    uint64:length;       // total record bytes including length field
+    bool:is_64bit_len;
+    uint8:fde_enc;       // 'R' pointer encoding
+    uint8:lsda_enc;      // 'L' pointer encoding
+    uint8:pers_enc;      // 'P' pointer encoding
+    SymId:personality;
+    bool:live;
+    int64:canon_cie;     // deduplicated canonical CIE index
+    uint64:out_offset;
+};
+
+#[derive(Copy)]
+pub struct:EhFde = {
+    FdeId:id;
+    SecId:sec;
+    uint64:offset;
+    uint64:length;
+    bool:is_64bit_len;
+    int64:cie_idx;
+    SecId:target_sec;    // section of initial_location relocation
+    uint64:target_off;
+    uint64:pc_range;
+    SecId:lsda_sec;
+    uint64:lsda_off;
+    bool:live;
+    uint64:out_offset;
+    uint64:resolved_pc;
+};

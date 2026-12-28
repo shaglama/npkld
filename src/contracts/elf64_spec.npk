@@ -1,0 +1,230 @@
+// Shared linker enums, bitflags, pure range/alignment/TLS/hash arithmetic,
+// and symbol resolution precedence rules (PORT-01, plan doc 02 & doc 04).
+
+mod:elf64_spec;
+
+#[derive(Copy)]
+pub enum:LinkMode = {
+    StaticExec;
+    StaticPie;
+    DynamicExec;
+    PieExec;
+    SharedDso;
+    FlatBinary;
+};
+
+#[derive(Copy)]
+pub enum:DefKind = {
+    None;
+    SharedDef;
+    WeakDef;
+    CommonDef;
+    StrongDef;
+};
+
+#[derive(Copy)]
+pub enum:TlsRelaxKind = {
+    TlsNone;
+    GdToLe;
+    GdToIe;
+    LdToLe;
+    IeToLe;
+};
+
+// Symbol reference flags (doc 02 section 1.1).
+pub fixed uint8:REF_NONE       = 0u8;
+pub fixed uint8:REF_STRONG_OBJ = 1u8;
+pub fixed uint8:REF_WEAK_OBJ   = 2u8;
+pub fixed uint8:REF_SHARED     = 4u8;
+
+#[derive(Copy)]
+pub struct:RefFlags = { uint8:bits; };
+
+pub func:ref_empty = RefFlags() pure never fails { pass RefFlags{ bits: REF_NONE }; };
+pub func:ref_has_strong = bool(RefFlags:r) pure never fails { pass (r.bits & REF_STRONG_OBJ) != 0u8; };
+pub func:ref_has_weak = bool(RefFlags:r) pure never fails { pass (r.bits & REF_WEAK_OBJ) != 0u8; };
+pub func:ref_has_shared = bool(RefFlags:r) pure never fails { pass (r.bits & REF_SHARED) != 0u8; };
+pub func:ref_add = RefFlags(RefFlags:r, uint8:flag) pure never fails { pass RefFlags{ bits: r.bits | flag }; };
+pub func:ref_union = RefFlags(RefFlags:a, RefFlags:b) pure never fails { pass RefFlags{ bits: a.bits | b.bits }; };
+
+pub func:link_mode_name = string(LinkMode:m) pure never fails {
+    pick (m) {
+        (LinkMode.StaticExec)  { pass "StaticExec"; },
+        (LinkMode.StaticPie)   { pass "StaticPie"; },
+        (LinkMode.DynamicExec) { pass "DynamicExec"; },
+        (LinkMode.PieExec)     { pass "PieExec"; },
+        (LinkMode.SharedDso)   { pass "SharedDso"; },
+        (LinkMode.FlatBinary)  { pass "FlatBinary"; }
+    }
+};
+
+pub func:link_mode_is_pic = bool(LinkMode:m) pure never fails {
+    pass m == LinkMode.StaticPie || m == LinkMode.PieExec || m == LinkMode.SharedDso;
+};
+
+pub func:link_mode_has_dynamic = bool(LinkMode:m) pure never fails {
+    pass m == LinkMode.StaticPie || m == LinkMode.DynamicExec ||
+         m == LinkMode.PieExec || m == LinkMode.SharedDso;
+};
+
+pub func:link_mode_is_exec = bool(LinkMode:m) pure never fails {
+    pass m == LinkMode.StaticExec || m == LinkMode.StaticPie ||
+         m == LinkMode.DynamicExec || m == LinkMode.PieExec;
+};
+
+// --- symbol precedence matrix (doc 02 section 1.2) ---------------------------
+
+#[derive(Copy)]
+pub enum:DefOutcome = {
+    Keep;
+    Take;
+    MergeCommon;
+    DuplicateError;
+};
+
+// Exact 5x5 matrix from doc 02 section 1.2: rows = existing, cols = incoming.
+pub func:def_combine = DefOutcome(DefKind:cur, DefKind:inc) pure never fails {
+    if (inc == DefKind.None) { pass DefOutcome.Keep; }
+    pick (cur) {
+        (DefKind.None) { pass DefOutcome.Take; },
+        (DefKind.SharedDef) {
+            if (inc == DefKind.SharedDef) { pass DefOutcome.Keep; }
+            pass DefOutcome.Take;
+        },
+        (DefKind.WeakDef) {
+            if (inc == DefKind.CommonDef || inc == DefKind.StrongDef) { pass DefOutcome.Take; }
+            pass DefOutcome.Keep;
+        },
+        (DefKind.CommonDef) {
+            if (inc == DefKind.CommonDef) { pass DefOutcome.MergeCommon; }
+            if (inc == DefKind.StrongDef) { pass DefOutcome.Take; }
+            pass DefOutcome.Keep;
+        },
+        (DefKind.StrongDef) {
+            if (inc == DefKind.StrongDef) { pass DefOutcome.DuplicateError; }
+            pass DefOutcome.Keep;
+        }
+    }
+};
+
+// Doc 02 section 1.2: after every mention, a strong reference with no
+// definition and a known archive candidate takes that member.
+pub func:should_extract_archive = bool(RefFlags:refs, DefKind:cur_def, bool:has_candidate) pure never fails {
+    pass (raw ref_has_strong(refs)) && cur_def == DefKind.None && has_candidate;
+};
+
+// ELF visibility strictness: STV_INTERNAL(1) > STV_HIDDEN(2) > STV_PROTECTED(3) > STV_DEFAULT(0).
+pub func:strictest_visibility = uint8(uint8:a, uint8:b) pure never fails {
+    uint8:va = a & 3u8;
+    uint8:vb = b & 3u8;
+    if (va == 0u8) { pass vb; }
+    if (vb == 0u8) { pass va; }
+    if (va < vb) { pass va; }
+    pass vb;
+};
+
+// --- pure range tests (doc 02 section 2.1, doc 04 section 3) -----------------
+//
+// Values are 64-bit two's complement bit patterns.
+
+pub func:fits_i8 = bool(uint64:v) pure never fails {
+    pass v <= 127u64 || v >= (~0u64 - 127u64);
+};
+
+pub func:fits_u8 = bool(uint64:v) pure never fails {
+    pass v <= 255u64;
+};
+
+pub func:fits_i8_or_u8 = bool(uint64:v) pure never fails {
+    pass v <= 255u64 || v >= (~0u64 - 127u64);
+};
+
+pub func:fits_i16 = bool(uint64:v) pure never fails {
+    pass v <= 32767u64 || v >= (~0u64 - 32767u64);
+};
+
+pub func:fits_u16 = bool(uint64:v) pure never fails {
+    pass v <= 65535u64;
+};
+
+pub func:fits_i16_or_u16 = bool(uint64:v) pure never fails {
+    pass v <= 65535u64 || v >= (~0u64 - 32767u64);
+};
+
+pub func:fits_i32s = bool(uint64:v) pure never fails {
+    pass v <= 07FFFFFFFhexu64 || v >= (~07FFFFFFFhexu64);
+};
+
+pub func:fits_u32 = bool(uint64:v) pure never fails {
+    pass v <= 0FFFFFFFFhexu64;
+};
+
+// --- alignment, TLS offset, and .gnu.hash (doc 03 & doc 04 section 3) --------
+
+pub fixed uint64:ALIGN_MAX = 010000000000hexu64;        // 2^40
+pub fixed uint64:ADDR_MAX  = 04000000000000000hexu64;   // 2^62
+
+pub func:is_pow2_u64 = bool(uint64:a) pure never fails {
+    pass a > 0u64 && (a & (a - 1u64)) == 0u64;
+};
+
+// Align `addr` up to a power-of-two `align` within doc 04 section 3's domain.
+pub func:align_up = uint64(uint64:addr, uint64:align) pure never fails
+    requires align >= 1u64
+    requires align <= ALIGN_MAX
+    requires (align & (align - 1u64)) == 0u64
+    requires addr <= ADDR_MAX {
+    uint64:mask = align - 1u64;
+    pass (addr + mask) & (~mask);
+};
+
+// Align `vaddr` up to the lowest address >= min_vaddr congruent to `off` mod `page`.
+pub func:align_vaddr_to_off = uint64(uint64:min_vaddr, uint64:off, uint64:page) pure never fails
+    requires page >= 1u64
+    requires page <= ALIGN_MAX
+    requires (page & (page - 1u64)) == 0u64
+    requires min_vaddr <= ADDR_MAX {
+    uint64:mask = page - 1u64;
+    uint64:v_mod = min_vaddr & mask;
+    uint64:o_mod = off & mask;
+    if (v_mod <= o_mod) { pass min_vaddr + (o_mod - v_mod); }
+    pass min_vaddr + (page - (v_mod - o_mod));
+};
+
+// Variant II TLS offset (doc 02 section 4):
+//   TP(S) = (S - TLS) - align_up(memsz, align)
+// Returned as a 64-bit two's-complement bit pattern.
+pub func:tls_tp_offset = uint64(uint64:sym_vaddr, uint64:tls_vaddr,
+                                uint64:memsz, uint64:align) pure never fails
+    requires align >= 1u64
+    requires align <= ALIGN_MAX
+    requires (align & (align - 1u64)) == 0u64
+    requires memsz <= ADDR_MAX {
+    uint64:tcb_off = raw align_up(memsz, align);
+    pass (sym_vaddr -% tls_vaddr) -% tcb_off;
+};
+
+// .gnu.hash DJB step (doc 03 section 2.2): h * 33 + byte in 32 bits.
+pub fixed uint32:GNU_HASH_INIT   = 5381u32;
+pub fixed uint32:GNU_HASH_SHIFT2 = 26u32;
+
+pub func:gnu_hash_step = uint32(uint32:h, uint8:b) pure never fails {
+    pass ((h << 5u32) +% h) +% (b => uint32);
+};
+
+// Compute the 64-bit bloom filter mask for hash `h` with shift `shift2` in 0..31.
+pub func:gnu_hash_bloom_mask = uint64(uint32:h, uint32:shift2) pure never fails
+    requires shift2 <= 31u32 {
+    uint64:b1 = (h & 63u32) => uint64;
+    uint64:b2 = ((h >> shift2) & 63u32) => uint64;
+    pass (1u64 << b1) | (1u64 << b2);
+};
+
+// Compute .gnu.hash over a byte string.
+pub func:gnu_hash_str = uint32(string:s) pure never fails {
+    uint32:h = GNU_HASH_INIT;
+    for (int64:i in 0i64...s.len) {
+        h = raw gnu_hash_step(h, s.ptr[i]);
+    }
+    pass h;
+};

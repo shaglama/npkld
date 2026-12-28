@@ -1,0 +1,219 @@
+// Global symbol table & deterministic symbol resolution (PORT-06,
+// plan doc 02 section 1 & doc 05 WP-16).
+
+mod:symtab;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+
+func:sym_ht_grow = NIL(Session->:s) never fails {
+    int64:old_cap = s.sym_ht.count;
+    int64:new_cap = old_cap * 2i64;
+    if (new_cap < 256i64) { new_cap = 256i64; }
+    List<int64>:ht = raw list_init::<int64>(new_cap);
+    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0i64); }
+    uint64:mask = (new_cap - 1i64) =>! uint64;
+    for (int64:idx in 0i64...s.symbols.count) {
+        SymId:sid = s.symbols[idx].id;
+        StrId:nid = s.symbols[idx].name;
+        uint64:h = s.strings[nid.i].hash;
+        int64:slot = (h & mask) =>! int64;
+        int64:steps = 0i64;
+        while (ht[slot] != 0i64 && steps < new_cap) decreases new_cap - steps {
+            slot = slot + 1i64;
+            if (slot >= new_cap) { slot = 0i64; }
+            steps = steps + 1i64;
+        }
+        ht[slot] = sid.i;
+    }
+    s.sym_ht = move(ht);
+    pass NIL;
+};
+
+pub func:sym_find = SymId(Session->:s, StrId:name) never fails {
+    if (name.i <= 0i64 || name.i >= s.strings.count) { pass NO_SYM; }
+    uint64:h = s.strings[name.i].hash;
+    int64:cap = s.sym_ht.count;
+    uint64:mask = (cap - 1i64) =>! uint64;
+    int64:slot = (h & mask) =>! int64;
+    int64:steps = 0i64;
+    while (steps < cap) decreases cap - steps {
+        int64:cur = s.sym_ht[slot];
+        if (cur == 0i64) { pass NO_SYM; }
+        if (s.symbols[cur - 1i64].name.i == name.i) { pass SymId{ i: cur }; }
+        slot = slot + 1i64;
+        if (slot >= cap) { slot = 0i64; }
+        steps = steps + 1i64;
+    }
+    pass NO_SYM;
+};
+
+pub func:sym_get_or_create = SymId(Session->:s, StrId:name) never fails {
+    SymId:existing = raw sym_find(s, name);
+    if (existing.i > 0i64) { pass existing; }
+    if ((s.symbols.count * 2i64) >= s.sym_ht.count) { drop sym_ht_grow(s); }
+    uint64:h = s.strings[name.i].hash;
+    int64:cap = s.sym_ht.count;
+    uint64:mask = (cap - 1i64) =>! uint64;
+    int64:slot = (h & mask) =>! int64;
+    int64:steps = 0i64;
+    while (steps < cap) decreases cap - steps {
+        if (s.sym_ht[slot] == 0i64) {
+            int64:id_i = s.symbols.count + 1i64;
+            drop list_push(@s.symbols, Symbol{
+                id: SymId{ i: id_i },
+                name: name,
+                version: NO_STR,
+                refs: raw ref_empty(),
+                def: DefKind.None,
+                def_file: NO_FILE,
+                def_sec: NO_SEC,
+                def_shndx: SHN_UNDEF,
+                def_value: 0u64,
+                def_size: 0u64,
+                def_align: 1u64,
+                def_type: STT_NOTYPE,
+                visibility: STV_DEFAULT,
+                is_synth: false,
+                is_exported: false,
+                preemptible: false,
+                in_dynsym: false,
+                ver_weak: false,
+                cand_archive: 0i64 - 1i64,
+                cand_member: 0i64 - 1i64,
+                first_ref_file: NO_FILE,
+                first_ref_sec: NO_SEC,
+                first_ref_off: 0u64,
+                dynsym_idx: 0i64,
+                got_slot: NO_GOT_SLOT,
+                plt_slot: NO_PLT_SLOT,
+                tls_gd_slot: NO_GOT_SLOT,
+                tls_ie_slot: NO_GOT_SLOT,
+                needs_copy: false,
+                canonical_plt: false,
+                copy_offset: 0u64,
+                copy_in_relro: false,
+                final_vaddr: 0u64
+            });
+            s.sym_ht[slot] = id_i;
+            pass SymId{ i: id_i };
+        }
+        slot = slot + 1i64;
+        if (slot >= cap) { slot = 0i64; }
+        steps = steps + 1i64;
+    }
+    pass NO_SYM;
+};
+
+func:sym_place = Place(Session->:s, FileId:fid, SecId:sec, StrId:sym_name) never fails {
+    StrId:fp = NO_STR;
+    StrId:mp = NO_STR;
+    StrId:sp = NO_STR;
+    if (fid.i > 0i64 && fid.i <= s.files.count) {
+        fp = s.files[fid.i - 1i64].path;
+        mp = s.files[fid.i - 1i64].member;
+    }
+    if (sec.i > 0i64 && sec.i <= s.input_secs.count) {
+        sp = s.input_secs[sec.i - 1i64].name;
+    }
+    pass Place{ file: fp, member: mp, section: sp, offset: 0i64 - 1i64, symbol: sym_name };
+};
+
+// Enter all non-local symbols of an ET_REL object file into the global table.
+pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
+    InputFile:f = s.files[fid.i - 1i64];
+    int64:start = f.first_sym;
+    int64:cnt = f.sym_count;
+    int64:k = 0i64;
+    while (k < cnt) decreases cnt - k {
+        InputSym:isym = s.input_syms[start + k];
+        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) {
+            k = k + 1i64;
+            continue;
+        }
+        // Skip symbols belonging to discarded sections (e.g. dropped COMDAT).
+        if (isym.sec.i > 0i64) {
+            if (s.input_secs[isym.sec.i - 1i64].discarded) {
+                k = k + 1i64;
+                continue;
+            }
+        }
+        SymId:sid = raw sym_get_or_create(s, isym.name);
+        isym.global_sym = sid;
+        s.input_syms[start + k] = isym;
+
+        Symbol:gs = s.symbols[sid.i - 1i64];
+        gs.visibility = raw strictest_visibility(gs.visibility, isym.vis);
+
+        if (isym.shndx == SHN_UNDEF) {
+            if (isym.bind == STB_WEAK) {
+                gs.refs = raw ref_add(gs.refs, REF_WEAK_OBJ);
+            } else {
+                gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
+            }
+            if (gs.first_ref_file.i == 0i64) {
+                gs.first_ref_file = fid;
+            }
+        } else {
+            DefKind:inc = DefKind.StrongDef;
+            if (isym.shndx == SHN_COMMON) { inc = DefKind.CommonDef; }
+            else if (isym.bind == STB_WEAK) { inc = DefKind.WeakDef; }
+
+            DefOutcome:out = raw def_combine(gs.def, inc);
+            pick (out) {
+                (DefOutcome.Take) {
+                    gs.def = inc;
+                    gs.def_file = fid;
+                    gs.def_sec = isym.sec;
+                    gs.def_shndx = isym.shndx;
+                    gs.def_value = isym.value;
+                    gs.def_size = isym.size;
+                    if (inc == DefKind.CommonDef) {
+                        uint64:ca = isym.value;
+                        if (ca == 0u64) { ca = 1u64; }
+                        gs.def_align = ca;
+                        gs.def_value = 0u64;
+                    }
+                    gs.def_type = isym.typ;
+                },
+                (DefOutcome.MergeCommon) {
+                    if (isym.size > gs.def_size) { gs.def_size = isym.size; }
+                    if (isym.value > gs.def_align) { gs.def_align = isym.value; }
+                },
+                (DefOutcome.DuplicateError) {
+                    Place:p_new = raw sym_place(s, fid, isym.sec, isym.name);
+                    Place:p_old = raw sym_place(s, gs.def_file, gs.def_sec, isym.name);
+                    DiagId:did = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name), p_new);
+                    drop diag_add_related(s, did, "previous definition", p_old);
+                },
+                (DefOutcome.Keep) { }
+            }
+        }
+        s.symbols[sid.i - 1i64] = gs;
+        k = k + 1i64;
+    }
+    pass NIL;
+};
+
+// Verify every strong reference has a definition (for static executables).
+pub func:check_unresolved_symbols = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[i];
+        if (gs.def == DefKind.None && (raw ref_has_strong(gs.refs))) {
+            if (s.opts.mode == LinkMode.SharedDso && !s.opts.z_defs) {
+                continue;
+            }
+            Place:p = raw sym_place(s, gs.first_ref_file, gs.first_ref_sec, gs.name);
+            discard(raw diag_record(s, SYM_UNDEFINED, raw str_text(s, gs.name), p));
+            ok = false;
+        }
+    }
+    pass ok;
+};

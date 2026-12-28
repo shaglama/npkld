@@ -8,6 +8,7 @@ use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
+use "../resolve/str_merge.npk".*;
 use "../io/cursor.npk".*;
 
 // Emit PLT0 (16B):
@@ -143,7 +144,10 @@ pub func:emit_plt_and_got = NIL(Session->:s, List<uint8>->:img) never fails {
                 uint64:lva = gs.local_off;
                 if (gs.local_sec.i > 0i64) {
                     InputSec:ls = s.input_secs[gs.local_sec.i - 1i64];
-                    if (ls.out_sec.i > 0i64) {
+                    if (ls.merged) {
+                        uint64:mv = 0u64;
+                        if (raw resolve_merged_addr(s, gs.local_sec, gs.local_off, @mv)) { lva = mv; }
+                    } else if (ls.out_sec.i > 0i64) {
                         lva = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset + gs.local_off;
                     }
                 }

@@ -13,7 +13,7 @@ import struct
 import sys
 from pathlib import Path
 
-AUDIT_VERSION = 1
+AUDIT_VERSION = "1.0.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2

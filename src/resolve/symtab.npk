@@ -296,6 +296,29 @@ pub func:seed_cli_undefs = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// Return true if every relocation targeting `sym_id` in kept alloc sections is
+// directly preceded by R_X86_64_TLSGD or R_X86_64_TLSLD (consumed by TLS relaxation).
+func:all_tls_get_addr_paired = bool(Session->:s, SymId:sym_id) never fails {
+    bool:saw_any = false;
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64) { continue; }
+        InputFile:f = s.files[sec.file.i - 1i64];
+        if (f.kind != InputFileKind.ObjFile) { continue; }
+        for (int64:ri in 0i64...sec.reloc_count) {
+            InputReloc:rel = s.relocs[sec.first_reloc + ri];
+            if (rel.r_type == R_X86_64_NONE) { continue; }
+            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
+            if (isym.bind == STB_LOCAL || isym.global_sym.i != sym_id.i) { continue; }
+            saw_any = true;
+            if (ri == 0i64) { pass false; }
+            uint32:prev_rt = s.relocs[sec.first_reloc + ri - 1i64].r_type;
+            if (prev_rt != R_X86_64_TLSGD && prev_rt != R_X86_64_TLSLD) { pass false; }
+        }
+    }
+    pass saw_any;
+};
+
 // Verify every strong reference (and --require-defined) has a definition.
 pub func:check_unresolved_symbols = bool(Session->:s) never fails {
     bool:ok = true;
@@ -312,6 +335,11 @@ pub func:check_unresolved_symbols = bool(Session->:s) never fails {
         if (gs.def == DefKind.None && (raw ref_has_strong(gs.refs))) {
             if (s.opts.mode == LinkMode.SharedDso && !s.opts.z_defs) {
                 continue;
+            }
+            if ((raw link_mode_is_exec(s.opts.mode)) && (raw str_eq_lit(s, gs.name, "__tls_get_addr"))) {
+                if (raw all_tls_get_addr_paired(s, gs.id)) {
+                    continue;
+                }
             }
             Place:p = raw sym_place(s, gs.first_ref_file, gs.first_ref_sec, gs.name);
             discard(raw diag_record(s, SYM_UNDEFINED, raw str_text(s, gs.name), p));

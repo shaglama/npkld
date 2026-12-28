@@ -423,6 +423,7 @@ pub func:emit_dynamic_tables = NIL(Session->:s, List<uint8>->:img) never fails {
         if (dr.r_type == R_X86_64_RELATIVE) {
             sym_idx = 0u32;
             uint64:target_va = 0u64;
+            bool:used_merge = false;
             if (dr.sym.i > 0i64) {
                 Symbol:gs = s.symbols[dr.sym.i - 1i64];
                 if (gs.def_type == STT_GNU_IFUNC && !gs.preemptible && gs.plt_slot.i > 0i64 && s.dyn_tbls.sec_iplt.i > 0i64) {
@@ -432,9 +433,21 @@ pub func:emit_dynamic_tables = NIL(Session->:s, List<uint8>->:img) never fails {
                 }
             } else if (dr.local_sec.i > 0i64) {
                 InputSec:ls = s.input_secs[dr.local_sec.i - 1i64];
-                if (ls.out_sec.i > 0i64) { target_va = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset; }
+                if (ls.merged) {
+                    uint64:mv = 0u64;
+                    if (dr.addend >= 0i64 && (raw resolve_merged_addr(s, dr.local_sec, dr.addend =>! uint64, @mv))) {
+                        r_add = mv =>! int64;
+                    } else {
+                        r_add = 0i64;
+                    }
+                    used_merge = true;
+                } else if (ls.out_sec.i > 0i64) {
+                    target_va = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset;
+                }
             }
-            r_add = (target_va +% (dr.addend =>! uint64)) =>! int64;
+            if (!used_merge) {
+                r_add = (target_va +% (dr.addend =>! uint64)) =>! int64;
+            }
         } else if (dr.r_type == R_X86_64_IRELATIVE) {
             sym_idx = 0u32;
             uint64:resolver_va = 0u64;

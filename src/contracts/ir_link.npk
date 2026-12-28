@@ -60,6 +60,8 @@ pub struct:InputSec = {
     bool:discarded;      // dropped by COMDAT, /DISCARD/, or --gc-sections
     bool:live;           // marked live by --gc-sections
     bool:merged;         // true if broken into SHF_MERGE fragments
+    int64:first_frag;    // range in Session.merge_frags when merged == true
+    int64:frag_count;
     OutSecId:out_sec;
     uint64:out_offset;   // offset inside output section
 };
@@ -107,6 +109,7 @@ pub struct:MergeFrag = {
     uint64:entsize;
     uint64:sh_flags;
     uint64:hash;
+    int64:canon_idx;     // index in Session.merge_frags of canonical dedup piece
     OutSecId:out_sec;
     uint64:out_off;
     bool:live;

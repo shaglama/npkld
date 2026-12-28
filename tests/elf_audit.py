@@ -40,6 +40,8 @@ SHT_SYMTAB_SHNDX = 18
 SHF_WRITE = 1
 SHF_ALLOC = 2
 SHF_EXECINSTR = 4
+SHF_MERGE = 0x10
+SHF_STRINGS = 0x20
 SHF_TLS = 0x400
 
 SHN_UNDEF = 0
@@ -310,6 +312,46 @@ def classify_out_name(sh: dict) -> str:
     return ".rodata"
 
 
+def is_merge_sec(sh: dict, reloc_targets: set, obj_idx: int) -> bool:
+    fl = sh["sh_flags"]
+    if sh["sh_type"] == SHT_NOBITS or sh["sh_size"] == 0:
+        return False
+    if not (fl & SHF_ALLOC) or not (fl & SHF_MERGE):
+        return False
+    if (fl & SHF_WRITE) or (fl & SHF_EXECINSTR):
+        return False
+    if (obj_idx, sh["idx"]) in reloc_targets:
+        return False
+    es = sh["sh_entsize"]
+    if fl & SHF_STRINGS:
+        return es in (1, 2, 4) and (sh["sh_size"] % es) == 0
+    return 1 <= es <= 64 and (sh["sh_size"] % es) == 0
+
+
+def split_merge_frags_py(obj: ElfFile, sh: dict) -> list:
+    raw = obj.section_bytes(sh)
+    es = sh["sh_entsize"]
+    al = max(sh["sh_addralign"] or 1, es)
+    fl = sh["sh_flags"] & (SHF_ALLOC | SHF_MERGE | SHF_STRINGS)
+    is_str = bool(sh["sh_flags"] & SHF_STRINGS)
+    if is_str and raw[-es:] != (b"\x00" * es):
+        return []
+    frags = []
+    pos = 0
+    while pos < len(raw):
+        start = pos
+        if is_str:
+            while pos < len(raw):
+                z = raw[pos:pos + es] == (b"\x00" * es)
+                pos += es
+                if z:
+                    break
+        else:
+            pos += es
+        frags.append((start, pos - start, al, es, fl, raw[start:pos]))
+    return frags
+
+
 def check_relocations(elf: ElfFile, input_paths: list) -> dict:
     if not input_paths:
         return {"name": "Relocations", "result": "NotRun", "examined": 0}
@@ -322,8 +364,6 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
 
     out_secs = {sh["name"]: sh for sh in elf.shdrs[1:]}
 
-    # Reconstruct each input section's exact placement inside its output section
-    # using the same deterministic order (input order, PROGBITS before NOBITS per load).
     in_objs = []
     for p in input_paths:
         data = Path(p).read_bytes()
@@ -332,13 +372,32 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
             if obj.e_type == 1:  # ET_REL
                 in_objs.append(obj)
 
+    reloc_targets = set()
+    for oi, obj in enumerate(in_objs):
+        for sh in obj.shdrs[1:]:
+            if sh["sh_type"] == SHT_RELA and sh["sh_size"] > 0:
+                reloc_targets.add((oi, sh["sh_info"]))
+
+    # Identify SHF_MERGE sections (including PC-rel section-sym safety fallback)
+    merged_secs = {}  # (oi, shndx) -> list of (src_off, sz, al, es, fl, data_bytes)
+    for oi, obj in enumerate(in_objs):
+        for sh in obj.shdrs[1:]:
+            if is_merge_sec(sh, reloc_targets, oi):
+                frags = split_merge_frags_py(obj, sh)
+                if frags:
+                    merged_secs[(oi, sh["idx"])] = frags
+
+    # Reconstruct each input section's exact placement inside its output section
     sec_offsets = {}  # (obj_idx, shndx) -> (out_sec_name, out_offset)
     cur_sizes = {}
+    merge_key_to_out = {}  # (fl, es, al, bytes) -> (out_sec_name, out_offset)
     for load_target in (0, 1, 2, 3):
         for nb_pass in (0, 1):
             for oi, obj in enumerate(in_objs):
                 for sh in obj.shdrs[1:]:
                     if not (sh["sh_flags"] & SHF_ALLOC):
+                        continue
+                    if (oi, sh["idx"]) in merged_secs:
                         continue
                     is_nb = sh["sh_type"] == SHT_NOBITS
                     if (nb_pass == 0 and is_nb) or (nb_pass == 1 and not is_nb):
@@ -358,6 +417,22 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
                     aligned = (cur + al - 1) & ~(al - 1)
                     sec_offsets[(oi, sh["idx"])] = (oname, aligned)
                     cur_sizes[oname] = aligned + sh["sh_size"]
+            if load_target == 0 and nb_pass == 0:
+                for (oi, shndx), frags in merged_secs.items():
+                    for src_off, fsz, al, es, fl, fbytes in frags:
+                        k = (fl, es, al, fbytes)
+                        if k not in merge_key_to_out:
+                            cur = cur_sizes.get(".rodata", 0)
+                            aligned = (cur + al - 1) & ~(al - 1)
+                            merge_key_to_out[k] = (".rodata", aligned)
+                            cur_sizes[".rodata"] = aligned + fsz
+
+    def resolve_merged(oi: int, shndx: int, off_in_sec: int):
+        for src_off, fsz, al, es, fl, fbytes in merged_secs[(oi, shndx)]:
+            if src_off <= off_in_sec < src_off + fsz:
+                oname, ooff = merge_key_to_out[(fl, es, al, fbytes)]
+                return out_secs[oname]["sh_addr"] + ooff + (off_in_sec - src_off)
+        return None
 
     # Now independently verify every relocation of every alloc input section.
     for oi, obj in enumerate(in_objs):
@@ -383,7 +458,14 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
                     continue
                 examined += 1
                 isym = in_syms[r_sym]
-                if isym["bind"] != STB_LOCAL and isym["name"]:
+                add_eff = r_add
+                if isym["type"] == 3 and (oi, isym["shndx"]) in merged_secs:
+                    bias = 4 if r_type in (R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_PC16, R_X86_64_PC8, R_X86_64_PC64) else 0
+                    mv = resolve_merged(oi, isym["shndx"], isym["value"] + r_add + bias)
+                    S = mv - bias
+                    add_eff = 0
+                    Z = isym["size"]
+                elif isym["bind"] != STB_LOCAL and isym["name"]:
                     gs = out_syms.get(isym["name"])
                     if gs is None:
                         findings.append(f"{obj.path}: missing output symbol {isym['name']}")
@@ -392,6 +474,9 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
                     Z = gs["size"]
                 elif isym["shndx"] == SHN_ABS:
                     S = isym["value"]
+                    Z = isym["size"]
+                elif (oi, isym["shndx"]) in merged_secs:
+                    S = resolve_merged(oi, isym["shndx"], isym["value"])
                     Z = isym["size"]
                 elif (oi, isym["shndx"]) in sec_offsets:
                     toname, toff = sec_offsets[(oi, isym["shndx"])]
@@ -403,22 +488,21 @@ def check_relocations(elf: ElfFile, input_paths: list) -> dict:
                 P = sec_va + r_off
                 dst = sec_foff + r_off
                 if r_type == R_X86_64_64:
-                    want = (S + r_add) & 0xFFFFFFFFFFFFFFFF
+                    want = (S + add_eff) & 0xFFFFFFFFFFFFFFFF
                     (got,) = struct.unpack_from("<Q", elf.data, dst)
                     if got != want:
                         findings.append(f"{obj.path}+{r_off:#x} R_X86_64_64: got {got:#x} want {want:#x}")
                 elif r_type in (R_X86_64_PC32, R_X86_64_PLT32):
-                    want = (S + r_add - P) & 0xFFFFFFFF
+                    want = (S + add_eff - P) & 0xFFFFFFFF
                     (got,) = struct.unpack_from("<I", elf.data, dst)
                     if got != want:
                         findings.append(f"{obj.path}+{r_off:#x} PC32/PLT32: got {got:#x} want {want:#x}")
                 elif r_type in (R_X86_64_32, R_X86_64_32S):
-                    want = (S + r_add) & 0xFFFFFFFF
+                    want = (S + add_eff) & 0xFFFFFFFF
                     (got,) = struct.unpack_from("<I", elf.data, dst)
                     if got != want:
                         findings.append(f"{obj.path}+{r_off:#x} 32/32S: got {got:#x} want {want:#x}")
                 elif r_type in (R_X86_64_REX_GOTPCRELX, R_X86_64_GOTPCRELX):
-                    # Check relaxed mov->lea (8D), call* (67 E8), or jmp* (E9 + 90)
                     op = elf.data[dst - 2]
                     modrm = elf.data[dst - 1]
                     if op == 0x8D and (modrm & 0xC7) == 0x05:

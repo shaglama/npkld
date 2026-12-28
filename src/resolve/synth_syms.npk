@@ -1,0 +1,196 @@
+// Linker-synthesized symbols (plan doc 02 section 1.6 & doc 05 WP-17).
+//
+// Made only when referred to and not defined by an object.
+// Hidden except __start_NAME / __stop_NAME which are protected.
+// __rela_iplt_start/_end are synthesized ONLY in StaticExec; in all other
+// modes they remain undefined weak (value 0) per doc 02 section 3.
+
+mod:synth_syms;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+
+pub func:is_c_ident = bool(string:s) pure never fails {
+    if (s.len == 0i64) { pass false; }
+    uint8:c0 = s.ptr[0i64];
+    bool:ok0 = (c0 >= 65u8 && c0 <= 90u8) || (c0 >= 97u8 && c0 <= 122u8) || c0 == 95u8;
+    if (!ok0) { pass false; }
+    for (int64:i in 1i64...s.len) {
+        uint8:c = s.ptr[i];
+        bool:ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) ||
+                  (c >= 48u8 && c <= 57u8) || c == 95u8;
+        if (!ok) { pass false; }
+    }
+    pass true;
+};
+
+// Check whether any non-discarded alloc input section has name `sec_name`.
+func:has_input_sec_named = bool(Session->:s, string:sec_name) never fails {
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[i];
+        if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
+            if (raw str_eq_lit(s, sec.name, sec_name)) { pass true; }
+        }
+    }
+    pass false;
+};
+
+func:is_known_fixed_synth = bool(Session->:s, string:nm) never fails {
+    if (raw str_eq(nm, "__ehdr_start") || raw str_eq(nm, "__executable_start") ||
+        raw str_eq(nm, "_GLOBAL_OFFSET_TABLE_") ||
+        raw str_eq(nm, "__preinit_array_start") || raw str_eq(nm, "__preinit_array_end") ||
+        raw str_eq(nm, "__init_array_start") || raw str_eq(nm, "__init_array_end") ||
+        raw str_eq(nm, "__fini_array_start") || raw str_eq(nm, "__fini_array_end") ||
+        raw str_eq(nm, "etext") || raw str_eq(nm, "_etext") ||
+        raw str_eq(nm, "edata") || raw str_eq(nm, "_edata") ||
+        raw str_eq(nm, "end") || raw str_eq(nm, "_end") ||
+        raw str_eq(nm, "__bss_start") || raw str_eq(nm, "__dso_handle")) {
+        pass true;
+    }
+    if (raw str_eq(nm, "_DYNAMIC")) {
+        pass raw link_mode_has_dynamic(s.opts.mode);
+    }
+    if (raw str_eq(nm, "__rela_iplt_start") || raw str_eq(nm, "__rela_iplt_end")) {
+        pass s.opts.mode == LinkMode.StaticExec;
+    }
+    pass false;
+};
+
+// Register synthetic symbols BEFORE check_unresolved_symbols & layout.
+pub func:register_synth_symbols = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[i];
+        if (gs.def != DefKind.None) { continue; }
+        if (gs.refs.bits == REF_NONE) { continue; }
+        string:nm = raw str_text(s, gs.name);
+
+        if (raw is_known_fixed_synth(s, nm)) {
+            gs.def = DefKind.StrongDef;
+            gs.def_shndx = SHN_ABS;
+            gs.is_synth = true;
+            gs.visibility = STV_HIDDEN;
+            s.symbols[i] = gs;
+            continue;
+        }
+        // Outside StaticExec, __rela_iplt_start/_end stay undefined and weak (value 0) (doc 02 section 3).
+        if (raw str_eq(nm, "__rela_iplt_start") || raw str_eq(nm, "__rela_iplt_end")) {
+            gs.refs = RefFlags{ bits: REF_WEAK_OBJ };
+            s.symbols[i] = gs;
+            continue;
+        }
+        // __start_NAME and __stop_NAME (protected, when NAME is a C identifier matching a section).
+        if (raw str_starts(nm, "__start_") && nm.len > 8i64) {
+            string:sec_nm = raw str_slice_safe(nm, 8i64, nm.len);
+            if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
+                gs.def = DefKind.StrongDef;
+                gs.def_shndx = SHN_ABS;
+                gs.is_synth = true;
+                gs.visibility = STV_PROTECTED;
+                s.symbols[i] = gs;
+            }
+            continue;
+        }
+        if (raw str_starts(nm, "__stop_") && nm.len > 7i64) {
+            string:sec_nm = raw str_slice_safe(nm, 7i64, nm.len);
+            if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
+                gs.def = DefKind.StrongDef;
+                gs.def_shndx = SHN_ABS;
+                gs.is_synth = true;
+                gs.visibility = STV_PROTECTED;
+                s.symbols[i] = gs;
+            }
+            continue;
+        }
+    }
+    pass NIL;
+};
+
+func:find_outsec_bounds = bool(Session->:s, string:name, uint64->:lo, uint64->:hi) never fails {
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[i];
+        if (raw str_eq_lit(s, os.name, name)) {
+            (<-lo) = os.vaddr;
+            (<-hi) = os.vaddr + os.size;
+            pass true;
+        }
+    }
+    (<-lo) = 0u64;
+    (<-hi) = 0u64;
+    pass false;
+};
+
+// Assign post-layout VMAs to every linker-synthesized symbol (doc 02 section 1.6).
+pub func:assign_synth_values = NIL(Session->:s, uint64:base_vaddr) never fails {
+    uint64:code_end = base_vaddr;
+    uint64:data_end = base_vaddr;
+    uint64:img_end = base_vaddr;
+    for (int64:pi in 0i64...s.phdrs.count) {
+        Phdr:ph = s.phdrs[pi];
+        if (ph.p_type != PT_LOAD) { continue; }
+        uint64:pe = ph.p_vaddr + ph.p_memsz;
+        if (pe > img_end) { img_end = pe; }
+        if ((ph.p_flags & PF_X) != 0u32) { code_end = ph.p_vaddr + ph.p_memsz; }
+        if ((ph.p_flags & PF_W) != 0u32) { data_end = ph.p_vaddr + ph.p_filesz; }
+    }
+
+    uint64:bss_lo = 0u64; uint64:bss_hi = 0u64;
+    bool:has_bss = raw find_outsec_bounds(s, ".bss", @bss_lo, @bss_hi);
+    uint64:bss_start = is (has_bss) : bss_lo : data_end;
+
+    uint64:dyn_lo = 0u64; uint64:dyn_hi = 0u64;
+    discard(raw find_outsec_bounds(s, ".dynamic", @dyn_lo, @dyn_hi));
+
+    uint64:got_lo = 0u64; uint64:got_hi = 0u64;
+    if (!(raw find_outsec_bounds(s, ".got.plt", @got_lo, @got_hi))) {
+        discard(raw find_outsec_bounds(s, ".got", @got_lo, @got_hi));
+    }
+
+    uint64:pre_lo = 0u64; uint64:pre_hi = 0u64;
+    discard(raw find_outsec_bounds(s, ".preinit_array", @pre_lo, @pre_hi));
+    uint64:ini_lo = 0u64; uint64:ini_hi = 0u64;
+    discard(raw find_outsec_bounds(s, ".init_array", @ini_lo, @ini_hi));
+    uint64:fin_lo = 0u64; uint64:fin_hi = 0u64;
+    discard(raw find_outsec_bounds(s, ".fini_array", @fin_lo, @fin_hi));
+    uint64:ipl_lo = 0u64; uint64:ipl_hi = 0u64;
+    discard(raw find_outsec_bounds(s, ".rela.iplt", @ipl_lo, @ipl_hi));
+
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[i];
+        if (!gs.is_synth) { continue; }
+        string:nm = raw str_text(s, gs.name);
+        if (raw str_eq(nm, "__ehdr_start") || raw str_eq(nm, "__executable_start") ||
+            raw str_eq(nm, "__dso_handle")) {
+            gs.final_vaddr = base_vaddr;
+        } else if (raw str_eq(nm, "_DYNAMIC")) {
+            gs.final_vaddr = dyn_lo;
+        } else if (raw str_eq(nm, "_GLOBAL_OFFSET_TABLE_")) {
+            gs.final_vaddr = got_lo;
+        } else if (raw str_eq(nm, "__preinit_array_start")) { gs.final_vaddr = pre_lo; }
+        else if (raw str_eq(nm, "__preinit_array_end"))      { gs.final_vaddr = pre_hi; }
+        else if (raw str_eq(nm, "__init_array_start"))       { gs.final_vaddr = ini_lo; }
+        else if (raw str_eq(nm, "__init_array_end"))         { gs.final_vaddr = ini_hi; }
+        else if (raw str_eq(nm, "__fini_array_start"))       { gs.final_vaddr = fin_lo; }
+        else if (raw str_eq(nm, "__fini_array_end"))         { gs.final_vaddr = fin_hi; }
+        else if (raw str_eq(nm, "__rela_iplt_start"))        { gs.final_vaddr = ipl_lo; }
+        else if (raw str_eq(nm, "__rela_iplt_end"))          { gs.final_vaddr = ipl_hi; }
+        else if (raw str_eq(nm, "etext") || raw str_eq(nm, "_etext")) { gs.final_vaddr = code_end; }
+        else if (raw str_eq(nm, "edata") || raw str_eq(nm, "_edata")) { gs.final_vaddr = data_end; }
+        else if (raw str_eq(nm, "end") || raw str_eq(nm, "_end"))     { gs.final_vaddr = img_end; }
+        else if (raw str_eq(nm, "__bss_start"))                       { gs.final_vaddr = bss_start; }
+        else if (raw str_starts(nm, "__start_") && nm.len > 8i64) {
+            uint64:lo = 0u64; uint64:hi = 0u64;
+            discard(raw find_outsec_bounds(s, raw str_slice_safe(nm, 8i64, nm.len), @lo, @hi));
+            gs.final_vaddr = lo;
+        } else if (raw str_starts(nm, "__stop_") && nm.len > 7i64) {
+            uint64:lo = 0u64; uint64:hi = 0u64;
+            discard(raw find_outsec_bounds(s, raw str_slice_safe(nm, 7i64, nm.len), @lo, @hi));
+            gs.final_vaddr = hi;
+        }
+        s.symbols[i] = gs;
+    }
+    pass NIL;
+};

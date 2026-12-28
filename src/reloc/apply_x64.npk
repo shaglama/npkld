@@ -10,6 +10,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/str_merge.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
 
@@ -47,7 +48,14 @@ func:resolve_input_sym = uint64(Session->:s, InputSym:isym, uint64->:out_size,
     }
     if (isym.sec.i > 0i64) {
         InputSec:ts = s.input_secs[isym.sec.i - 1i64];
-        if (!ts.discarded && ts.out_sec.i > 0i64) {
+        if (!ts.discarded && ts.merged) {
+            uint64:mv = 0u64;
+            if (raw resolve_merged_addr(s, isym.sec, isym.value, @mv)) {
+                (<-out_is_defined) = true;
+                (<-out_is_abs) = false;
+                pass mv;
+            }
+        } else if (!ts.discarded && ts.out_sec.i > 0i64) {
             OutSec:os = s.out_secs[ts.out_sec.i - 1i64];
             (<-out_is_defined) = true;
             (<-out_is_abs) = false;
@@ -108,9 +116,24 @@ pub func:apply_static_relocs = bool(Session->:s, List<uint8>->:img) never fails 
             bool:is_abs = false;
             uint64:S = raw resolve_input_sym(s, isym, @sym_size, @is_def, @is_abs);
             uint64:A = rel.r_addend =>! uint64;
+            uint32:rt = rel.r_type;
+
+            // Doc 01 section 1.3: STT_SECTION targeting an SHF_MERGE section resolves
+            // piece from (st_value + r_addend + bias) where bias is 4 for PC-relative, 0 otherwise.
+            if (isym.typ == STT_SECTION && isym.sec.i > 0i64 && s.input_secs[isym.sec.i - 1i64].merged) {
+                int64:bias = is (raw reloc_is_pcrel(rt)) : 4i64 : 0i64;
+                int64:tgt_off = (isym.value =>! int64) + rel.r_addend + bias;
+                uint64:mv = 0u64;
+                if (tgt_off >= 0i64 && (raw resolve_merged_addr(s, isym.sec, tgt_off =>! uint64, @mv))) {
+                    S = mv -% (bias =>! uint64);
+                    A = 0u64;
+                    is_def = true;
+                    is_abs = false;
+                }
+            }
+
             uint64:P = sec_vaddr + rel.r_offset;
             int64:dst = (sec_foff + rel.r_offset) =>! int64;
-            uint32:rt = rel.r_type;
 
             if (rt == R_X86_64_64) {
                 drop patch_u64(img, dst, S +% A);

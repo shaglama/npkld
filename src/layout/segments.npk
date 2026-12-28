@@ -16,6 +16,8 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/synth_syms.npk".*;
+use "../resolve/str_merge.npk".*;
 use "../io/diag_json.npk".*;
 
 pub fixed uint64:STATIC_BASE_VADDR = 0400000hexu64;
@@ -26,6 +28,14 @@ func:classify_sec_name = string(Session->:s, InputSec:sec, int64->:out_load) nev
     if ((fl & SHF_ALLOC) == 0u64) {
         (<-out_load) = 0i64 - 1i64;
         pass raw str_text(s, sec.name);
+    }
+    // Keep custom C-identifier section names intact for __start_NAME / __stop_NAME.
+    string:raw_nm = raw str_text(s, sec.name);
+    if (raw is_c_ident(raw_nm)) {
+        if ((fl & SHF_EXECINSTR) != 0u64) { (<-out_load) = 1i64; }
+        else if ((fl & SHF_WRITE) != 0u64) { (<-out_load) = 3i64; }
+        else { (<-out_load) = 0i64; }
+        pass raw_nm;
     }
     if ((fl & SHF_EXECINSTR) != 0u64) {
         (<-out_load) = 1i64;
@@ -112,6 +122,19 @@ pub func:layout_static = uint64(Session->:s) never fails {
         }
     }
 
+    // Reject non-empty .ctors / .dtors sections (doc 03 section 1).
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (!sec.discarded && sec.sh_size > 0u64 && (sec.sh_flags & SHF_ALLOC) != 0u64) {
+            if (raw str_starts_lit(s, sec.name, ".ctors") || raw str_starts_lit(s, sec.name, ".dtors")) {
+                InputFile:f = s.files[sec.file.i - 1i64];
+                Place:cp = Place{ file: f.path, member: f.member, section: sec.name,
+                                  offset: 0i64 - 1i64, symbol: NO_STR };
+                discard(raw diag_record(s, LAY_CTORS, raw str_text(s, sec.name), cp));
+            }
+        }
+    }
+
     // 1. Group all kept alloc input sections into output sections in load order 0..3.
     int64:load = 0i64;
     while (load <= 3i64) decreases 4i64 - load {
@@ -121,6 +144,7 @@ pub func:layout_static = uint64(Session->:s) never fails {
             for (int64:si in 0i64...s.input_secs.count) {
                 InputSec:sec = s.input_secs[si];
                 if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+                if (sec.merged) { continue; } // placed via canonical MergeFrags below
                 bool:is_nb = (sec.sh_type == SHT_NOBITS);
                 if (nobits_pass == 0i64 && is_nb) { continue; }
                 if (nobits_pass == 1i64 && !is_nb) { continue; }
@@ -143,6 +167,24 @@ pub func:layout_static = uint64(Session->:s) never fails {
                 sec.out_sec = oid;
                 sec.out_offset = off_in_out;
                 s.input_secs[si] = sec;
+            }
+            // Place canonical live SHF_MERGE fragments into .rodata (LOAD 0, PROGBITS pass).
+            if (load == 0i64 && nobits_pass == 0i64) {
+                for (int64:fi in 0i64...s.merge_frags.count) {
+                    MergeFrag:mf = s.merge_frags[fi];
+                    if (!mf.live || mf.canon_idx != fi) { continue; }
+                    OutSecId:oid = raw find_or_create_outsec(s, ".rodata", SHT_PROGBITS, SHF_ALLOC, 0i64);
+                    OutSec:os = s.out_secs[oid.i - 1i64];
+                    uint64:al = mf.align;
+                    if (al == 0u64 || !(raw is_pow2_u64(al))) { al = 1u64; }
+                    if (al > os.align) { os.align = al; }
+                    uint64:off_in_out = raw align_up(os.size, al);
+                    os.size = off_in_out + mf.size;
+                    s.out_secs[oid.i - 1i64] = os;
+                    mf.out_sec = oid;
+                    mf.out_off = off_in_out;
+                    s.merge_frags[fi] = mf;
+                }
             }
             nobits_pass = nobits_pass + 1i64;
         }
@@ -344,13 +386,21 @@ pub func:layout_static = uint64(Session->:s) never fails {
             gs.final_vaddr = gs.def_value;
         } else if (gs.def_sec.i > 0i64) {
             InputSec:isec = s.input_secs[gs.def_sec.i - 1i64];
-            if (isec.out_sec.i > 0i64) {
+            if (isec.merged) {
+                uint64:mv = 0u64;
+                if (raw resolve_merged_addr(s, gs.def_sec, gs.def_value, @mv)) {
+                    gs.final_vaddr = mv;
+                }
+            } else if (isec.out_sec.i > 0i64) {
                 OutSec:os = s.out_secs[isec.out_sec.i - 1i64];
                 gs.final_vaddr = os.vaddr + isec.out_offset + gs.def_value;
             }
         }
         s.symbols[si] = gs;
     }
+
+    // 4. Assign post-layout VMAs to all linker-synthesized symbols (doc 02 section 1.6).
+    drop assign_synth_values(s, base_vaddr);
 
     pass cur_off;
 };

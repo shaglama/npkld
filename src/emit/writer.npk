@@ -131,7 +131,7 @@ pub func:emit_static_elf = bool(Session->:s, uint64:loaded_file_end) never fails
     // 1. Copy input section bytes into their assigned file offsets.
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec:sec = s.input_secs[si];
-        if (sec.discarded || sec.out_sec.i == 0i64 || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) {
+        if (sec.discarded || sec.merged || sec.out_sec.i == 0i64 || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) {
             continue;
         }
         OutSec:os = s.out_secs[sec.out_sec.i - 1i64];
@@ -139,6 +139,21 @@ pub func:emit_static_elf = bool(Session->:s, uint64:loaded_file_end) never fails
         int64:src_base = f.data_off + (sec.sh_offset =>! int64);
         int64:dst_base = (os.file_off + sec.out_offset) =>! int64;
         int64:sz = sec.sh_size =>! int64;
+        for (int64:b in 0i64...sz) {
+            img[dst_base + b] = s.raw_bytes[src_base + b];
+        }
+    }
+
+    // 1b. Copy canonical deduplicated SHF_MERGE fragments into their output sections.
+    for (int64:fi in 0i64...s.merge_frags.count) {
+        MergeFrag:mf = s.merge_frags[fi];
+        if (!mf.live || mf.canon_idx != fi || mf.out_sec.i <= 0i64) { continue; }
+        OutSec:os = s.out_secs[mf.out_sec.i - 1i64];
+        InputSec:sec = s.input_secs[mf.src_sec.i - 1i64];
+        InputFile:f = s.files[sec.file.i - 1i64];
+        int64:src_base = f.data_off + (sec.sh_offset =>! int64) + (mf.src_off =>! int64);
+        int64:dst_base = (os.file_off + mf.out_off) =>! int64;
+        int64:sz = mf.size =>! int64;
         for (int64:b in 0i64...sz) {
             img[dst_base + b] = s.raw_bytes[src_base + b];
         }
@@ -174,7 +189,8 @@ pub func:emit_static_elf = bool(Session->:s, uint64:loaded_file_end) never fails
         // Defined global symbols
         for (int64:gi in 0i64...s.symbols.count) {
             Symbol:gs = s.symbols[gi];
-            if (gs.def == DefKind.None) { continue; }
+            if (gs.def == DefKind.None || gs.def == DefKind.SharedDef) { continue; }
+            if (gs.def_sec.i > 0i64 && s.input_secs[gs.def_sec.i - 1i64].discarded) { continue; }
             uint32:noff = raw append_cstr(@strtab_bytes, raw str_text(s, gs.name));
             uint8:bind = STB_GLOBAL;
             if (gs.def == DefKind.WeakDef) { bind = STB_WEAK; }

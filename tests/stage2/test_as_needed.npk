@@ -1,0 +1,90 @@
+// Small helper to verify --as-needed and no-SONAME behavior on Session.files (AT-09).
+
+mod:test_as_needed;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../.nitpick/lib/nfs.npk".*;
+use "../../src/contracts/handles.npk".*;
+use "../../src/contracts/elf64_spec.npk".*;
+use "../../src/contracts/diag_catalog.npk".*;
+use "../../src/contracts/ir_link.npk".*;
+use "../../src/contracts/session.npk".*;
+use "../../src/resolve/intern.npk".*;
+use "../../src/io/cursor.npk".*;
+use "../../src/driver/cli.npk".*;
+use "../../src/driver/search_paths.npk".*;
+use "../../src/input/archive.npk".*;
+use "../../src/resolve/symtab.npk".*;
+use "../../src/resolve/comdat_common.npk".*;
+use "../../src/resolve/gc_merge.npk".*;
+
+error:E9;
+
+func:main = int32(cstring[]:argv) {
+    Session:s = raw session_init();
+    List<string>:args = raw list_init::<string>(16i64);
+    for (int64:i in 1i64...argv.len) {
+        string:w = raw str_copy(string_from_bytes(argv[i].ptr, argv[i].len));
+        drop list_push(@args, move(w));
+    }
+    if (!(raw parse_cli(@s, @args))) { exit 2i32; }
+    drop seed_cli_undefs(@s);
+    for (int64:ii in 0i64...s.opts.inputs.count) {
+        InputArg:ia = s.opts.inputs[ii];
+        string:val = raw str_text(@s, ia.value);
+        string:path = "";
+        bool:from_l = false;
+        if (ia.kind == InputArgKind.ArgPath) { path = raw str_copy(val); }
+        else {
+            from_l = true;
+            path = raw resolve_library(@s, val, ia.kind == InputArgKind.ArgLibFile, ia.bstatic);
+        }
+        if (!(raw load_input_path(@s, path, from_l, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64))) {
+            exit 1i32;
+        }
+    }
+    drop compute_symbol_exports(@s);
+    drop run_gc_and_merge(@s);
+    drop finalize_as_needed(@s);
+
+    NioW:out = raw nio_stdout();
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind == InputFileKind.SharedFile) {
+            string:line = string_concat("DSO ", raw str_text(@s, f.soname));
+            line = string_concat(line, is (f.needed) : " needed=1" : " needed=0");
+            nio_line(@out, line) ?! E9;
+        }
+    }
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                     { exit 91i32; },
+        (cursor.ECursorBounds)   { exit 92i32; },
+        (cursor.ECursorOverflow) { exit 92i32; },
+        (nfs.EFsPath)            { exit 92i32; },
+        (nfs.EFsIndex)           { exit 92i32; },
+        (nfs.EFsRecord)          { exit 92i32; },
+        (BadPath)                { exit 92i32; },
+        (RequiresViolated)       { exit 93i32; },
+        (EnsuresViolated)        { exit 93i32; },
+        (IntOverflow)            { exit 93i32; },
+        (OutOfBounds)            { exit 94i32; },
+        (LimitViolated)          { exit 95i32; },
+        (DecreasesViolated)      { exit 96i32; },
+        (ShiftRange)             { exit 97i32; },
+        (DivByZero)              { exit 98i32; },
+        (DivOverflow)            { exit 98i32; },
+        (HeapOom)                { exit 98i32; },
+        (HeapBadRequest)         { exit 98i32; },
+        (Unreachable)            { exit 98i32; },
+        (WildLeak)               { exit 98i32; },
+        (StackExhausted)         { exit 98i32; },
+        (MachineFault)           { exit 98i32; },
+        (*)                      { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -27,6 +27,9 @@ use "./input/linker_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
 use "./resolve/symtab.npk".*;
+use "./resolve/comdat_common.npk".*;
+use "./resolve/synth_syms.npk".*;
+use "./resolve/gc_merge.npk".*;
 use "./layout/segments.npk".*;
 use "./emit/writer.npk".*;
 
@@ -138,12 +141,23 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_LINK;
     }
 
+    // Stage 2: archive backref checks, synthetic symbols, exports, --gc-sections & SHF_MERGE, --as-needed.
+    drop check_archive_backrefs(@s);
+    drop register_synth_symbols(@s);
+    drop compute_symbol_exports(@s);
+    drop run_gc_and_merge(@s);
+    drop finalize_as_needed(@s);
+
     if (!(raw check_unresolved_symbols(@s))) {
         drop flush_diagnostics(@s, EXIT_LINK);
         exit EXIT_LINK;
     }
 
     uint64:loaded_end = raw layout_static(@s);
+    if (s.error_count > 0i64 || s.fatal_count > 0i64) {
+        drop flush_diagnostics(@s, EXIT_LINK);
+        exit EXIT_LINK;
+    }
     if (!(raw emit_static_elf(@s, loaded_end))) {
         int32:ec = EXIT_LINK;
         if (s.fatal_count > 0i64) { ec = EXIT_USAGE; }

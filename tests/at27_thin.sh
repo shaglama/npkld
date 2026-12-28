@@ -14,19 +14,20 @@ tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/npkld-at27-XXXXXX")
 cleanup() { rm -rf "$tmpdir"; }
 trap cleanup EXIT
 
-[ -x build/npkld ] || scripts/build.sh -O2 src/npkld.npk build/npkld >/dev/null
+NPKLD_BIN=${NPKLD:-./build/npkld}
+[ -x "$NPKLD_BIN" ] || scripts/build.sh -O2 src/npkld.npk build/npkld >/dev/null
 [ -x .nitpick/build/npkc ] && [ -f .nitpick/build/npkrt.o ] || scripts/toolchain.sh
 
 # 1. Hand-made single object (exit 7) and two-object relocation fixture (exit 7)
 python3 tests/thin/make_exit7.py "$tmpdir"
 
-./build/npkld -static -o "$tmpdir/exit7" "$tmpdir/exit7.o"
+"$NPKLD_BIN" -static -o "$tmpdir/exit7" "$tmpdir/exit7.o"
 rc=0; "$tmpdir/exit7" || rc=$?
 [ "$rc" -eq 7 ] || die "AT-27 FAIL: exit7 exited $rc, want 7"
 python3 tests/elf_audit.py "$tmpdir/exit7" --mode StaticExec \
     --input "$tmpdir/exit7.o" --arg=-static --json-out "$tmpdir/audit_exit7.json"
 
-./build/npkld -static -o "$tmpdir/two_obj" "$tmpdir/main_a.o" "$tmpdir/helper_b.o"
+"$NPKLD_BIN" -static -o "$tmpdir/two_obj" "$tmpdir/main_a.o" "$tmpdir/helper_b.o"
 rc=0; "$tmpdir/two_obj" || rc=$?
 [ "$rc" -eq 7 ] || die "AT-27 FAIL: two_obj exited $rc, want 7"
 python3 tests/elf_audit.py "$tmpdir/two_obj" --mode StaticExec \
@@ -36,7 +37,7 @@ python3 tests/elf_audit.py "$tmpdir/two_obj" --mode StaticExec \
 # 2. Real Nitpick program linked with npkrt.o by npkld
 .nitpick/build/npkc tests/thin/hello.npk -o "$tmpdir/hello.ll" --extra-picky=no-wildx
 "$LLC" -O0 -filetype=obj -relocation-model=static "$tmpdir/hello.ll" -o "$tmpdir/hello.o"
-./build/npkld -static -o "$tmpdir/hello" "$tmpdir/hello.o" .nitpick/build/npkrt.o
+"$NPKLD_BIN" -static -o "$tmpdir/hello" "$tmpdir/hello.o" .nitpick/build/npkrt.o
 out=$("$tmpdir/hello")
 want="npkld thin path: Nitpick + npkrt.o ok"
 [ "$out" = "$want" ] || die "AT-27 FAIL: hello printed '$out', want '$want'"

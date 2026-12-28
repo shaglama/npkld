@@ -1,0 +1,158 @@
+// COMDAT group utilities, COMMON symbol validation, --warn-backrefs, and
+// --as-needed shared library finalization (plan doc 01, doc 02, WP-15).
+
+mod:comdat_common;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+use "../input/version_script.npk".*;
+
+// Emit --warn-backrefs diagnostics when a symbol's defining archive appeared
+// earlier on the command line than the object that first referenced it (doc 01 section 2.2).
+pub func:check_archive_backrefs = NIL(Session->:s) never fails {
+    if (!s.opts.warn_backrefs) { pass NIL; }
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[i];
+        if (gs.def == DefKind.None || gs.def_file.i <= 0i64 || gs.first_ref_file.i <= 0i64) {
+            continue;
+        }
+        InputFile:df = s.files[gs.def_file.i - 1i64];
+        if (df.member.i == 0i64) { continue; } // not extracted from an archive
+        // Find the owning archive's CLI order.
+        int64:arc_order = 0i64 - 1i64;
+        for (int64:ai in 0i64...s.archives.count) {
+            if (s.archives[ai].path.i == df.path.i) {
+                arc_order = s.archives[ai].order;
+                break;
+            }
+        }
+        InputFile:rf = s.files[gs.first_ref_file.i - 1i64];
+        if (arc_order > 0i64 && arc_order < rf.order) {
+            Place:rp = Place{ file: rf.path, member: rf.member, section: NO_STR,
+                              offset: 0i64 - 1i64, symbol: gs.name };
+            Place:dp = Place{ file: df.path, member: df.member, section: NO_STR,
+                              offset: 0i64 - 1i64, symbol: gs.name };
+            DiagId:did = raw diag_record(s, SYM_BACKREF, raw str_text(s, gs.name), rp);
+            drop diag_add_related(s, did, "defined in earlier archive", dp);
+        }
+    }
+    pass NIL;
+};
+
+// Compute export & preemptibility flags for every global symbol (doc 02 section 1.4 & doc 01 section 4).
+pub func:compute_symbol_exports = NIL(Session->:s) never fails {
+    bool:is_dso = (s.opts.mode == LinkMode.SharedDso);
+    bool:has_ver = (s.ver_nodes.count > 0i64);
+    bool:has_dlist = (s.dyn_list_syms.count > 0i64);
+
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[i];
+        if (gs.def == DefKind.None) {
+            gs.is_exported = false;
+            gs.preemptible = (raw link_mode_has_dynamic(s.opts.mode)) && (raw ref_has_weak(gs.refs));
+            s.symbols[i] = gs;
+            continue;
+        }
+        if (gs.def == DefKind.SharedDef) {
+            gs.is_exported = false;
+            gs.preemptible = true;
+            s.symbols[i] = gs;
+            continue;
+        }
+        // Defined in a regular object (or synthetic).
+        if (gs.visibility == STV_HIDDEN || gs.visibility == STV_INTERNAL) {
+            gs.is_exported = false;
+            gs.preemptible = false;
+            s.symbols[i] = gs;
+            continue;
+        }
+
+        bool:exp = is_dso || s.opts.export_dynamic || (raw ref_has_shared(gs.refs));
+        if (!exp && has_dlist) {
+            for (int64:di in 0i64...s.dyn_list_syms.count) {
+                if (s.dyn_list_syms[di].i == gs.name.i) { exp = true; break; }
+            }
+        }
+        if (exp && has_ver) {
+            string:bname = raw str_text(s, gs.name);
+            VerMatch:vm = raw version_script_match(s, bname);
+            if (vm.matched && vm.is_local) {
+                exp = false;
+            }
+        }
+        gs.is_exported = exp;
+        // Preemptible iff exported from a shared object with STV_DEFAULT and no -Bsymbolic.
+        gs.preemptible = is_dso && exp && (gs.visibility == STV_DEFAULT) && !s.opts.bsymbolic;
+        s.symbols[i] = gs;
+    }
+    pass NIL;
+};
+
+// Mark --as-needed shared libraries needed iff a strong reference from a kept
+// regular object section ends up bound to them (doc 01 section 1.4).
+pub func:finalize_as_needed = NIL(Session->:s) never fails {
+    // First reset as_needed libraries to needed=false; non-as-needed stay needed=true.
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind == InputFileKind.SharedFile) {
+            f.needed = !f.as_needed;
+            s.files[fi] = f;
+        }
+    }
+
+    // Walk all kept alloc sections' relocations in regular objects.
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        InputFile:f = s.files[sec.file.i - 1i64];
+        if (f.kind != InputFileKind.ObjFile) { continue; }
+        for (int64:ri in 0i64...sec.reloc_count) {
+            InputReloc:rel = s.relocs[sec.first_reloc + ri];
+            if (rel.r_type == R_X86_64_NONE) { continue; }
+            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
+            if (isym.bind == STB_LOCAL || isym.bind == STB_WEAK || isym.global_sym.i <= 0i64) {
+                continue;
+            }
+            Symbol:gs = s.symbols[isym.global_sym.i - 1i64];
+            if (gs.def == DefKind.SharedDef && gs.def_file.i > 0i64) {
+                InputFile:df = s.files[gs.def_file.i - 1i64];
+                df.needed = true;
+                s.files[gs.def_file.i - 1i64] = df;
+            }
+        }
+    }
+
+    // Also honour CLI -u / --require-defined strong refs resolved to a SharedFile.
+    for (int64:gi in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[gi];
+        if (gs.def == DefKind.SharedDef && gs.def_file.i > 0i64 && (raw ref_has_strong(gs.refs))) {
+            // Only if referenced by a kept object or CLI -u (first_ref_file == NO_FILE means CLI -u).
+            if (gs.first_ref_file.i == 0i64) {
+                InputFile:df = s.files[gs.def_file.i - 1i64];
+                df.needed = true;
+                s.files[gs.def_file.i - 1i64] = df;
+            }
+        }
+    }
+
+    // If the same soname appeared twice on CLI, it's needed if either mention says so.
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:fi = s.files[i];
+        if (fi.kind != InputFileKind.SharedFile || !fi.needed) { continue; }
+        for (int64:j in 0i64...s.files.count) {
+            if (i == j) { continue; }
+            InputFile:fj = s.files[j];
+            if (fj.kind == InputFileKind.SharedFile && fj.soname.i == fi.soname.i) {
+                fj.needed = true;
+                s.files[j] = fj;
+            }
+        }
+    }
+    pass NIL;
+};

@@ -177,6 +177,8 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
             discarded: (si == 0i64 || is_dso),
             live: false,
             merged: false,
+            first_frag: 0i64,
+            frag_count: 0i64,
             out_sec: NO_OUT_SEC,
             out_offset: 0u64
         });

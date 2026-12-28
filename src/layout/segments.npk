@@ -709,7 +709,7 @@ pub func:layout_elf_image = uint64(Session->:s, DynSizes:ds) never fails {
                 uint64:mv = 0u64;
                 if (raw resolve_merged_addr(s, gs.def_sec, gs.def_value, @mv)) { gs.final_vaddr = mv; }
             } else if (isec.out_sec.i > 0i64) {
-                gs.final_vaddr = s.out_secs[isec.out_sec.i - 1i64].vaddr + isec.out_offset + gs.def_value;
+                gs.final_vaddr = s.out_secs[isec.out_sec.i - 1i64].vaddr +% isec.out_offset +% gs.def_value;
             }
         }
         s.symbols[si] = gs;

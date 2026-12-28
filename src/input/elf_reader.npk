@@ -138,8 +138,22 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
             discard(raw diag_record(s, ELF_COMPRESSED, raw str_text(s, sname), fp));
             pass NO_FILE;
         }
+        if (!is_dso && st == SHT_REL) {
+            discard(raw diag_record(s, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)", fp));
+            pass NO_FILE;
+        }
         if (si > 0i64 && st != SHT_NOBITS && st != SHT_NULL && ss > 0u64) {
             relay cur_check(cur, so, ss);
+        }
+        if (!is_dso && st == SHT_NOBITS && ss > 040000000hexu64) {
+            discard(raw diag_record(s, ELF_BAD_HEADER, "SHT_NOBITS section size exceeds 1 GiB limit", fp));
+            pass NO_FILE;
+        }
+        if (!is_dso && (sf & SHF_ALLOC) != 0u64 && sal > 0u64) {
+            if (sal > 0200000hexu64 || !(raw is_pow2_u64(sal))) {
+                discard(raw diag_record(s, ELF_BAD_HEADER, "invalid or excessive section sh_addralign", fp));
+                pass NO_FILE;
+            }
         }
         if (st == SHT_SYMTAB) { symtab_shndx = si; }
         if (st == SHT_SYMTAB_SHNDX) { shndx_tbl_shndx = si; }
@@ -401,9 +415,20 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
                     discard(raw diag_record(s, ELF_BAD_SHNDX, "unsupported reserved st_shndx", fp));
                     pass NO_FILE;
                 }
+                if (shndx == SHN_COMMON) {
+                    if (sym_sz > 040000000hexu64 || sym_vl > 01000000hexu64 ||
+                        (sym_vl > 0u64 && !(raw is_pow2_u64(sym_vl)))) {
+                        discard(raw diag_record(s, ELF_BAD_SYMBOL, "invalid SHN_COMMON size or alignment", fp));
+                        pass NO_FILE;
+                    }
+                }
             } else if (shndx > 0u32) {
                 if ((shndx => int64) >= sec_count) {
                     discard(raw diag_record(s, ELF_BAD_SHNDX, "st_shndx past last section", fp));
+                    pass NO_FILE;
+                }
+                if (sym_vl > 040000000hexu64) {
+                    discard(raw diag_record(s, ELF_BAD_SYMBOL, "symbol st_value out of range", fp));
                     pass NO_FILE;
                 }
                 sym_sec = s.input_secs[first_sec + (shndx => int64)].id;

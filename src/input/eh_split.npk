@@ -101,6 +101,10 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         uint64:rec_start = off;
         uint32:len32 = relay cur_u32(s, cur, off);
         if (len32 == 0u32) {
+            if ((raw find_reloc_at(s, sec, off)) >= 0i64) {
+                discard(raw diag_record(s, EHF_TRUNCATED, "relocation targets zero terminator in .eh_frame", sp));
+                pass false;
+            }
             // 0-length terminator ends the .eh_frame section (doc 03 section 5.1).
             break;
         }
@@ -158,57 +162,69 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             uint8:pers_enc = DW_EH_PE_OMIT;
             SymId:pers_sym = NO_SYM;
 
+            bool:unsupported_aug = false;
             if (aug_len > 0u64) {
                 uint8:a0 = relay cur_u8(s, cur, aug_start);
                 if (a0 != 122u8) { // 'z'
                     discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "augmentation does not start with 'z'", sp));
                     s.eh_fallback_raw = true;
-                    pass true;
+                    unsupported_aug = true;
                 }
-                discard(relay read_uleb(s, cur, @p)); // augmentation data length
-                uint64:ai = 1u64;
-                while (ai < aug_len) decreases aug_len - ai {
-                    uint8:ac = relay cur_u8(s, cur, aug_start + ai);
-                    if (ac == 82u8) { // 'R'
-                        fde_enc = relay cur_u8(s, cur, p);
-                        p = p + 1u64;
-                        if (!(raw eh_enc_supported(fde_enc, false))) {
-                            discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'R' FDE encoding", sp));
+                if (!unsupported_aug) {
+                    discard(relay read_uleb(s, cur, @p)); // augmentation data length
+                    uint64:ai = 1u64;
+                    while (ai < aug_len) decreases aug_len - ai {
+                        uint8:ac = relay cur_u8(s, cur, aug_start + ai);
+                        if (ac == 82u8) { // 'R'
+                            fde_enc = relay cur_u8(s, cur, p);
+                            p = p + 1u64;
+                            if (!(raw eh_enc_supported(fde_enc, false))) {
+                                discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'R' FDE encoding", sp));
+                                s.eh_fallback_raw = true;
+                                unsupported_aug = true;
+                                break;
+                            }
+                        } else if (ac == 76u8) { // 'L'
+                            lsda_enc = relay cur_u8(s, cur, p);
+                            p = p + 1u64;
+                            if (!(raw eh_enc_supported(lsda_enc, false))) {
+                                discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'L' LSDA encoding", sp));
+                                s.eh_fallback_raw = true;
+                                unsupported_aug = true;
+                                break;
+                            }
+                        } else if (ac == 80u8) { // 'P'
+                            pers_enc = relay cur_u8(s, cur, p);
+                            p = p + 1u64;
+                            if (!(raw eh_enc_supported(pers_enc, true))) {
+                                discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'P' personality encoding", sp));
+                                s.eh_fallback_raw = true;
+                                unsupported_aug = true;
+                                break;
+                            }
+                            int64:psz = raw eh_enc_size(pers_enc);
+                            int64:prel = raw find_reloc_at(s, sec, p);
+                            if (prel >= 0i64) {
+                                InputSym:psym = s.input_syms[f.first_sym + s.relocs[prel].sym_index];
+                                pers_sym = psym.global_sym;
+                            }
+                            p = p + (psz =>! uint64);
+                        } else if (ac == 83u8 || ac == 66u8 || ac == 71u8) {
+                            // 'S', 'B', 'G' carry no extra augmentation bytes.
+                        } else {
+                            discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unknown CIE augmentation char", sp));
                             s.eh_fallback_raw = true;
-                            pass true;
+                            unsupported_aug = true;
+                            break;
                         }
-                    } else if (ac == 76u8) { // 'L'
-                        lsda_enc = relay cur_u8(s, cur, p);
-                        p = p + 1u64;
-                        if (!(raw eh_enc_supported(lsda_enc, false))) {
-                            discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'L' LSDA encoding", sp));
-                            s.eh_fallback_raw = true;
-                            pass true;
-                        }
-                    } else if (ac == 80u8) { // 'P'
-                        pers_enc = relay cur_u8(s, cur, p);
-                        p = p + 1u64;
-                        if (!(raw eh_enc_supported(pers_enc, true))) {
-                            discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'P' personality encoding", sp));
-                            s.eh_fallback_raw = true;
-                            pass true;
-                        }
-                        int64:psz = raw eh_enc_size(pers_enc);
-                        int64:prel = raw find_reloc_at(s, sec, p);
-                        if (prel >= 0i64) {
-                            InputSym:psym = s.input_syms[f.first_sym + s.relocs[prel].sym_index];
-                            pers_sym = psym.global_sym;
-                        }
-                        p = p + (psz =>! uint64);
-                    } else if (ac == 83u8 || ac == 66u8 || ac == 71u8) {
-                        // 'S', 'B', 'G' carry no extra augmentation bytes.
-                    } else {
-                        discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unknown CIE augmentation char", sp));
-                        s.eh_fallback_raw = true;
-                        pass true;
+                        ai = ai + 1u64;
                     }
-                    ai = ai + 1u64;
                 }
+            }
+            if (unsupported_aug) {
+                // Continue scanning remaining records to ensure no truncated records slip through.
+                off = rec_end;
+                continue;
             }
 
             int64:cidx = s.eh_cies.count;
@@ -231,6 +247,11 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 if (s.eh_cies[ci].offset == cie_off) { found_cie = ci; break; }
             }
             if (found_cie < 0i64) {
+                if (s.eh_fallback_raw) {
+                    // Belongs to an unsupported-augmentation CIE skipped above; record framing is valid.
+                    off = rec_end;
+                    continue;
+                }
                 discard(raw diag_record(s, EHF_BAD_CIE, "FDE points to non-existent CIE offset", sp));
                 pass false;
             }

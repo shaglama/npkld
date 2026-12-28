@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""AT-25: Directed + seeded damaged-input robustness suite (doc 04 §3).
+
+Every damaged input runs with bounded time and output size:
+  - exit 1 MUST emit an NPKLD-* diagnostic on stderr
+  - exit 0 is allowed ONLY if elf_audit.py passes on the output
+  - exit 2, 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
+"""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import os
+import pathlib
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+NPKLD = str(ROOT / "build/npkld")
+LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
+CC = os.path.join(LLVM_BIN, "clang")
+
+sys.path.insert(0, str(ROOT / "tests"))
+import elf_audit
+
+
+def build_seed_corpus(cdir: pathlib.Path) -> tuple:
+    """Create valid ELF .o, archive .a, linker script, and shared .so seeds + directed malformed cases."""
+    (cdir / "ok.s").write_text(r'''
+.text
+.globl _start
+_start:
+  .cfi_startproc
+  mov $60, %eax
+  xor %edi, %edi
+  syscall
+  .cfi_endproc
+.section .rodata,"a",@progbits
+  .asciz "hello"
+.section .note.GNU-stack,"",@progbits
+''')
+    subprocess.run([CC, "-c", str(cdir / "ok.s"), "-o", str(cdir / "ok.o")], check=True)
+    ok_obj = (cdir / "ok.o").read_bytes()
+
+    # Valid archive seed
+    subprocess.run([os.path.join(LLVM_BIN, "llvm-ar"), "rcs", str(cdir / "ok.a"), str(cdir / "ok.o")], check=True)
+    ok_arc = (cdir / "ok.a").read_bytes()
+
+    # Valid shared library seed
+    (cdir / "s.c").write_text("int f(void){return 1;}\n")
+    subprocess.run([CC, "-fPIC", "-c", str(cdir / "s.c"), "-o", str(cdir / "s.o")], check=True)
+    subprocess.run([NPKLD, "-shared", "-soname", "libs.so", "-o", str(cdir / "ok.so"), str(cdir / "s.o")], check=True)
+    ok_so = (cdir / "ok.so").read_bytes()
+
+    directed = []
+
+    def add_dir(name: str, data: bytes, extra_args=None):
+        directed.append((name, data, extra_args or []))
+
+    # 1. Empty & short files
+    add_dir("empty", b"")
+    add_dir("short_3", b"\x7fEL")
+    add_dir("short_63", ok_obj[:63])
+    add_dir("bad_magic", b"XXXX" + ok_obj[4:])
+
+    # 2. Every ELF header count & offset field at its maximum!
+    for label, off, fmt, val in [
+        ("elf32", 4, "<B", 1),
+        ("big_endian", 5, "<B", 2),
+        ("bad_ev", 6, "<B", 9),
+        ("bad_etype", 16, "<H", 2),
+        ("bad_emach", 18, "<H", 183),
+        ("max_shoff", 40, "<Q", 0xFFFFFFFFFFFFFFFF),
+        ("zero_shoff", 40, "<Q", 0),
+        ("max_shnum", 60, "<H", 0xFFFF),
+        ("max_shstrndx", 62, "<H", 0xFFFE),
+        ("bad_ehsize", 52, "<H", 0xFFFF),
+        ("bad_shentsize", 58, "<H", 0xFFFF),
+        ("xindex_no_sh0", 60, "<HH", (0, 0xFFFF)),
+    ]:
+        b = bytearray(ok_obj)
+        if isinstance(val, tuple):
+            struct.pack_into(fmt, b, off, *val)
+        else:
+            struct.pack_into(fmt, b, off, val)
+        add_dir(f"ehdr_{label}", bytes(b))
+
+    # 3. Section header extremes (max sh_offset, max sh_size, max sh_addralign, SHF_COMPRESSED, SHT_REL, NOBITS 0xFFFFFFFFFFFFFFFF)
+    ef = elf_audit.ElfFile(ok_obj, "ok.o")
+    text_sh = ef.section_by_name(".text")
+    t_off = ef.e_shoff + text_sh["idx"] * 64
+    for label, field_off, fmt, val in [
+        ("compressed_sec", 8, "<Q", text_sh["sh_flags"] | 0x800),
+        ("max_sh_offset", 24, "<Q", 0xFFFFFFFFFFFFFFFF),
+        ("max_sh_size", 32, "<Q", 0xFFFFFFFFFFFFFFFF),
+        ("max_sh_align", 48, "<Q", 0x8000000000000000),
+        ("nonpow2_align", 48, "<Q", 3),
+        ("nobits_max_size", 4, "<I", 8),  # paired below
+        ("sht_rel", 4, "<I", 9),
+    ]:
+        b = bytearray(ok_obj)
+        struct.pack_into(fmt, b, t_off + field_off, val)
+        if label == "nobits_max_size":
+            struct.pack_into("<Q", b, t_off + 32, 0xFFFFFFFFFFFFFFFF)
+        add_dir(f"shdr_{label}", bytes(b))
+
+    # 4. Symbol table extremes (SHN_XINDEX without table, bad shndx, huge SHN_COMMON)
+    sym_sh = ef.section_by_type(elf_audit.SHT_SYMTAB)
+    for label, mut in [
+        ("sym_xindex_missing", lambda b: struct.pack_into("<H", b, sym_sh["sh_offset"] + 24 + 6, 0xFFFF)),
+        ("sym_shndx_oob", lambda b: struct.pack_into("<H", b, sym_sh["sh_offset"] + 24 + 6, 5000)),
+        ("sym_common_huge", lambda b: struct.pack_into("<HQQ", b, sym_sh["sh_offset"] + 24 + 6, 0xFFF2, 0x1000, 0xFFFFFFFFFFFFFFFF)),
+        ("sym_name_oob", lambda b: struct.pack_into("<I", b, sym_sh["sh_offset"] + 24 + 0, 0xFFFFFFFF)),
+    ]:
+        b = bytearray(ok_obj)
+        mut(b)
+        add_dir(label, bytes(b))
+
+    # 5. Archive extremes (member longer than file, no index, BSD __.SYMDEF, truncated)
+    add_dir("arc_trunc_hdr", b"!<arch>\n" + b"x" * 20)
+    add_dir("arc_oversize_member", b"!<arch>\n" + b"/               0           0     0     0       999999999 `\nxxxx")
+    add_dir("arc_no_index", b"!<arch>\n" + b"foo.o/          0           0     0     644     " + f"{len(ok_obj):<10}".encode() + b"`\n" + ok_obj)
+    add_dir("arc_bsd_symdef", b"!<arch>\n" + b"__.SYMDEF       0           0     0     644     4         `\n\x00\x00\x00\x00")
+    add_dir("arc_thin_escape", b"!<thin>\n" + b"/               0           0     0     0       4         `\n\x00\x00\x00\x00" +
+            b"../escape.o/    0           0     0     644     10        `\n", extra_args=["--whole-archive"])
+
+    # 6. Self-including implicit linker script
+    self_scr = cdir / "self_inc.ld"
+    self_scr.write_text(f"INPUT ( {self_scr} )\n")
+    directed.append(("script_self_cycle", None, [str(self_scr)]))
+
+    seeds = [ok_obj, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    return directed, seeds
+
+
+def run_worker(args_tuple):
+    worker_id, start_i, count, seeds, work_base = args_tuple
+    rng = random.Random(0xA7250000 + worker_id)
+    wdir = pathlib.Path(work_base) / f"w_{worker_id}"
+    wdir.mkdir(parents=True, exist_ok=True)
+    in_path = wdir / "fuzz_in"
+    out_path = wdir / "fuzz_out"
+
+    ok_exit1 = 0
+    ok_exit0 = 0
+    failures = []
+
+    for k in range(count):
+        base = bytearray(rng.choice(seeds))
+        if not base:
+            base = bytearray(os.urandom(16))
+        op = rng.randint(0, 5)
+        if op == 0 and len(base) > 4:
+            # Flip 1..4 random bytes
+            for _ in range(rng.randint(1, 4)):
+                pos = rng.randrange(len(base))
+                base[pos] ^= (1 << rng.randrange(8))
+        elif op == 1 and len(base) > 8:
+            # Truncate at random point
+            base = base[:rng.randrange(1, len(base))]
+        elif op == 2 and len(base) > 16:
+            # Overwrite a 2/4/8-byte field with 0xFF..FF or 0
+            pos = rng.randrange(0, len(base) - 8)
+            val = rng.choice([0, 0xFFFF, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFFFFFFFFFF])
+            struct.pack_into("<Q", base, pos, val)
+        elif op == 3:
+            # Random garbage bytes with ELF or ar header prefix
+            prefix = rng.choice([b"\x7fELF\x02\x01\x01\x00", b"!<arch>\n", b"!<thin>\n", b"GROUP ( ", b""])
+            base = bytearray(prefix + rng.randbytes(rng.randint(0, 128)))
+        elif op == 4 and len(base) > 8:
+            # Zero out a slice
+            lo = rng.randrange(len(base))
+            hi = min(len(base), lo + rng.randint(1, 32))
+            for p in range(lo, hi):
+                base[p] = 0
+        else:
+            # Splice two seeds
+            other = rng.choice(seeds)
+            cut1 = rng.randrange(len(base) + 1)
+            cut2 = rng.randrange(len(other) + 1)
+            base = bytearray(base[:cut1] + other[cut2:])
+
+        in_path.write_bytes(base)
+        try:
+            r = subprocess.run([NPKLD, "-static", "-o", str(out_path), str(in_path)],
+                               capture_output=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            failures.append((start_i + k, "TIMEOUT", base[:64].hex()))
+            continue
+
+        if r.returncode == 1:
+            if b"NPKLD-" not in r.stderr:
+                failures.append((start_i + k, f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}", base[:64].hex()))
+            else:
+                ok_exit1 += 1
+        elif r.returncode == 0:
+            # Exit 0 allowed ONLY if elf_audit.py passes!
+            try:
+                rep = elf_audit.audit_elf(str(out_path), "StaticExec", ["-static"], [])
+                bad = [c for c in rep["checks"] if c["result"] == "Failed"]
+                if bad:
+                    failures.append((start_i + k, f"exit 0 failed audit: {bad}", base[:64].hex()))
+                else:
+                    ok_exit0 += 1
+            except Exception as exc:
+                failures.append((start_i + k, f"exit 0 unreadable ELF: {exc}", base[:64].hex()))
+        else:
+            failures.append((start_i + k, f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}", base[:64].hex()))
+            if len(failures) >= 5:
+                break
+    return ok_exit1, ok_exit0, failures
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--count", type=int, default=100000)
+    ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 4))
+    args = ap.parse_args()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+        cdir = td / "corpus"
+        cdir.mkdir()
+        wdir = td / "work"
+        wdir.mkdir()
+
+        directed, seeds = build_seed_corpus(cdir)
+
+        # 1. Run every directed malformed case first!
+        dir_pass = 0
+        for name, data, extra in directed:
+            if data is not None:
+                p = cdir / f"dir_{name}"
+                p.write_bytes(data)
+                cmd = [NPKLD, "-static", "-o", str(wdir / f"out_{name}")] + extra + [str(p)]
+            else:
+                cmd = [NPKLD, "-static", "-o", str(wdir / f"out_{name}")] + extra
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if r.returncode != 1 or "NPKLD-" not in r.stderr:
+                print(f"AT-25 DIRECTED FAIL [{name}]: rc={r.returncode} stderr={r.stderr!r}", file=sys.stderr)
+                sys.exit(1)
+            dir_pass += 1
+
+        # 2. Run seeded fuzz mutations across workers!
+        per = args.count // args.workers
+        rem = args.count % args.workers
+        tasks = []
+        off = 0
+        for wi in range(args.workers):
+            c = per + (1 if wi < rem else 0)
+            tasks.append((wi, off, c, seeds, str(wdir)))
+            off += c
+
+        tot_e1 = 0
+        tot_e0 = 0
+        all_fail = []
+        with ProcessPoolExecutor(max_workers=args.workers) as ex:
+            for e1, e0, fl in ex.map(run_worker, tasks):
+                tot_e1 += e1
+                tot_e0 += e0
+                all_fail.extend(fl)
+
+        if all_fail:
+            print(f"AT-25 FAIL: {len(all_fail)} failures out of {args.count}; first 10:", file=sys.stderr)
+            for item in all_fail[:10]:
+                print(" ", item, file=sys.stderr)
+            sys.exit(1)
+
+        print(f"AT-25 pass: {dir_pass} directed + {args.count} seeded damaged inputs (exit1+diag={tot_e1}, exit0+audited={tot_e0}, 0 defects/signals/timeouts)")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""AT-24: 5,000 seeded differential link jobs comparing npkld against ld.lld 20.1.8 (doc 04 §3)."""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+import os
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+NPKLD = str(ROOT / "build/npkld")
+LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
+CC = os.path.join(LLVM_BIN, "clang")
+LLD = os.path.join(LLVM_BIN, "ld.lld")
+AR = os.path.join(LLVM_BIN, "llvm-ar")
+
+
+def crt(name: str) -> str:
+    return subprocess.check_output(["gcc", f"-print-file-name={name}"], text=True).strip()
+
+
+CRT_I, CRT_N = crt("crti.o"), crt("crtn.o")
+SCRT1, CRT1 = crt("Scrt1.o"), crt("crt1.o")
+CRTBS, CRTES = crt("crtbeginS.o"), crt("crtendS.o")
+CRTB, CRTE = crt("crtbegin.o"), crt("crtend.o")
+GCC_DIR = os.path.dirname(CRTBS)
+LIB_DIRS = [f"-L{GCC_DIR}", "-L/usr/lib/x86_64-linux-gnu", "-L/lib/x86_64-linux-gnu"]
+
+
+def build_pool(pool_dir: pathlib.Path) -> dict:
+    """Compile a rich reusable pool of ET_REL objects, archives, and shared libraries."""
+    pool = {}
+
+    def compile_c(name: str, code: str, pic: bool = True, extra=None) -> str:
+        cpath = pool_dir / f"{name}.c"
+        opath = pool_dir / f"{name}.o"
+        cpath.write_text(code)
+        fl = ["-fPIE" if pic else "-fno-pie", "-O2", "-ffunction-sections", "-fdata-sections"] + (extra or [])
+        subprocess.run([CC, *fl, "-c", str(cpath), "-o", str(opath)], check=True)
+        return str(opath)
+
+    # Parameterized main drivers (PIE and PDE) that print computed values & pointer equalities
+    for pic_tag, is_pic in (("pie", True), ("pde", False)):
+        pool[f"main_{pic_tag}"] = compile_c(f"main_{pic_tag}", r'''
+#include <stdio.h>
+extern int val_a(void);
+extern int val_b(void);
+extern int val_c(void);
+extern int common_var;
+extern int weak_opt(void) __attribute__((weak));
+extern const char *merged_s1(void);
+extern const char *merged_s2(void);
+int main(void) {
+    int w = weak_opt ? weak_opt() : -1;
+    printf("V:%d:%d:%d:%d:%d:%d\n", val_a(), val_b(), val_c(), common_var, w,
+           merged_s1()[0] == merged_s2()[0] ? 1 : 0);
+    return 0;
+}
+''', pic=is_pic)
+
+        # Strong/weak definitions of val_a (values 10, 20, 30)
+        for v in (10, 20, 30):
+            pool[f"a_strong_{v}_{pic_tag}"] = compile_c(f"a_s_{v}_{pic_tag}", f"int val_a(void){{return {v};}}\n", pic=is_pic)
+            pool[f"a_weak_{v}_{pic_tag}"] = compile_c(f"a_w_{v}_{pic_tag}", f"__attribute__((weak)) int val_a(void){{return {v};}}\n", pic=is_pic)
+        # val_b with TLS, SHF_MERGE strings, and dead functions for --gc-sections
+        for v in (1, 2, 3, 4):
+            pool[f"b_strong_{v}_{pic_tag}"] = compile_c(
+                f"b_s_{v}_{pic_tag}",
+                f'static __thread int tb = {v * 7};\n'
+                f'int dead_b_{v}(void){{return 999;}}\n'
+                f'int val_b(void){{return tb;}}\n'
+                f'const char *merged_s1(void){{return "hello_merge_world";}}\n',
+                pic=is_pic,
+            )
+            pool[f"c_strong_{v}_{pic_tag}"] = compile_c(
+                f"c_s_{v}_{pic_tag}",
+                f'int common_var;\n'
+                f'int val_c(void){{return {v * 11};}}\n'
+                f'const char *merged_s2(void){{return "hello_merge_world";}}\n',
+                pic=is_pic, extra=["-fcommon"],
+            )
+        # Strong initialized common_var override (value 55) and weak_opt providers (values 77, 88)
+        pool[f"common_init_55_{pic_tag}"] = compile_c(f"ci55_{pic_tag}", "int common_var = 55;\n", pic=is_pic)
+        pool[f"wopt_77_{pic_tag}"] = compile_c(f"w77_{pic_tag}", "int weak_opt(void){return 77;}\n", pic=is_pic)
+        pool[f"wopt_88_{pic_tag}"] = compile_c(f"w88_{pic_tag}", "__attribute__((weak)) int weak_opt(void){return 88;}\n", pic=is_pic)
+        # Unresolved ref object (for guaranteed link-error jobs)
+        pool[f"undef_ref_{pic_tag}"] = compile_c(f"uref_{pic_tag}", "extern int does_not_exist_xyz(void);\nint pull_u(void){return does_not_exist_xyz();}\n", pic=is_pic)
+        pool[f"use_undef_{pic_tag}"] = compile_c(f"uuse_{pic_tag}", "extern int does_not_exist_xyz(void);\nint val_a(void){return does_not_exist_xyz();}\n", pic=is_pic)
+
+    # Archives for val_a (lazy extraction)
+    for pic_tag in ("pie", "pde"):
+        for v in (10, 20, 30):
+            ap = pool_dir / f"liba_{v}_{pic_tag}.a"
+            subprocess.run([AR, "rcs", str(ap), pool[f"a_strong_{v}_{pic_tag}"]], check=True)
+            pool[f"arc_a_{v}_{pic_tag}"] = str(ap)
+        ap_w = pool_dir / f"libw_77_{pic_tag}.a"
+        subprocess.run([AR, "rcs", str(ap_w), pool[f"wopt_77_{pic_tag}"]], check=True)
+        pool[f"arc_w_77_{pic_tag}"] = str(ap_w)
+
+    # Shared library providing val_a = 99 (linked with ld.lld so both linkers share identical input .so)
+    so_o = compile_c("so_a99", "int val_a(void){return 99;}\n", pic=True, extra=["-fPIC"])
+    so_p = pool_dir / "liba99.so"
+    subprocess.run([CC, "-fuse-ld=lld", "-shared", "-Wl,-soname,liba99.so", so_o, "-o", str(so_p)], check=True)
+    pool["so_a99"] = str(so_p)
+    pool["pool_dir"] = str(pool_dir)
+    return pool
+
+
+def make_job(idx: int, pool: dict) -> dict:
+    """Deterministic seeded generator producing link inputs + exact predicted outcome."""
+    rng = random.Random(0x4E504B4C + idx)
+    is_pie = rng.choice([True, False])
+    pt = "pie" if is_pie else "pde"
+    gc = rng.choice([True, False])
+    bind_now = rng.choice([True, False])
+    strip = rng.choice([True, False])
+    export_dyn = rng.choice([True, False])
+    as_needed = rng.choice([True, False])
+
+    objs = [pool[f"main_{pt}"]]
+    b_v = rng.choice([1, 2, 3, 4])
+    c_v = rng.choice([1, 2, 3, 4])
+    objs.append(pool[f"b_strong_{b_v}_{pt}"])
+    objs.append(pool[f"c_strong_{c_v}_{pt}"])
+
+    # Decide common_var value
+    if rng.random() < 0.45:
+        objs.append(pool[f"common_init_55_{pt}"])
+        exp_common = 55
+    else:
+        exp_common = 0
+
+    # Decide weak_opt value
+    w_choice = rng.choice(["none", "strong77", "weak88", "arc77_no_extract"])
+    if w_choice == "none":
+        exp_w = -1
+    elif w_choice == "strong77":
+        objs.append(pool[f"wopt_77_{pt}"])
+        exp_w = 77
+    elif w_choice == "weak88":
+        objs.append(pool[f"wopt_88_{pt}"])
+        exp_w = 88
+    else:
+        # Archive after weak undef ref must NOT be extracted!
+        objs.append(pool[f"arc_w_77_{pt}"])
+        exp_w = -1
+
+    # Decide val_a scenario (including deliberate duplicate & undefined error cases!)
+    scen = rng.choice([
+        "strong", "weak", "strong_over_weak", "weak_over_weak", "arc",
+        "strong_beats_arc", "shared_99", "strong_beats_shared",
+        "dup_strong_error", "undef_error",
+    ])
+    should_link = True
+    exp_a = 0
+    uses_so = False
+
+    if scen == "strong":
+        v = rng.choice([10, 20, 30])
+        objs.append(pool[f"a_strong_{v}_{pt}"])
+        exp_a = v
+    elif scen == "weak":
+        v = rng.choice([10, 20, 30])
+        objs.append(pool[f"a_weak_{v}_{pt}"])
+        exp_a = v
+    elif scen == "strong_over_weak":
+        v1, v2 = rng.sample([10, 20, 30], 2)
+        if rng.choice([True, False]):
+            objs.extend([pool[f"a_weak_{v1}_{pt}"], pool[f"a_strong_{v2}_{pt}"]])
+        else:
+            objs.extend([pool[f"a_strong_{v2}_{pt}"], pool[f"a_weak_{v1}_{pt}"]])
+        exp_a = v2
+    elif scen == "weak_over_weak":
+        v1, v2 = rng.sample([10, 20, 30], 2)
+        objs.extend([pool[f"a_weak_{v1}_{pt}"], pool[f"a_weak_{v2}_{pt}"]])
+        exp_a = v1  # first weak wins!
+    elif scen == "arc":
+        v = rng.choice([10, 20, 30])
+        objs.append(pool[f"arc_a_{v}_{pt}"])
+        exp_a = v
+    elif scen == "strong_beats_arc":
+        v1, v2 = rng.sample([10, 20, 30], 2)
+        objs.extend([pool[f"a_strong_{v1}_{pt}"], pool[f"arc_a_{v2}_{pt}"]])
+        exp_a = v1
+    elif scen == "shared_99":
+        uses_so = True
+        exp_a = 99
+    elif scen == "strong_beats_shared":
+        v = rng.choice([10, 20, 30])
+        objs.append(pool[f"a_strong_{v}_{pt}"])
+        uses_so = True
+        exp_a = v
+    elif scen == "dup_strong_error":
+        v1, v2 = rng.sample([10, 20, 30], 2)
+        objs.extend([pool[f"a_strong_{v1}_{pt}"], pool[f"a_strong_{v2}_{pt}"]])
+        should_link = False
+    elif scen == "undef_error":
+        objs.append(pool[f"use_undef_{pt}"])
+        should_link = False
+
+    flags = ["--eh-frame-hdr", "--hash-style=gnu", "-m", "elf_x86_64",
+             "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"]
+    if is_pie:
+        flags.append("-pie")
+    if gc:
+        flags.append("--gc-sections")
+    flags += ["-z", "now" if bind_now else "lazy"]
+    if strip:
+        flags.append("-s")
+    if export_dyn:
+        flags.append("-E")
+    if uses_so:
+        flags += ["-rpath", pool["pool_dir"]]
+
+    c1, cb, ce = (SCRT1, CRTBS, CRTES) if is_pie else (CRT1, CRTB, CRTE)
+    tail = list(LIB_DIRS)
+    if uses_so:
+        if as_needed:
+            tail += ["--as-needed", f"-L{pool['pool_dir']}", "-la99", "--no-as-needed"]
+        else:
+            tail += [f"-L{pool['pool_dir']}", "-la99"]
+    tail += ["-lc", "-lgcc", "--as-needed", "-lgcc_s", "--no-as-needed", ce, CRT_N]
+
+    return {
+        "idx": idx,
+        "scen": scen,
+        "flags": flags,
+        "head": [c1, CRT_I, cb],
+        "objs": objs,
+        "tail": tail,
+        "should_link": should_link,
+        "expect_out": f"V:{exp_a}:{b_v * 7}:{c_v * 11}:{exp_common}:{exp_w}:1" if should_link else None,
+    }
+
+
+def run_batch(args_tuple):
+    batch_jobs, work_base = args_tuple
+    pid = os.getpid()
+    wdir = pathlib.Path(work_base) / f"w_{pid}"
+    wdir.mkdir(parents=True, exist_ok=True)
+    out_npk = str(wdir / "out_npk")
+    out_lld = str(wdir / "out_lld")
+
+    passed = 0
+    failures = []
+    for job in batch_jobs:
+        common = job["flags"] + job["head"] + job["objs"] + job["tail"]
+        r_npk = subprocess.run([NPKLD, "-o", out_npk] + common, capture_output=True, text=True)
+        r_lld = subprocess.run([LLD, "-o", out_lld] + common, capture_output=True, text=True)
+
+        if not job["should_link"]:
+            if r_npk.returncode != 1 or "NPKLD-" not in r_npk.stderr:
+                failures.append((job["idx"], job["scen"], f"npkld expected exit 1+diag, got {r_npk.returncode}: {r_npk.stderr[:120]}"))
+                continue
+            if r_lld.returncode == 0:
+                failures.append((job["idx"], job["scen"], "lld unexpectedly linked error job"))
+                continue
+            passed += 1
+        else:
+            if r_npk.returncode != 0:
+                failures.append((job["idx"], job["scen"], f"npkld link failed ({r_npk.returncode}): {r_npk.stderr[:160]}"))
+                continue
+            if r_lld.returncode != 0:
+                failures.append((job["idx"], job["scen"], f"lld link failed ({r_lld.returncode}): {r_lld.stderr[:160]}"))
+                continue
+            # Run both executables and compare against generator's expected output!
+            # (Run output for every job when idx % 5 == 0 or all jobs — fast enough to run ALL 5,000!)
+            e_npk = subprocess.run([out_npk], capture_output=True, text=True)
+            e_lld = subprocess.run([out_lld], capture_output=True, text=True)
+            if e_npk.returncode != 0 or e_npk.stdout.strip() != job["expect_out"]:
+                failures.append((job["idx"], job["scen"], f"npkld run={e_npk.returncode} {e_npk.stdout.strip()!r} != want {job['expect_out']!r}"))
+                continue
+            if e_lld.returncode != 0 or e_lld.stdout.strip() != job["expect_out"]:
+                failures.append((job["idx"], job["scen"], f"lld run={e_lld.returncode} {e_lld.stdout.strip()!r} != want {job['expect_out']!r}"))
+                continue
+            passed += 1
+    return passed, failures
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--count", type=int, default=5000)
+    ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 4))
+    args = ap.parse_args()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        td = pathlib.Path(tmp)
+        pool_dir = td / "pool"
+        pool_dir.mkdir()
+        work_dir = td / "work"
+        work_dir.mkdir()
+
+        pool = build_pool(pool_dir)
+        jobs = [make_job(i, pool) for i in range(args.count)]
+        chunk = max(1, (len(jobs) + args.workers - 1) // args.workers)
+        batches = [(jobs[i:i + chunk], str(work_dir)) for i in range(0, len(jobs), chunk)]
+
+        total_pass = 0
+        all_fail = []
+        with ProcessPoolExecutor(max_workers=args.workers) as ex:
+            for p, f in ex.map(run_batch, batches):
+                total_pass += p
+                all_fail.extend(f)
+
+        if all_fail:
+            print(f"AT-24 FAIL: {len(all_fail)}/{args.count} failed; first 10:", file=sys.stderr)
+            for item in all_fail[:10]:
+                print(" ", item, file=sys.stderr)
+            sys.exit(1)
+        print(f"AT-24 pass: {total_pass}/{args.count} seeded differential link+run jobs match generator & ld.lld 20.1.8 (0 failures)")
+
+
+if __name__ == "__main__":
+    main()

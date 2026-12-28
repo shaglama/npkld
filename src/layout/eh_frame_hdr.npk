@@ -224,7 +224,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, List<uint8>->:img) never fail
         if (fde.target_sec.i > 0i64) {
             InputSec:ts = s.input_secs[fde.target_sec.i - 1i64];
             if (ts.out_sec.i > 0i64) {
-                pc = s.out_secs[ts.out_sec.i - 1i64].vaddr + ts.out_offset + fde.target_off;
+                pc = s.out_secs[ts.out_sec.i - 1i64].vaddr +% ts.out_offset +% fde.target_off;
             }
         }
         fde.resolved_pc = pc;

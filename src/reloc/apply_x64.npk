@@ -360,9 +360,9 @@ pub func:apply_x64_relocs = bool(Session->:s, List<uint8>->:img) never fails {
             }
 
             // For non-PLT32 code/data references to local IFUNCs, canonical PLTs, or shared funcs,
-            // substitute the PLT/IPLT stub address when one was allocated.
+            // substitute the PLT/IPLT stub address when one was allocated (NEVER for undefined weak!).
             uint64:eff_S = S;
-            if (has_plt && (is_local_ifunc || canon_plt || is_shared || is_preempt)) {
+            if (has_plt && (is_local_ifunc || canon_plt || is_shared)) {
                 eff_S = plt_va;
             }
 

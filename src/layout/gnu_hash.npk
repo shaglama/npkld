@@ -1,0 +1,208 @@
+// .gnu.hash table planner & emitter (plan doc 03 section 2.2 & WP-27).
+//
+// .dynsym order:
+//   [0]                 = STN_UNDEF
+//   [1 .. symoffset-1]  = imports (in deterministic first-ref / symbol-table order)
+//   [symoffset .. N-1]  = exports sorted by (gnu_hash % nbuckets, base_name)
+// Bloom filter: smallest power of two >= ceil(nexports / 5), shift2 = 26.
+// Buckets: max(1, nexports / 4).
+// Zero exports: nbuckets=1, symoffset=N, bloom_words=1 (word=0), bucket[0]=0.
+
+mod:gnu_hash;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../io/cursor.npk".*;
+
+func:str_less = bool(string:a, string:b) pure never fails {
+    int64:n = a.len;
+    if (b.len < n) { n = b.len; }
+    for (int64:i in 0i64...n) {
+        if (a.ptr[i] != b.ptr[i]) { pass a.ptr[i] < b.ptr[i]; }
+    }
+    pass a.len < b.len;
+};
+
+func:item_less = bool(Session->:s, DynSymItem:a, DynSymItem:b) never fails {
+    if (a.bucket != b.bucket) { pass a.bucket < b.bucket; }
+    string:na = raw sym_base_name(s, s.symbols[a.sym.i - 1i64].name);
+    string:nb = raw sym_base_name(s, s.symbols[b.sym.i - 1i64].name);
+    pass raw str_less(na, nb);
+};
+
+// Merge sort exports by (bucket, base_name) for O(N log N) scaling to 1000+ exports.
+func:sort_exports = NIL(Session->:s, List<DynSymItem>->:arr) never fails {
+    int64:n = arr.count;
+    if (n <= 1i64) { pass NIL; }
+    int64:step = 1i64;
+    while (step < n) decreases n - step {
+        int64:lo = 0i64;
+        while ((lo + step) < n) decreases n - lo {
+            int64:mid = lo + step;
+            int64:hi = lo + (step * 2i64);
+            if (hi > n) { hi = n; }
+            List<DynSymItem>:tmp = raw list_init::<DynSymItem>((hi - lo) + 1i64);
+            int64:a = lo;
+            int64:b = mid;
+            while (a < mid || b < hi) decreases (mid - a) + (hi - b) {
+                bool:take_a = (a < mid);
+                if (take_a && b < hi) {
+                    if (raw item_less(s, (<-arr)[b], (<-arr)[a])) { take_a = false; }
+                }
+                if (take_a) { drop list_push(@tmp, (<-arr)[a]); a = a + 1i64; }
+                else        { drop list_push(@tmp, (<-arr)[b]); b = b + 1i64; }
+            }
+            for (int64:k in 0i64...tmp.count) { (<-arr)[lo + k] = tmp[k]; }
+            lo = hi;
+        }
+        step = step * 2i64;
+    }
+    pass NIL;
+};
+
+// Plan .dynsym ordering and .gnu.hash parameters (fixed once before layout).
+pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
+    drop list_clear(@s.dynsym_items);
+    // Entry 0: STN_UNDEF
+    drop list_push(@s.dynsym_items, DynSymItem{
+        sym: NO_SYM, gnu_hash: 0u32, bucket: 0u32, dynstr_off: 0u32, versym: 0u16, is_export: false
+    });
+
+    List<DynSymItem>:imports = raw list_init::<DynSymItem>(32i64);
+    List<DynSymItem>:exports = raw list_init::<DynSymItem>(32i64);
+
+    bool:is_static_pie = (s.opts.mode == LinkMode.StaticPie);
+    if (!is_static_pie) {
+        for (int64:i in 0i64...s.symbols.count) {
+            Symbol:gs = s.symbols[i];
+            // Skip symbols from discarded sections (GC'd).
+            if (gs.def_sec.i > 0i64 && gs.def != DefKind.SharedDef && !gs.needs_copy) {
+                if (s.input_secs[gs.def_sec.i - 1i64].discarded) { continue; }
+            }
+            bool:is_exp = (gs.is_exported && (gs.def != DefKind.None) && (gs.def != DefKind.SharedDef || gs.needs_copy)) ||
+                          gs.canonical_plt;
+            bool:is_imp = !is_exp && gs.in_dynsym;
+            if (!is_exp && !is_imp) { continue; }
+
+            string:bname = raw sym_base_name(s, gs.name);
+            uint32:h = raw gnu_hash_str(bname);
+            DynSymItem:it = DynSymItem{
+                sym: gs.id, gnu_hash: h, bucket: 0u32, dynstr_off: 0u32,
+                versym: VER_NDX_GLOBAL, is_export: is_exp
+            };
+            if (is_exp) { drop list_push(@exports, it); }
+            else        { drop list_push(@imports, it); }
+        }
+    }
+
+    int64:nexp = exports.count;
+    int64:nbuckets = nexp / 4i64;
+    if (nbuckets < 1i64) { nbuckets = 1i64; }
+
+    // Bloom filter words: smallest power of two >= ceil(nexp / 5), at least 1 (doc 03 §2.2).
+    int64:need_words = (nexp + 4i64) / 5i64;
+    if (need_words < 1i64) { need_words = 1i64; }
+    int64:bwords = 1i64;
+    while (bwords < need_words) decreases need_words - bwords { bwords = bwords * 2i64; }
+
+    // Assign buckets and sort exports.
+    for (int64:i in 0i64...nexp) {
+        DynSymItem:it = exports[i];
+        it.bucket = ((it.gnu_hash => uint64) % (nbuckets =>! uint64)) =>! uint32;
+        exports[i] = it;
+    }
+    drop sort_exports(s, @exports);
+
+    int64:symoffset = 1i64 + imports.count;
+    for (int64:i in 0i64...imports.count) {
+        DynSymItem:it = imports[i];
+        int64:idx = s.dynsym_items.count;
+        drop list_push(@s.dynsym_items, it);
+        Symbol:gs = s.symbols[it.sym.i - 1i64];
+        gs.dynsym_idx = idx;
+        s.symbols[it.sym.i - 1i64] = gs;
+    }
+    for (int64:i in 0i64...exports.count) {
+        DynSymItem:it = exports[i];
+        int64:idx = s.dynsym_items.count;
+        drop list_push(@s.dynsym_items, it);
+        Symbol:gs = s.symbols[it.sym.i - 1i64];
+        gs.dynsym_idx = idx;
+        s.symbols[it.sym.i - 1i64] = gs;
+    }
+
+    s.dyn_tbls.dynsym_count = s.dynsym_items.count;
+    s.dyn_tbls.symoffset = symoffset;
+    s.dyn_tbls.nbuckets = nbuckets;
+    s.dyn_tbls.bloom_words = bwords;
+
+    // Header (16B) + bloom (bwords * 8B) + buckets (nbuckets * 4B) + chains (nexp * 4B).
+    uint64:sz = 16u64 + ((bwords =>! uint64) * 8u64) + ((nbuckets =>! uint64) * 4u64) + ((nexp =>! uint64) * 4u64);
+    pass sz;
+};
+
+// Write .gnu.hash bytes directly into `img` at its output section's file offset.
+pub func:emit_gnu_hash = NIL(Session->:s, List<uint8>->:img) never fails {
+    if (s.dyn_tbls.sec_gnu_hash.i <= 0i64) { pass NIL; }
+    OutSec:os = s.out_secs[s.dyn_tbls.sec_gnu_hash.i - 1i64];
+    int64:base = os.file_off =>! int64;
+    int64:nbuckets = s.dyn_tbls.nbuckets;
+    int64:symoffset = s.dyn_tbls.symoffset;
+    int64:bwords = s.dyn_tbls.bloom_words;
+    int64:nexp = s.dyn_tbls.dynsym_count - symoffset;
+
+    // 16-byte header: nbuckets, symoffset, bloom_size, bloom_shift=26.
+    drop patch_u32(img, base + 0i64, nbuckets =>! uint32);
+    drop patch_u32(img, base + 4i64, symoffset =>! uint32);
+    drop patch_u32(img, base + 8i64, bwords =>! uint32);
+    drop patch_u32(img, base + 12i64, GNU_HASH_SHIFT2);
+
+    // Build bloom filter words.
+    List<uint64>:bloom = raw list_init::<uint64>(bwords);
+    for (int64:i in 0i64...bwords) { drop list_push(@bloom, 0u64); }
+
+    List<uint32>:buckets = raw list_init::<uint32>(nbuckets);
+    for (int64:i in 0i64...nbuckets) { drop list_push(@buckets, 0u32); }
+
+    List<uint32>:chains = raw list_init::<uint32>(nexp + 1i64);
+
+    for (int64:ei in 0i64...nexp) {
+        int64:sym_idx = symoffset + ei;
+        DynSymItem:it = s.dynsym_items[sym_idx];
+        uint32:h = it.gnu_hash;
+        int64:widx = (((h => uint64) / 64u64) % (bwords =>! uint64)) =>! int64;
+        bloom[widx] = bloom[widx] | (raw gnu_hash_bloom_mask(h, GNU_HASH_SHIFT2));
+
+        int64:b = it.bucket => int64;
+        if (buckets[b] == 0u32) {
+            buckets[b] = sym_idx =>! uint32;
+        }
+        uint32:ch = h & (~1u32);
+        bool:is_last = (ei + 1i64 >= nexp);
+        if (!is_last) {
+            if ((s.dynsym_items[sym_idx + 1i64].bucket => int64) != b) { is_last = true; }
+        }
+        if (is_last) { ch = ch | 1u32; }
+        drop list_push(@chains, ch);
+    }
+
+    int64:pos = base + 16i64;
+    for (int64:i in 0i64...bwords) {
+        drop patch_u64(img, pos, bloom[i]);
+        pos = pos + 8i64;
+    }
+    for (int64:i in 0i64...nbuckets) {
+        drop patch_u32(img, pos, buckets[i]);
+        pos = pos + 4i64;
+    }
+    for (int64:i in 0i64...chains.count) {
+        drop patch_u32(img, pos, chains[i]);
+        pos = pos + 4i64;
+    }
+    pass NIL;
+};

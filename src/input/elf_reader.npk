@@ -517,7 +517,8 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
                     r_addend: r_add,
                     tls_relax: TlsRelaxKind.TlsNone,
                     got_relaxed: false,
-                    consumed: false
+                    consumed: false,
+                    got_slot: NO_GOT_SLOT
                 });
                 m = m + 1i64;
             }

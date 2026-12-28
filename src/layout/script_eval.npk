@@ -1,0 +1,587 @@
+// -T linker script MEMORY/SECTIONS/expression evaluator & orphan handler
+// (plan doc 01 §3.2 & doc 05 WP-25).
+
+mod:script_eval;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../resolve/synth_syms.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+use "../input/version_script.npk".*;
+use "./sec_group.npk".*;
+
+#[derive(Copy)]
+pub struct:ScriptDataPatch = {
+    OutSecId:out_sec;
+    uint64:offset;
+    int64:width;
+    uint64:value;
+};
+
+func:eval_expr = uint64(Session->:s, int64:eidx, uint64:dot, int64:depth, bool->:ok) decreases depth never fails {
+    if (depth <= 0i64 || eidx < 0i64 || eidx >= s.scr_exprs.count) { (<-ok) = false; pass 0u64; }
+    ScrExpr:e = s.scr_exprs[eidx];
+    pick (e.kind) {
+        (ScrExprKind.ExprNum) { pass e.num; },
+        (ScrExprKind.ExprDot) { pass dot; },
+        (ScrExprKind.ExprSym) {
+            SymId:sid = raw sym_find(s, e.name);
+            if (sid.i > 0i64 && s.symbols[sid.i - 1i64].def != DefKind.None) {
+                pass s.symbols[sid.i - 1i64].final_vaddr;
+            }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprDefined) {
+            SymId:sid = raw sym_find(s, e.name);
+            if (sid.i > 0i64 && s.symbols[sid.i - 1i64].def != DefKind.None) { pass 1u64; }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprNeg) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            pass 0u64 -% a;
+        },
+        (ScrExprKind.ExprBitNot) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            pass ~a;
+        },
+        (ScrExprKind.ExprLogNot) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            pass is (a == 0u64) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprAdd) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) +% (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprSub) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) -% (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprMul) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) *% (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprDiv) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            if (b == 0u64) { (<-ok) = false; pass 0u64; }
+            pass a / b;
+        },
+        (ScrExprKind.ExprMod) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            if (b == 0u64) { (<-ok) = false; pass 0u64; }
+            pass a % b;
+        },
+        (ScrExprKind.ExprBitAnd) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) & (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprBitOr) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) | (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprBitXor) {
+            pass (raw eval_expr(s, e.a, dot, depth - 1i64, ok)) ^ (raw eval_expr(s, e.b, dot, depth - 1i64, ok));
+        },
+        (ScrExprKind.ExprShl) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            if (b >= 64u64) { pass 0u64; }
+            pass a << b;
+        },
+        (ScrExprKind.ExprShr) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            if (b >= 64u64) { pass 0u64; }
+            pass a >> b;
+        },
+        (ScrExprKind.ExprEq) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a == b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprNe) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a != b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprLt) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a < b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprLe) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a <= b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprGt) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a > b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprGe) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a >= b) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprLogAnd) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            if (a == 0u64) { pass 0u64; }
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (b != 0u64) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprLogOr) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            if (a != 0u64) { pass 1u64; }
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (b != 0u64) : 1u64 : 0u64;
+        },
+        (ScrExprKind.ExprTernary) {
+            uint64:c = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            if (c != 0u64) { pass raw eval_expr(s, e.b, dot, depth - 1i64, ok); }
+            pass raw eval_expr(s, e.c, dot, depth - 1i64, ok);
+        },
+        (ScrExprKind.ExprAlign1) {
+            uint64:al = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            if (al <= 1u64 || !(raw is_pow2_u64(al)) || al > ALIGN_MAX || dot > ADDR_MAX) { pass dot; }
+            pass raw align_up(dot, al);
+        },
+        (ScrExprKind.ExprAlign2) {
+            uint64:x = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:al = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            if (al <= 1u64 || !(raw is_pow2_u64(al)) || al > ALIGN_MAX || x > ADDR_MAX) { pass x; }
+            pass raw align_up(x, al);
+        },
+        (ScrExprKind.ExprMax) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a >= b) : a : b;
+        },
+        (ScrExprKind.ExprMin) {
+            uint64:a = raw eval_expr(s, e.a, dot, depth - 1i64, ok);
+            uint64:b = raw eval_expr(s, e.b, dot, depth - 1i64, ok);
+            pass is (a <= b) : a : b;
+        },
+        (ScrExprKind.ExprAddr) {
+            for (int64:i in 0i64...s.out_secs.count) {
+                if (s.out_secs[i].name.i == e.name.i) { pass s.out_secs[i].vaddr; }
+            }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprLoadAddr) {
+            for (int64:i in 0i64...s.out_secs.count) {
+                if (s.out_secs[i].name.i == e.name.i) { pass s.out_secs[i].lma; }
+            }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprSizeof) {
+            for (int64:i in 0i64...s.out_secs.count) {
+                if (s.out_secs[i].name.i == e.name.i) { pass s.out_secs[i].size; }
+            }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprOrigin) {
+            for (int64:i in 0i64...s.scr_memories.count) {
+                if (s.scr_memories[i].name.i == e.name.i) { pass s.scr_memories[i].origin; }
+            }
+            pass 0u64;
+        },
+        (ScrExprKind.ExprLength) {
+            for (int64:i in 0i64...s.scr_memories.count) {
+                if (s.scr_memories[i].name.i == e.name.i) { pass s.scr_memories[i].length; }
+            }
+            pass 0u64;
+        }
+    }
+};
+
+func:find_mem = int64(Session->:s, StrId:name) never fails {
+    if (name.i <= 0i64) { pass 0i64 - 1i64; }
+    for (int64:i in 0i64...s.scr_memories.count) {
+        if (s.scr_memories[i].name.i == name.i) { pass i; }
+    }
+    pass 0i64 - 1i64;
+};
+
+func:define_script_sym = NIL(Session->:s, StrId:name, uint64:val, bool:is_provide, bool:is_hid) never fails {
+    SymId:sid = raw sym_find(s, name);
+    if (is_provide) {
+        if (sid.i == 0i64) { pass NIL; } // PROVIDE only defines if referenced
+        Symbol:gs = s.symbols[sid.i - 1i64];
+        if (gs.def != DefKind.None && !gs.is_synth) { pass NIL; }
+        gs.def = DefKind.StrongDef;
+        gs.def_shndx = SHN_ABS;
+        gs.final_vaddr = val;
+        gs.is_synth = true;
+        if (is_hid) { gs.visibility = STV_HIDDEN; }
+        s.symbols[sid.i - 1i64] = gs;
+        pass NIL;
+    }
+    SymId:id = raw sym_get_or_create(s, name);
+    Symbol:gs = s.symbols[id.i - 1i64];
+    gs.def = DefKind.StrongDef;
+    gs.def_shndx = SHN_ABS;
+    gs.final_vaddr = val;
+    gs.is_synth = true;
+    if (is_hid) { gs.visibility = STV_HIDDEN; }
+    s.symbols[id.i - 1i64] = gs;
+    pass NIL;
+};
+
+// Pre-register all unconditional script assignments before unresolved-symbol checks.
+pub func:register_script_symbols = NIL(Session->:s) never fails {
+    if (!s.has_script) { pass NIL; }
+    for (int64:i in 0i64...s.scr_items.count) {
+        ScrItem:it = s.scr_items[i];
+        if (it.kind == ScrItemKind.ItemAssign && !(raw str_eq_lit(s, it.sym_or_file, "."))) {
+            drop define_script_sym(s, it.sym_or_file, 0u64, false, false);
+        } else if (it.kind == ScrItemKind.ItemProvide) {
+            drop define_script_sym(s, it.sym_or_file, 0u64, true, false);
+        } else if (it.kind == ScrItemKind.ItemProvideHidden) {
+            drop define_script_sym(s, it.sym_or_file, 0u64, true, true);
+        }
+    }
+    pass NIL;
+};
+
+// Evaluate -T linker script layout: places all matched input sections + orphans,
+// checks backward '.' and MEMORY region overflow, evaluates ASSERTs, and builds
+// PT_LOADs (for ELF) or LMA layout (for --oformat=binary).
+pub func:layout_with_script = uint64(Session->:s, List<ScriptDataPatch>->:out_patches) never fails {
+    // 1. Evaluate MEMORY origins and lengths.
+    for (int64:mi in 0i64...s.scr_memories.count) {
+        ScrMemory:m = s.scr_memories[mi];
+        bool:ok1 = true; bool:ok2 = true;
+        m.origin = raw eval_expr(s, m.origin_expr, 0u64, 48i64, @ok1);
+        m.length = raw eval_expr(s, m.length_expr, 0u64, 48i64, @ok2);
+        m.used = 0u64;
+        s.scr_memories[mi] = m;
+    }
+
+    // Track which InputSecs have been placed by script rules.
+    List<bool>:placed = raw list_init::<bool>(s.input_secs.count + 1i64);
+    for (int64:si in 0i64...s.input_secs.count) { drop list_push(@placed, false); }
+
+    uint64:dot = 0u64;
+    uint64:lma_dot = 0u64;
+    bool:ok_all = true;
+
+    // 2. Walk SECTIONS statements in order.
+    for (int64:sti in 0i64...s.scr_stmts.count) {
+        ScrTopStmt:st = s.scr_stmts[sti];
+        if (!st.is_out_sec) {
+            ScrItem:it = s.scr_items[st.idx];
+            bool:eok = true;
+            uint64:val = raw eval_expr(s, it.expr, dot, 48i64, @eok);
+            if (it.kind == ScrItemKind.ItemAssert) {
+                if (val == 0u64) {
+                    discard(raw diag_simple(s, SCR_ASSERT, raw str_text(s, it.sym_or_file)));
+                    ok_all = false;
+                }
+            } else if (raw str_eq_lit(s, it.sym_or_file, ".")) {
+                uint64:new_dot = is (it.kind == ScrItemKind.ItemAssignAdd) : (dot +% val) : val;
+                if (new_dot < dot) {
+                    discard(raw diag_simple(s, SCR_BACKWARD_DOT, "'.' moved backwards in SECTIONS"));
+                    ok_all = false;
+                } else {
+                    if (lma_dot == dot) { lma_dot = new_dot; }
+                    dot = new_dot;
+                }
+            } else {
+                bool:is_prov = (it.kind == ScrItemKind.ItemProvide || it.kind == ScrItemKind.ItemProvideHidden);
+                bool:is_hid = (it.kind == ScrItemKind.ItemProvideHidden);
+                drop define_script_sym(s, it.sym_or_file, val, is_prov, is_hid);
+            }
+            continue;
+        }
+
+        ScrOutSec:so = s.scr_out_secs[st.idx];
+        if (so.is_discard) {
+            // Mark matching sections discarded.
+            for (int64:ii in so.first_item...(so.first_item + so.item_count)) {
+                ScrItem:it = s.scr_items[ii];
+                if (it.kind != ScrItemKind.ItemInputPat) { continue; }
+                string:fpat = raw str_text(s, it.sym_or_file);
+                string:spat = raw str_text(s, it.sec_pat);
+                for (int64:si in 0i64...s.input_secs.count) {
+                    InputSec:sec = s.input_secs[si];
+                    if (sec.discarded || placed[si]) { continue; }
+                    string:fname = raw str_text(s, s.files[sec.file.i - 1i64].path);
+                    if ((raw glob_match(fpat, fname)) && (raw glob_match(spat, raw str_text(s, sec.name)))) {
+                        sec.discarded = true;
+                        s.input_secs[si] = sec;
+                        placed[si] = true;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Determine starting VMA & LMA for this output section.
+        int64:vreg = raw find_mem(s, so.region);
+        int64:lreg = raw find_mem(s, so.lma_region);
+        if (lreg < 0i64 && so.at_expr < 0i64) { lreg = vreg; }
+
+        uint64:sec_vma = dot;
+        if (so.addr_expr >= 0i64) {
+            bool:aok = true;
+            sec_vma = raw eval_expr(s, so.addr_expr, dot, 48i64, @aok);
+        } else if (vreg >= 0i64) {
+            sec_vma = s.scr_memories[vreg].origin + s.scr_memories[vreg].used;
+        }
+
+        uint64:forced_align = 1u64;
+        if (so.align_expr >= 0i64) {
+            bool:alok = true;
+            uint64:av = raw eval_expr(s, so.align_expr, sec_vma, 48i64, @alok);
+            if (raw is_pow2_u64(av) && av <= ALIGN_MAX) { forced_align = av; }
+        }
+
+        // Pre-scan matched input sections to find max alignment & flags.
+        uint64:sec_align = forced_align;
+        uint64:sec_flags = SHF_ALLOC;
+        bool:all_nobits = true;
+        bool:any_sec = false;
+        for (int64:ii in so.first_item...(so.first_item + so.item_count)) {
+            ScrItem:it = s.scr_items[ii];
+            if (it.kind == ScrItemKind.ItemDataVal) { all_nobits = false; any_sec = true; continue; }
+            if (it.kind != ScrItemKind.ItemInputPat) { continue; }
+            string:fpat = raw str_text(s, it.sym_or_file);
+            string:spat = raw str_text(s, it.sec_pat);
+            for (int64:si in 0i64...s.input_secs.count) {
+                InputSec:sec = s.input_secs[si];
+                if (sec.discarded || placed[si] || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+                string:fname = raw str_text(s, s.files[sec.file.i - 1i64].path);
+                if ((raw glob_match(fpat, fname)) && (raw glob_match(spat, raw str_text(s, sec.name)))) {
+                    any_sec = true;
+                    if (sec.sh_addralign > sec_align && (raw is_pow2_u64(sec.sh_addralign))) { sec_align = sec.sh_addralign; }
+                    sec_flags = sec_flags | (sec.sh_flags & (SHF_WRITE | SHF_EXECINSTR | SHF_TLS));
+                    if (sec.sh_type != SHT_NOBITS) { all_nobits = false; }
+                }
+            }
+        }
+        uint32:sec_type = is (so.is_noload || (any_sec && all_nobits)) : SHT_NOBITS : SHT_PROGBITS;
+
+        sec_vma = raw align_up(sec_vma, sec_align);
+        uint64:sec_lma = sec_vma;
+        if (so.at_expr >= 0i64) {
+            bool:lok = true;
+            sec_lma = raw eval_expr(s, so.at_expr, lma_dot, 48i64, @lok);
+            sec_lma = raw align_up(sec_lma, sec_align);
+        } else if (lreg >= 0i64 && lreg != vreg) {
+            sec_lma = raw align_up(s.scr_memories[lreg].origin + s.scr_memories[lreg].used, sec_align);
+        }
+
+        int64:oid_i = s.out_secs.count + 1i64;
+        OutSecId:oid = OutSecId{ i: oid_i };
+        drop list_push(@s.out_secs, OutSec{
+            id: oid, name: so.name, sh_type: sec_type, sh_flags: sec_flags,
+            vaddr: sec_vma, lma: sec_lma, file_off: 0u64, size: 0u64, align: sec_align,
+            entsize: 0u64, sh_link: 0u32, sh_info: 0u32, load_idx: 0i64, elf_shndx: oid_i
+        });
+
+        uint64:in_dot = sec_vma;
+        for (int64:ii in so.first_item...(so.first_item + so.item_count)) {
+            ScrItem:it = s.scr_items[ii];
+            if (it.kind == ScrItemKind.ItemInputPat) {
+                string:fpat = raw str_text(s, it.sym_or_file);
+                string:spat = raw str_text(s, it.sec_pat);
+                for (int64:si in 0i64...s.input_secs.count) {
+                    InputSec:sec = s.input_secs[si];
+                    if (sec.discarded || placed[si] || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+                    string:fname = raw str_text(s, s.files[sec.file.i - 1i64].path);
+                    if ((raw glob_match(fpat, fname)) && (raw glob_match(spat, raw str_text(s, sec.name)))) {
+                        uint64:al = sec.sh_addralign;
+                        if (al == 0u64 || !(raw is_pow2_u64(al))) { al = 1u64; }
+                        in_dot = raw align_up(in_dot, al);
+                        sec.out_sec = oid;
+                        sec.out_offset = in_dot - sec_vma;
+                        sec.merged = false; // -T scripts place sections directly without SHF_MERGE splitting
+                        s.input_secs[si] = sec;
+                        in_dot = in_dot + sec.sh_size;
+                        placed[si] = true;
+                    }
+                }
+            } else if (it.kind == ScrItemKind.ItemDataVal) {
+                bool:dok = true;
+                uint64:dv = raw eval_expr(s, it.expr, in_dot, 48i64, @dok);
+                drop list_push(out_patches, ScriptDataPatch{
+                    out_sec: oid, offset: in_dot - sec_vma, width: it.data_width, value: dv
+                });
+                in_dot = in_dot + (it.data_width =>! uint64);
+            } else if (it.kind == ScrItemKind.ItemAssert) {
+                bool:aok = true;
+                if ((raw eval_expr(s, it.expr, in_dot, 48i64, @aok)) == 0u64) {
+                    discard(raw diag_simple(s, SCR_ASSERT, raw str_text(s, it.sym_or_file)));
+                    ok_all = false;
+                }
+            } else if (raw str_eq_lit(s, it.sym_or_file, ".")) {
+                bool:dok = true;
+                uint64:dv = raw eval_expr(s, it.expr, in_dot, 48i64, @dok);
+                uint64:nd = is (it.kind == ScrItemKind.ItemAssignAdd) : (in_dot +% dv) : dv;
+                if (nd < in_dot) {
+                    discard(raw diag_simple(s, SCR_BACKWARD_DOT, "'.' moved backwards inside section"));
+                    ok_all = false;
+                } else {
+                    in_dot = nd;
+                }
+            } else {
+                bool:dok = true;
+                uint64:dv = raw eval_expr(s, it.expr, in_dot, 48i64, @dok);
+                bool:is_prov = (it.kind == ScrItemKind.ItemProvide || it.kind == ScrItemKind.ItemProvideHidden);
+                bool:is_hid = (it.kind == ScrItemKind.ItemProvideHidden);
+                drop define_script_sym(s, it.sym_or_file, dv, is_prov, is_hid);
+            }
+        }
+
+        uint64:os_sz = in_dot - sec_vma;
+        OutSec:os = s.out_secs[oid_i - 1i64];
+        os.size = os_sz;
+        s.out_secs[oid_i - 1i64] = os;
+
+        // Update MEMORY region usage & check overflow (doc 01 §3.2).
+        if (vreg >= 0i64) {
+            ScrMemory:m = s.scr_memories[vreg];
+            uint64:end_in_m = (sec_vma + os_sz) -% m.origin;
+            if (sec_vma < m.origin || end_in_m > m.length) {
+                discard(raw diag_simple(s, SCR_REGION_FULL, raw str_text(s, m.name)));
+                ok_all = false;
+            } else if (end_in_m > m.used) {
+                m.used = end_in_m;
+                s.scr_memories[vreg] = m;
+            }
+        }
+        if (lreg >= 0i64 && lreg != vreg && sec_type != SHT_NOBITS) {
+            ScrMemory:lm = s.scr_memories[lreg];
+            uint64:end_in_l = (sec_lma + os_sz) -% lm.origin;
+            if (sec_lma < lm.origin || end_in_l > lm.length) {
+                discard(raw diag_simple(s, SCR_REGION_FULL, raw str_text(s, lm.name)));
+                ok_all = false;
+            } else if (end_in_l > lm.used) {
+                lm.used = end_in_l;
+                s.scr_memories[lreg] = lm;
+            }
+        }
+
+        dot = in_dot;
+        lma_dot = sec_lma + os_sz;
+    }
+
+    // 3. Handle orphan sections (doc 01 §3.2: --orphan-handling=place|warn|error|discard).
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || placed[si] || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        if (s.opts.orphan_handling == OrphanMode.OrphanDiscard) {
+            sec.discarded = true;
+            s.input_secs[si] = sec;
+            continue;
+        }
+        if (s.opts.orphan_handling == OrphanMode.OrphanError) {
+            discard(raw diag_simple(s, SCR_ORPHAN, raw str_text(s, sec.name)));
+            s.error_count = s.error_count + 1i64;
+            ok_all = false;
+            continue;
+        }
+        if (s.opts.orphan_handling == OrphanMode.OrphanWarn) {
+            discard(raw diag_simple(s, SCR_ORPHAN, raw str_text(s, sec.name)));
+        }
+        uint64:al = sec.sh_addralign;
+        if (al == 0u64 || !(raw is_pow2_u64(al))) { al = 1u64; }
+        dot = raw align_up(dot, al);
+        lma_dot = raw align_up(lma_dot, al);
+        int64:oid_i = s.out_secs.count + 1i64;
+        OutSecId:oid = OutSecId{ i: oid_i };
+        drop list_push(@s.out_secs, OutSec{
+            id: oid, name: sec.name, sh_type: sec.sh_type,
+            sh_flags: sec.sh_flags & (SHF_WRITE | SHF_ALLOC | SHF_EXECINSTR | SHF_TLS),
+            vaddr: dot, lma: lma_dot, file_off: 0u64, size: sec.sh_size, align: al,
+            entsize: 0u64, sh_link: 0u32, sh_info: 0u32, load_idx: 0i64, elf_shndx: oid_i
+        });
+        sec.out_sec = oid;
+        sec.out_offset = 0u64;
+        sec.merged = false;
+        s.input_secs[si] = sec;
+        dot = dot + sec.sh_size;
+        lma_dot = lma_dot + sec.sh_size;
+    }
+
+    // 4. Assign file offsets & PT_LOADs (for ELF output) or LMA-based file offsets (for FlatBinary).
+    uint64:loaded_end = 0u64;
+    if (s.opts.mode == LinkMode.FlatBinary) {
+        // Doc 01 §3.3: lowest LMA of allocated PROGBITS sections with size > 0 is byte 0.
+        bool:found_min = false;
+        uint64:min_lma = 0u64;
+        uint64:max_lma = 0u64;
+        for (int64:oi in 0i64...s.out_secs.count) {
+            OutSec:os = s.out_secs[oi];
+            if (os.sh_type == SHT_NOBITS || os.size == 0u64) { continue; }
+            if (!found_min || os.lma < min_lma) { min_lma = os.lma; found_min = true; }
+            if ((os.lma + os.size) > max_lma) { max_lma = os.lma + os.size; }
+        }
+        if (found_min) {
+            uint64:span = max_lma - min_lma;
+            if (span > 040000000hexu64) { // 1 GiB limit (doc 01 §3.3)
+                discard(raw diag_simple(s, LAY_FLAT_TOO_BIG, "flat binary span exceeds 1 GiB"));
+                pass 0u64;
+            }
+            for (int64:oi in 0i64...s.out_secs.count) {
+                OutSec:os = s.out_secs[oi];
+                if (os.sh_type == SHT_NOBITS || os.size == 0u64) { continue; }
+                os.file_off = os.lma - min_lma;
+                s.out_secs[oi] = os;
+            }
+            loaded_end = span;
+        }
+    } else {
+        // ELF output under -T: emit one PT_LOAD per non-empty output section (or page-aligned file layout).
+        uint64:page = s.opts.max_page_size;
+        int64:non_empty = 0i64;
+        for (int64:oi in 0i64...s.out_secs.count) {
+            if (s.out_secs[oi].size > 0u64) { non_empty = non_empty + 1i64; }
+        }
+        uint64:cur_off = (ELF64_EHDR_SIZE => uint64) + (((non_empty + 1i64) =>! uint64) * (ELF64_PHDR_SIZE => uint64));
+        for (int64:oi in 0i64...s.out_secs.count) {
+            OutSec:os = s.out_secs[oi];
+            if (os.size == 0u64) { continue; }
+            uint64:off = raw align_vaddr_to_off(cur_off, os.vaddr, page);
+            uint64:fsz = is (os.sh_type == SHT_NOBITS) : 0u64 : os.size;
+            os.file_off = off;
+            s.out_secs[oi] = os;
+            uint32:pf = PF_R;
+            if ((os.sh_flags & SHF_WRITE) != 0u64) { pf = pf | PF_W; }
+            if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { pf = pf | PF_X; }
+            drop list_push(@s.phdrs, Phdr{
+                id: PhdrId{ i: s.phdrs.count + 1i64 },
+                p_type: PT_LOAD, p_flags: pf, p_offset: off,
+                p_vaddr: os.vaddr, p_paddr: os.lma, p_filesz: fsz, p_memsz: os.size, p_align: page
+            });
+            cur_off = off + fsz;
+        }
+        uint32:sf = is (s.opts.execstack) : (PF_R | PF_W | PF_X) : (PF_R | PF_W);
+        drop list_push(@s.phdrs, Phdr{
+            id: PhdrId{ i: s.phdrs.count + 1i64 }, p_type: PT_GNU_STACK, p_flags: sf,
+            p_offset: 0u64, p_vaddr: 0u64, p_paddr: 0u64, p_filesz: 0u64, p_memsz: 0u64, p_align: 16u64
+        });
+        loaded_end = cur_off;
+    }
+
+    // 5. Assign final symbol VMAs.
+    for (int64:si in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[si];
+        if (gs.is_synth || gs.def == DefKind.None) { continue; }
+        if (gs.def_shndx == SHN_ABS) {
+            gs.final_vaddr = gs.def_value;
+        } else if (gs.def_sec.i > 0i64) {
+            InputSec:isec = s.input_secs[gs.def_sec.i - 1i64];
+            if (isec.out_sec.i > 0i64) {
+                gs.final_vaddr = s.out_secs[isec.out_sec.i - 1i64].vaddr + isec.out_offset + gs.def_value;
+            }
+        }
+        s.symbols[si] = gs;
+    }
+    discard(ok_all);
+    pass loaded_end;
+};

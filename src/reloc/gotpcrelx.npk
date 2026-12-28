@@ -1,0 +1,53 @@
+// GOTPCRELX / REX_GOTPCRELX instruction relaxations (plan doc 02 §2.3 & WP-31):
+//   [REX.W] 8B /r  (mov)  -> 8D /r (lea), field S - P - 4
+//   FF 15          (call*) -> 67 E8,       field S - P - 4
+//   FF 25          (jmp*)  -> E9 at dst-2, field S - P - 3 at dst-1, then 90 at dst+3
+
+mod:gotpcrelx;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+
+pub func:apply_gotpcrelx_relax = bool(Session->:s, List<uint8>->:img, int64:dst,
+                                      uint64:S, uint64:P, Place:rp) never fails {
+    uint8:op = (<-img)[dst - 2i64];
+    uint8:mrm = (<-img)[dst - 1i64];
+    if (op == 08Bhexu8 && (mrm & 0C7hexu8) == 05hexu8) {
+        uint64:val = (S -% P) -% 4u64;
+        if (!(raw fits_i32s(val))) {
+            discard(raw diag_record(s, REL_RELAX_DEFECT, "relaxed mov->lea target out of range", rp));
+            pass false;
+        }
+        drop patch_u8(img, dst - 2i64, 08Dhexu8);
+        drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+        pass true;
+    }
+    if (op == 0FFhexu8 && mrm == 015hexu8) {
+        uint64:val = (S -% P) -% 4u64;
+        if (!(raw fits_i32s(val))) {
+            discard(raw diag_record(s, REL_RELAX_DEFECT, "relaxed call* target out of range", rp));
+            pass false;
+        }
+        drop patch_u8(img, dst - 2i64, 067hexu8);
+        drop patch_u8(img, dst - 1i64, 0E8hexu8);
+        drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32);
+        pass true;
+    }
+    if (op == 0FFhexu8 && mrm == 025hexu8) {
+        uint64:val = (S -% P) -% 3u64;
+        if (!(raw fits_i32s(val))) {
+            discard(raw diag_record(s, REL_RELAX_DEFECT, "relaxed jmp* target out of range", rp));
+            pass false;
+        }
+        drop patch_u8(img, dst - 2i64, 0E9hexu8);
+        drop patch_u32(img, dst - 1i64, (val & 0FFFFFFFFhexu64) =>! uint32);
+        drop patch_u8(img, dst + 3i64, 090hexu8);
+        pass true;
+    }
+    discard(raw diag_record(s, REL_RELAX_DEFECT, "unexpected opcode during GOTPCRELX relaxation", rp));
+    pass false;
+};

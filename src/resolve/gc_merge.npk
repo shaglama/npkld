@@ -33,8 +33,17 @@ func:mark_sec_live = NIL(Session->:s, SecId:sid, List<int64>->:queue) never fail
 func:mark_sym_live = NIL(Session->:s, SymId:sym_id, List<int64>->:queue) never fails {
     if (sym_id.i <= 0i64 || sym_id.i > s.symbols.count) { pass NIL; }
     Symbol:gs = s.symbols[sym_id.i - 1i64];
-    if (gs.def_sec.i > 0i64) {
+    if (gs.def_sec.i > 0i64 && gs.def != DefKind.SharedDef) {
         drop mark_sec_live(s, gs.def_sec, queue);
+        InputSec:ts = s.input_secs[gs.def_sec.i - 1i64];
+        if (ts.merged) {
+            int64:fidx = raw find_merge_frag(s, gs.def_sec, gs.def_value);
+            if (fidx >= 0i64) {
+                MergeFrag:mf = s.merge_frags[fidx];
+                mf.live = true;
+                s.merge_frags[fidx] = mf;
+            }
+        }
     }
     pass NIL;
 };

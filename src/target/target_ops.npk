@@ -1,0 +1,42 @@
+// Modular TargetOps configuration for x86-64 System V ELF64 (plan doc 05 WP-20).
+
+mod:target_ops;
+
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+
+#[derive(Copy)]
+pub struct:TargetOps = {
+    uint16:machine;
+    uint64:default_page_size;
+    uint64:got_entry_size;
+    uint64:got_plt_reserved; // 3 words = 24 bytes
+    uint64:plt0_size;        // 16 bytes
+    uint64:plt_entry_size;   // 16 bytes
+    uint64:plt_got_size;     // 8 bytes
+    uint64:iplt_entry_size;  // 16 bytes
+    uint64:rela_entry_size;  // 24 bytes
+    uint64:exec_base_vaddr;  // 0x400000
+    uint64:relax_max_img;    // 2^31 - 2^20 (doc 02 section 2.3)
+};
+
+pub func:x86_64_target = TargetOps() pure never fails {
+    pass TargetOps{
+        machine: EM_X86_64,
+        default_page_size: 4096u64,
+        got_entry_size: 8u64,
+        got_plt_reserved: 24u64,
+        plt0_size: 16u64,
+        plt_entry_size: 16u64,
+        plt_got_size: 8u64,
+        iplt_entry_size: 16u64,
+        rela_entry_size: ELF64_RELA_SIZE,
+        exec_base_vaddr: 0400000hexu64,
+        relax_max_img: 07FF00000hexu64 // 2^31 - 2^20
+    };
+};
+
+pub func:target_base_vaddr = uint64(TargetOps:t, LinkMode:mode) pure never fails {
+    if (raw link_mode_is_pic(mode)) { pass 0u64; }
+    pass t.exec_base_vaddr;
+};

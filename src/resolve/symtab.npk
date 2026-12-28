@@ -229,6 +229,9 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
             } else {
                 gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
             }
+            if (gs.def == DefKind.None && isym.typ == STT_TLS) {
+                gs.def_type = STT_TLS;
+            }
             if (gs.first_ref_file.i == 0i64) {
                 gs.first_ref_file = fid;
             }

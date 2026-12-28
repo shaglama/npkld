@@ -1,0 +1,181 @@
+// Canonical x86-64 .plt (16B), .plt.got (8B), and .iplt (16B) machine-code
+// emitters (plan doc 02 §3, doc 03 §2.3, doc 05 WP-23).
+
+mod:plt_stubs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+
+// Emit PLT0 (16B):
+//   FF 35 <GOTPLT+8 - next>     push qword ptr [rip + disp32]
+//   FF 25 <GOTPLT+16 - next>    jmp  qword ptr [rip + disp32]
+//   0F 1F 40 00                 nop  dword ptr [rax + 0]
+func:write_plt0 = NIL(List<uint8>->:img, int64:foff, uint64:plt0_va, uint64:gotplt_va) never fails {
+    uint64:d1 = (gotplt_va +% 8u64) -% (plt0_va +% 6u64);
+    uint64:d2 = (gotplt_va +% 16u64) -% (plt0_va +% 12u64);
+    drop patch_u8(img, foff + 0i64, 0FFhexu8);
+    drop patch_u8(img, foff + 1i64, 035hexu8);
+    drop patch_u32(img, foff + 2i64, (d1 & 0FFFFFFFFhexu64) =>! uint32);
+    drop patch_u8(img, foff + 6i64, 0FFhexu8);
+    drop patch_u8(img, foff + 7i64, 025hexu8);
+    drop patch_u32(img, foff + 8i64, (d2 & 0FFFFFFFFhexu64) =>! uint32);
+    drop patch_u8(img, foff + 12i64, 00Fhexu8);
+    drop patch_u8(img, foff + 13i64, 01Fhexu8);
+    drop patch_u8(img, foff + 14i64, 040hexu8);
+    drop patch_u8(img, foff + 15i64, 000hexu8);
+    pass NIL;
+};
+
+// Emit PLTn (16B):
+//   FF 25 <slot - next>   jmp qword ptr [rip + disp32]
+//   68 <rela_plt_idx>     push imm32
+//   E9 <PLT0 - next>      jmp PLT0
+func:write_pltn = NIL(List<uint8>->:img, int64:foff, uint64:pltn_va,
+                      uint64:plt0_va, uint64:slot_va, uint32:rela_idx) never fails {
+    uint64:d_slot = slot_va -% (pltn_va +% 6u64);
+    uint64:d_plt0 = plt0_va -% (pltn_va +% 16u64);
+    drop patch_u8(img, foff + 0i64, 0FFhexu8);
+    drop patch_u8(img, foff + 1i64, 025hexu8);
+    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
+    drop patch_u8(img, foff + 6i64, 068hexu8);
+    drop patch_u32(img, foff + 7i64, rela_idx);
+    drop patch_u8(img, foff + 11i64, 0E9hexu8);
+    drop patch_u32(img, foff + 12i64, (d_plt0 & 0FFFFFFFFhexu64) =>! uint32);
+    pass NIL;
+};
+
+// Emit 8-byte .plt.got stub: `FF 25 <slot - next> 66 90` (doc 03 §2.3).
+func:write_plt_got = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
+    uint64:d_slot = slot_va -% (stub_va +% 6u64);
+    drop patch_u8(img, foff + 0i64, 0FFhexu8);
+    drop patch_u8(img, foff + 1i64, 025hexu8);
+    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
+    drop patch_u8(img, foff + 6i64, 066hexu8);
+    drop patch_u8(img, foff + 7i64, 090hexu8);
+    pass NIL;
+};
+
+// Emit 16-byte .iplt stub: `FF 25 <slot - next>` padded to 16 bytes with 0xCC/0x90 (doc 02 §3).
+func:write_iplt = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
+    uint64:d_slot = slot_va -% (stub_va +% 6u64);
+    drop patch_u8(img, foff + 0i64, 0FFhexu8);
+    drop patch_u8(img, foff + 1i64, 025hexu8);
+    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
+    for (int64:k in 6i64...16i64) {
+        drop patch_u8(img, foff + k, 090hexu8);
+    }
+    pass NIL;
+};
+
+// Write all .plt, .plt.got, .iplt, .got.plt reserved/lazy entries, and .got initial values.
+pub func:emit_plt_and_got = NIL(Session->:s, List<uint8>->:img) never fails {
+    uint64:got_va = 0u64;
+    int64:got_foff = 0i64;
+    if (s.dyn_tbls.sec_got.i > 0i64) {
+        OutSec:gs = s.out_secs[s.dyn_tbls.sec_got.i - 1i64];
+        got_va = gs.vaddr;
+        got_foff = gs.file_off =>! int64;
+    }
+
+    uint64:gotplt_va = 0u64;
+    int64:gotplt_foff = 0i64;
+    if (s.dyn_tbls.sec_got_plt.i > 0i64) {
+        OutSec:gps = s.out_secs[s.dyn_tbls.sec_got_plt.i - 1i64];
+        gotplt_va = gps.vaddr;
+        gotplt_foff = gps.file_off =>! int64;
+        // .got.plt[0] = address of .dynamic (or 0); [1] = 0; [2] = 0 (doc 03 §2.3).
+        uint64:dyn_va = 0u64;
+        if (s.dyn_tbls.sec_dynamic.i > 0i64) {
+            dyn_va = s.out_secs[s.dyn_tbls.sec_dynamic.i - 1i64].vaddr;
+        }
+        drop patch_u64(img, gotplt_foff, dyn_va);
+    }
+
+    // 1. Emit .plt (PLT0 + PLTn) and initialize .got.plt[3 + n] to PLTn + 6.
+    if (s.dyn_tbls.sec_plt.i > 0i64 && s.slot_plan.plt_count > 0i64) {
+        OutSec:psec = s.out_secs[s.dyn_tbls.sec_plt.i - 1i64];
+        drop write_plt0(img, psec.file_off =>! int64, psec.vaddr, gotplt_va);
+        for (int64:i in 0i64...s.plt_slots.count) {
+            PltSlot:ps = s.plt_slots[i];
+            if (ps.is_ifunc || ps.is_plt_got) { continue; }
+            uint64:stub_va = psec.vaddr + ps.plt_off;
+            uint64:slot_va = gotplt_va + ps.got_plt_off;
+            drop write_pltn(img, (psec.file_off + ps.plt_off) =>! int64,
+                            stub_va, psec.vaddr, slot_va, ps.rela_plt_idx =>! uint32);
+            // Lazy binding initial slot value points to the `push idx` at stub_va + 6.
+            drop patch_u64(img, gotplt_foff + (ps.got_plt_off =>! int64), stub_va + 6u64);
+        }
+    }
+
+    // 2. Emit .plt.got (8-byte stubs).
+    if (s.dyn_tbls.sec_plt_got.i > 0i64 && s.slot_plan.plt_got_count > 0i64) {
+        OutSec:pgs = s.out_secs[s.dyn_tbls.sec_plt_got.i - 1i64];
+        for (int64:i in 0i64...s.plt_slots.count) {
+            PltSlot:ps = s.plt_slots[i];
+            if (ps.is_ifunc || !ps.is_plt_got) { continue; }
+            drop write_plt_got(img, (pgs.file_off + ps.plt_off) =>! int64,
+                               pgs.vaddr + ps.plt_off, got_va + ps.got_plt_off);
+        }
+    }
+
+    // 3. Emit .iplt (16-byte stubs).
+    if (s.dyn_tbls.sec_iplt.i > 0i64 && s.slot_plan.iplt_count > 0i64) {
+        OutSec:ips = s.out_secs[s.dyn_tbls.sec_iplt.i - 1i64];
+        for (int64:i in 0i64...s.plt_slots.count) {
+            PltSlot:ps = s.plt_slots[i];
+            if (!ps.is_ifunc) { continue; }
+            drop write_iplt(img, (ips.file_off + ps.plt_off) =>! int64,
+                            ips.vaddr + ps.plt_off, got_va + ps.got_plt_off);
+        }
+    }
+
+    // 4. Initialize static/non-preemptible .got slots (both global and local).
+    if (s.dyn_tbls.sec_got.i > 0i64) {
+        bool:is_pic = raw link_mode_is_pic(s.opts.mode);
+        for (int64:i in 0i64...s.got_slots.count) {
+            GotSlot:gs = s.got_slots[i];
+            int64:dst = got_foff + (gs.offset =>! int64);
+            if (gs.sym.i <= 0i64) {
+                uint64:lva = gs.local_off;
+                if (gs.local_sec.i > 0i64) {
+                    InputSec:ls = s.input_secs[gs.local_sec.i - 1i64];
+                    if (ls.out_sec.i > 0i64) {
+                        lva = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset + gs.local_off;
+                    }
+                }
+                if (gs.kind == GotKind.GotNormal && !is_pic) {
+                    drop patch_u64(img, dst, lva);
+                } else if (gs.kind == GotKind.GotTlsGd) {
+                    uint64:dtpoff = lva -% s.dyn_tbls.tls_vaddr;
+                    drop patch_u64(img, dst + 8i64, dtpoff);
+                }
+                continue;
+            }
+            Symbol:sym = s.symbols[gs.sym.i - 1i64];
+            if (gs.kind == GotKind.GotNormal) {
+                // Write link-time address when static or non-preemptible (RELATIVE also keeps 0 or S in place).
+                if (!sym.preemptible && sym.def != DefKind.SharedDef) {
+                    if (sym.def_type == STT_GNU_IFUNC && sym.plt_slot.i > 0i64 && s.dyn_tbls.sec_iplt.i > 0i64) {
+                        if (!is_pic) {
+                            uint64:iva = s.out_secs[s.dyn_tbls.sec_iplt.i - 1i64].vaddr + s.plt_slots[sym.plt_slot.i - 1i64].plt_off;
+                            drop patch_u64(img, dst, iva);
+                        }
+                    } else if (!is_pic || sym.def_shndx == SHN_ABS || sym.def == DefKind.None) {
+                        drop patch_u64(img, dst, sym.final_vaddr);
+                    }
+                }
+            } else if (gs.kind == GotKind.GotTlsGd) {
+                // Non-preemptible TLS GD in DSO: write static module offset into 2nd word (doc 02 §4).
+                if (!sym.preemptible && sym.def != DefKind.SharedDef) {
+                    uint64:dtpoff = sym.final_vaddr -% s.dyn_tbls.tls_vaddr;
+                    drop patch_u64(img, dst + 8i64, dtpoff);
+                }
+            }
+        }
+    }
+    pass NIL;
+};

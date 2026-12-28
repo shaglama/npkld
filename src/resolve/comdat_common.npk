@@ -10,6 +10,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/version_script.npk".*;
 
@@ -55,7 +56,8 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
         Symbol:gs = s.symbols[i];
         if (gs.def == DefKind.None) {
             gs.is_exported = false;
-            gs.preemptible = (raw link_mode_has_dynamic(s.opts.mode)) && (raw ref_has_weak(gs.refs));
+            bool:can_dyn = (raw link_mode_has_dynamic(s.opts.mode)) && (s.opts.mode != LinkMode.StaticPie);
+            gs.preemptible = can_dyn && ((raw ref_has_weak(gs.refs)) || (is_dso && (raw ref_has_strong(gs.refs))));
             s.symbols[i] = gs;
             continue;
         }
@@ -80,7 +82,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
             }
         }
         if (exp && has_ver) {
-            string:bname = raw str_text(s, gs.name);
+            string:bname = raw sym_base_name(s, gs.name);
             VerMatch:vm = raw version_script_match(s, bname);
             if (vm.matched && vm.is_local) {
                 exp = false;

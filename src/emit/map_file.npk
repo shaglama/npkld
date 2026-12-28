@@ -1,0 +1,128 @@
+// Linker -Map=FILE writer (plan doc 03 §6 & WP-34).
+//
+// Lists output sections, contributing input sections with paths as written,
+// and symbol addresses, distinguishing undefined, SHN_ABS 0, and vaddr 0.
+
+mod:map_file;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+
+func:push_str = NIL(List<uint8>->:buf, string:txt) never fails {
+    drop list_reserve(buf, txt.len);
+    for (int64:i in 0i64...txt.len) { drop list_push(buf, txt.ptr[i]); }
+    pass NIL;
+};
+
+func:hex_digit = uint8(uint64:d) pure never fails {
+    if (d < 10u64) { pass (48u64 + d) =>! uint8; }
+    pass (97u64 + (d - 10u64)) =>! uint8;
+};
+
+func:push_hex16 = NIL(List<uint8>->:buf, uint64:v) never fails {
+    drop list_reserve(buf, 16i64);
+    int64:sh = 60i64;
+    while (sh >= 0i64) decreases sh + 4i64 {
+        uint64:nib = (v >> (sh =>! uint64)) & 0Fhexu64;
+        drop list_push(buf, raw hex_digit(nib));
+        sh = sh - 4i64;
+    }
+    pass NIL;
+};
+
+func:push_hex8 = NIL(List<uint8>->:buf, uint64:v) never fails {
+    drop list_reserve(buf, 8i64);
+    int64:sh = 28i64;
+    while (sh >= 0i64) decreases sh + 4i64 {
+        uint64:nib = (v >> (sh =>! uint64)) & 0Fhexu64;
+        drop list_push(buf, raw hex_digit(nib));
+        sh = sh - 4i64;
+    }
+    pass NIL;
+};
+
+// Build complete -Map text bytes.
+pub func:build_map_bytes = List<uint8>(Session->:s) never fails {
+    List<uint8>:out = raw list_init::<uint8>(4096i64);
+    drop push_str(@out, "             VMA              LMA     Size Align Out     In      Symbol\n");
+
+    for (int64:oi in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[oi];
+        drop push_hex16(@out, os.vaddr);
+        drop push_str(@out, " ");
+        drop push_hex16(@out, os.lma);
+        drop push_str(@out, " ");
+        drop push_hex8(@out, os.size);
+        drop push_str(@out, " ");
+        drop push_str(@out, int_to_string(os.align =>! int64));
+        drop push_str(@out, " ");
+        drop push_str(@out, raw str_text(s, os.name));
+        drop push_str(@out, "\n");
+
+        // Contributing input sections
+        for (int64:si in 0i64...s.input_secs.count) {
+            InputSec:sec = s.input_secs[si];
+            if (sec.discarded || sec.out_sec.i != os.id.i) { continue; }
+            InputFile:f = s.files[sec.file.i - 1i64];
+            drop push_hex16(@out, os.vaddr + sec.out_offset);
+            drop push_str(@out, " ");
+            drop push_hex16(@out, os.lma + sec.out_offset);
+            drop push_str(@out, " ");
+            drop push_hex8(@out, sec.sh_size);
+            drop push_str(@out, " ");
+            drop push_str(@out, int_to_string(sec.sh_addralign =>! int64));
+            drop push_str(@out, "         ");
+            drop push_str(@out, raw str_text(s, f.path));
+            if (f.member.i > 0i64) {
+                drop push_str(@out, "(");
+                drop push_str(@out, raw str_text(s, f.member));
+                drop push_str(@out, ")");
+            }
+            drop push_str(@out, ":(");
+            drop push_str(@out, raw str_text(s, sec.name));
+            drop push_str(@out, ")\n");
+
+            // Defined symbols in this input section
+            for (int64:gi in 0i64...s.symbols.count) {
+                Symbol:gs = s.symbols[gi];
+                if (gs.def == DefKind.None || gs.def == DefKind.SharedDef || gs.def_sec.i != sec.id.i) { continue; }
+                drop push_hex16(@out, gs.final_vaddr);
+                drop push_str(@out, " ");
+                drop push_hex16(@out, os.lma + sec.out_offset + gs.def_value);
+                drop push_str(@out, " ");
+                drop push_hex8(@out, gs.def_size);
+                drop push_str(@out, " 1                 ");
+                drop push_str(@out, raw str_text(s, gs.name));
+                drop push_str(@out, "\n");
+            }
+        }
+    }
+
+    // Special symbols (SHN_ABS, synthetic, undefined weak) clearly distinguished
+    drop push_str(@out, "\n# Special symbols\n");
+    for (int64:gi in 0i64...s.symbols.count) {
+        Symbol:gs = s.symbols[gi];
+        if (gs.def == DefKind.None) {
+            if (gs.refs.bits != REF_NONE) {
+                drop push_str(@out, "           UNDEF ");
+                drop push_str(@out, raw str_text(s, gs.name));
+                drop push_str(@out, "\n");
+            }
+        } else if (gs.def_shndx == SHN_ABS) {
+            drop push_hex16(@out, gs.final_vaddr);
+            drop push_str(@out, " ABS ");
+            drop push_str(@out, raw str_text(s, gs.name));
+            drop push_str(@out, "\n");
+        } else if (gs.is_synth) {
+            drop push_hex16(@out, gs.final_vaddr);
+            drop push_str(@out, " SYNTH ");
+            drop push_str(@out, raw str_text(s, gs.name));
+            drop push_str(@out, "\n");
+        }
+    }
+    pass move(out);
+};

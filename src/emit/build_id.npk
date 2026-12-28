@@ -1,0 +1,272 @@
+// Self-contained GNU build-id emitter: SHA-256 (first 16 bytes for `fast`),
+// SHA-1 (20 bytes for `sha1`), and `0xHEX` (plan doc 03 §6 & WP-33).
+//
+// Writes the GNU note header (namesz=4, descsz, type=NT_GNU_BUILD_ID=3, "GNU\0")
+// with digest bytes zeroed, hashes the ENTIRE finished output file, and patches
+// the digest in place.
+
+mod:build_id;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+
+func:rotr32 = uint32(uint32:x, uint32:n) pure never fails {
+    pass (x >> n) | (x << (32u32 - n));
+};
+
+func:rotl32 = uint32(uint32:x, uint32:n) pure never fails {
+    pass (x << n) | (x >> (32u32 - n));
+};
+
+func:load_be32 = uint32(List<uint8>->:buf, int64:off) pure never fails {
+    uint32:b0 = (<-buf)[off + 0i64] => uint32;
+    uint32:b1 = (<-buf)[off + 1i64] => uint32;
+    uint32:b2 = (<-buf)[off + 2i64] => uint32;
+    uint32:b3 = (<-buf)[off + 3i64] => uint32;
+    pass (b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3;
+};
+
+func:store_be32 = NIL(List<uint8>->:buf, int64:off, uint32:v) never fails {
+    drop patch_u8(buf, off + 0i64, ((v >> 24u32) & 0FFhexu32) =>! uint8);
+    drop patch_u8(buf, off + 1i64, ((v >> 16u32) & 0FFhexu32) =>! uint8);
+    drop patch_u8(buf, off + 2i64, ((v >> 8u32) & 0FFhexu32) =>! uint8);
+    drop patch_u8(buf, off + 3i64, (v & 0FFhexu32) =>! uint8);
+    pass NIL;
+};
+
+func:sha256_k = uint32(int64:i) pure never fails {
+    pick (i) {
+        (0i64)  { pass 0428A2F98hexu32; }, (1i64)  { pass 071374491hexu32; },
+        (2i64)  { pass 0B5C0FBCFhexu32; }, (3i64)  { pass 0E9B5DBA5hexu32; },
+        (4i64)  { pass 03956C25Bhexu32; }, (5i64)  { pass 059F111F1hexu32; },
+        (6i64)  { pass 0923F82A4hexu32; }, (7i64)  { pass 0AB1C5ED5hexu32; },
+        (8i64)  { pass 0D807AA98hexu32; }, (9i64)  { pass 012835B01hexu32; },
+        (10i64) { pass 0243185BEhexu32; }, (11i64) { pass 0550C7DC3hexu32; },
+        (12i64) { pass 072BE5D74hexu32; }, (13i64) { pass 080DEB1FEhexu32; },
+        (14i64) { pass 09BDC06A7hexu32; }, (15i64) { pass 0C19BF174hexu32; },
+        (16i64) { pass 0E49B69C1hexu32; }, (17i64) { pass 0EFBE4786hexu32; },
+        (18i64) { pass 00FC19DC6hexu32; }, (19i64) { pass 0240CA1CChexu32; },
+        (20i64) { pass 02DE92C6Fhexu32; }, (21i64) { pass 04A7484AAhexu32; },
+        (22i64) { pass 05CB0A9DChexu32; }, (23i64) { pass 076F988DAhexu32; },
+        (24i64) { pass 0983E5152hexu32; }, (25i64) { pass 0A831C66Dhexu32; },
+        (26i64) { pass 0B00327C8hexu32; }, (27i64) { pass 0BF597FC7hexu32; },
+        (28i64) { pass 0C6E00BF3hexu32; }, (29i64) { pass 0D5A79147hexu32; },
+        (30i64) { pass 006CA6351hexu32; }, (31i64) { pass 014292967hexu32; },
+        (32i64) { pass 027B70A85hexu32; }, (33i64) { pass 02E1B2138hexu32; },
+        (34i64) { pass 04D2C6DFChexu32; }, (35i64) { pass 053380D13hexu32; },
+        (36i64) { pass 0650A7354hexu32; }, (37i64) { pass 0766A0ABBhexu32; },
+        (38i64) { pass 081C2C92Ehexu32; }, (39i64) { pass 092722C85hexu32; },
+        (40i64) { pass 0A2BFE8A1hexu32; }, (41i64) { pass 0A81A664Bhexu32; },
+        (42i64) { pass 0C24B8B70hexu32; }, (43i64) { pass 0C76C51A3hexu32; },
+        (44i64) { pass 0D192E819hexu32; }, (45i64) { pass 0D6990624hexu32; },
+        (46i64) { pass 0F40E3585hexu32; }, (47i64) { pass 0106AA070hexu32; },
+        (48i64) { pass 019A4C116hexu32; }, (49i64) { pass 01E376C08hexu32; },
+        (50i64) { pass 02748774Chexu32; }, (51i64) { pass 034B0BCB5hexu32; },
+        (52i64) { pass 0391C0CB3hexu32; }, (53i64) { pass 04ED8AA4Ahexu32; },
+        (54i64) { pass 05B9CCA4Fhexu32; }, (55i64) { pass 0682E6FF3hexu32; },
+        (56i64) { pass 0748F82EEhexu32; }, (57i64) { pass 078A5636Fhexu32; },
+        (58i64) { pass 084C87814hexu32; }, (59i64) { pass 08CC70208hexu32; },
+        (60i64) { pass 090BEFFFAhexu32; }, (61i64) { pass 0A4506CEBhexu32; },
+        (62i64) { pass 0BEF9A3F7hexu32; }, (*)     { pass 0C67178F2hexu32; }
+    }
+};
+
+// Build padded final 64-byte or 128-byte block for SHA-256 / SHA-1 (big-endian bit length).
+func:make_tail_blocks = List<uint8>(List<uint8>->:data, int64:full_blocks_end) never fails {
+    int64:rem = data.count - full_blocks_end;
+    int64:tail_len = is (rem < 56i64) : 64i64 : 128i64;
+    List<uint8>:tb = raw list_init::<uint8>(tail_len);
+    for (int64:i in 0i64...rem) { drop list_push(@tb, (<-data)[full_blocks_end + i]); }
+    drop list_push(@tb, 080hexu8);
+    while (tb.count < (tail_len - 8i64)) decreases tail_len - tb.count {
+        drop list_push(@tb, 0u8);
+    }
+    uint64:bits = (data.count =>! uint64) * 8u64;
+    drop list_push(@tb, ((bits >> 56u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 48u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 40u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 32u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 24u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 16u64) & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, ((bits >> 8u64)  & 0FFhexu64) =>! uint8);
+    drop list_push(@tb, (bits & 0FFhexu64) =>! uint8);
+    pass move(tb);
+};
+
+func:sha256_compress = NIL(List<uint32>->:h, List<uint8>->:blk, int64:off, List<uint32>->:w) never fails {
+    for (int64:i in 0i64...16i64) {
+        (<-w)[i] = raw load_be32(blk, off + (i * 4i64));
+    }
+    for (int64:i in 16i64...64i64) {
+        uint32:w15 = (<-w)[i - 15i64];
+        uint32:w2  = (<-w)[i - 2i64];
+        uint32:s0 = (raw rotr32(w15, 7u32)) ^ (raw rotr32(w15, 18u32)) ^ (w15 >> 3u32);
+        uint32:s1 = (raw rotr32(w2, 17u32)) ^ (raw rotr32(w2, 19u32)) ^ (w2 >> 10u32);
+        (<-w)[i] = (<-w)[i - 16i64] +% s0 +% (<-w)[i - 7i64] +% s1;
+    }
+    uint32:a = (<-h)[0i64]; uint32:b = (<-h)[1i64]; uint32:c = (<-h)[2i64]; uint32:d = (<-h)[3i64];
+    uint32:e = (<-h)[4i64]; uint32:f = (<-h)[5i64]; uint32:g = (<-h)[6i64]; uint32:hh = (<-h)[7i64];
+    for (int64:i in 0i64...64i64) {
+        uint32:S1 = (raw rotr32(e, 6u32)) ^ (raw rotr32(e, 11u32)) ^ (raw rotr32(e, 25u32));
+        uint32:ch = (e & f) ^ ((~e) & g);
+        uint32:t1 = hh +% S1 +% ch +% (raw sha256_k(i)) +% (<-w)[i];
+        uint32:S0 = (raw rotr32(a, 2u32)) ^ (raw rotr32(a, 13u32)) ^ (raw rotr32(a, 22u32));
+        uint32:maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32:t2 = S0 +% maj;
+        hh = g; g = f; f = e; e = d +% t1;
+        d = c; c = b; b = a; a = t1 +% t2;
+    }
+    (<-h)[0i64] = (<-h)[0i64] +% a; (<-h)[1i64] = (<-h)[1i64] +% b;
+    (<-h)[2i64] = (<-h)[2i64] +% c; (<-h)[3i64] = (<-h)[3i64] +% d;
+    (<-h)[4i64] = (<-h)[4i64] +% e; (<-h)[5i64] = (<-h)[5i64] +% f;
+    (<-h)[6i64] = (<-h)[6i64] +% g; (<-h)[7i64] = (<-h)[7i64] +% hh;
+    pass NIL;
+};
+
+pub func:compute_sha256 = List<uint8>(List<uint8>->:data) never fails {
+    List<uint32>:h = raw list_init::<uint32>(8i64);
+    drop list_push(@h, 06A09E667hexu32); drop list_push(@h, 0BB67AE85hexu32);
+    drop list_push(@h, 03C6EF372hexu32); drop list_push(@h, 0A54FF53Ahexu32);
+    drop list_push(@h, 0510E527Fhexu32); drop list_push(@h, 09B05688Chexu32);
+    drop list_push(@h, 01F83D9ABhexu32); drop list_push(@h, 05BE0CD19hexu32);
+
+    List<uint32>:w = raw list_init::<uint32>(64i64);
+    for (int64:i in 0i64...64i64) { drop list_push(@w, 0u32); }
+
+    int64:full_end = (data.count / 64i64) * 64i64;
+    int64:pos = 0i64;
+    while (pos < full_end) decreases full_end - pos {
+        drop sha256_compress(@h, data, pos, @w);
+        pos = pos + 64i64;
+    }
+    List<uint8>:tb = raw make_tail_blocks(data, full_end);
+    int64:tpos = 0i64;
+    while (tpos < tb.count) decreases tb.count - tpos {
+        drop sha256_compress(@h, @tb, tpos, @w);
+        tpos = tpos + 64i64;
+    }
+
+    List<uint8>:out = raw list_init::<uint8>(32i64);
+    drop emit_zeros(@out, 32i64);
+    for (int64:i in 0i64...8i64) {
+        drop store_be32(@out, i * 4i64, h[i]);
+    }
+    pass move(out);
+};
+
+func:sha1_compress = NIL(List<uint32>->:h, List<uint8>->:blk, int64:off, List<uint32>->:w) never fails {
+    for (int64:i in 0i64...16i64) {
+        (<-w)[i] = raw load_be32(blk, off + (i * 4i64));
+    }
+    for (int64:i in 16i64...80i64) {
+        uint32:x = (<-w)[i - 3i64] ^ (<-w)[i - 8i64] ^ (<-w)[i - 14i64] ^ (<-w)[i - 16i64];
+        (<-w)[i] = raw rotl32(x, 1u32);
+    }
+    uint32:a = (<-h)[0i64]; uint32:b = (<-h)[1i64]; uint32:c = (<-h)[2i64];
+    uint32:d = (<-h)[3i64]; uint32:e = (<-h)[4i64];
+    for (int64:i in 0i64...80i64) {
+        uint32:f = 0u32;
+        uint32:k = 0u32;
+        if (i < 20i64) {
+            f = (b & c) | ((~b) & d);
+            k = 05A827999hexu32;
+        } else if (i < 40i64) {
+            f = b ^ c ^ d;
+            k = 06ED9EBA1hexu32;
+        } else if (i < 60i64) {
+            f = (b & c) | (b & d) | (c & d);
+            k = 08F1BBCDChexu32;
+        } else {
+            f = b ^ c ^ d;
+            k = 0CA62C1D6hexu32;
+        }
+        uint32:tmp = (raw rotl32(a, 5u32)) +% f +% e +% k +% (<-w)[i];
+        e = d; d = c; c = raw rotl32(b, 30u32); b = a; a = tmp;
+    }
+    (<-h)[0i64] = (<-h)[0i64] +% a; (<-h)[1i64] = (<-h)[1i64] +% b;
+    (<-h)[2i64] = (<-h)[2i64] +% c; (<-h)[3i64] = (<-h)[3i64] +% d;
+    (<-h)[4i64] = (<-h)[4i64] +% e;
+    pass NIL;
+};
+
+pub func:compute_sha1 = List<uint8>(List<uint8>->:data) never fails {
+    List<uint32>:h = raw list_init::<uint32>(5i64);
+    drop list_push(@h, 067452301hexu32); drop list_push(@h, 0EFCDAB89hexu32);
+    drop list_push(@h, 098BADCFEhexu32); drop list_push(@h, 010325476hexu32);
+    drop list_push(@h, 0C3D2E1F0hexu32);
+
+    List<uint32>:w = raw list_init::<uint32>(80i64);
+    for (int64:i in 0i64...80i64) { drop list_push(@w, 0u32); }
+
+    int64:full_end = (data.count / 64i64) * 64i64;
+    int64:pos = 0i64;
+    while (pos < full_end) decreases full_end - pos {
+        drop sha1_compress(@h, data, pos, @w);
+        pos = pos + 64i64;
+    }
+    List<uint8>:tb = raw make_tail_blocks(data, full_end);
+    int64:tpos = 0i64;
+    while (tpos < tb.count) decreases tb.count - tpos {
+        drop sha1_compress(@h, @tb, tpos, @w);
+        tpos = tpos + 64i64;
+    }
+
+    List<uint8>:out = raw list_init::<uint8>(20i64);
+    drop emit_zeros(@out, 20i64);
+    for (int64:i in 0i64...5i64) {
+        drop store_be32(@out, i * 4i64, h[i]);
+    }
+    pass move(out);
+};
+
+func:hex_nibble = uint8(uint8:c) pure never fails {
+    if (c >= 48u8 && c <= 57u8)  { pass c - 48u8; }
+    if (c >= 97u8 && c <= 102u8) { pass (c - 97u8) + 10u8; }
+    if (c >= 65u8 && c <= 70u8)  { pass (c - 65u8) + 10u8; }
+    pass 0u8;
+};
+
+// Write GNU build-id note header with zeroed digest, then compute & patch final digest.
+pub func:emit_and_patch_build_id = NIL(Session->:s, List<uint8>->:img) never fails {
+    if (s.opts.build_id == BuildIdKind.BuildIdNone || s.dyn_tbls.sec_build_id.i <= 0i64) {
+        pass NIL;
+    }
+    OutSec:bs = s.out_secs[s.dyn_tbls.sec_build_id.i - 1i64];
+    int64:base = bs.file_off =>! int64;
+
+    uint32:descsz = 16u32;
+    if (s.opts.build_id == BuildIdKind.BuildIdSha1) { descsz = 20u32; }
+    else if (s.opts.build_id == BuildIdKind.BuildIdHex) { descsz = (s.opts.build_id_hex.len / 2i64) =>! uint32; }
+
+    // 12-byte Elf64_Nhdr + 4-byte "GNU\0" (NT_GNU_BUILD_ID = 3)
+    drop patch_u32(img, base + 0i64, 4u32);
+    drop patch_u32(img, base + 4i64, descsz);
+    drop patch_u32(img, base + 8i64, 3u32);
+    drop patch_u8(img, base + 12i64, 71u8); // 'G'
+    drop patch_u8(img, base + 13i64, 78u8); // 'N'
+    drop patch_u8(img, base + 14i64, 85u8); // 'U'
+    drop patch_u8(img, base + 15i64, 0u8);
+
+    // Ensure digest bytes are zeroed before hashing the complete image.
+    int64:dlen = descsz => int64;
+    for (int64:i in 0i64...dlen) { drop patch_u8(img, base + 16i64 + i, 0u8); }
+
+    if (s.opts.build_id == BuildIdKind.BuildIdFast) {
+        List<uint8>:dig = raw compute_sha256(img);
+        for (int64:i in 0i64...16i64) { drop patch_u8(img, base + 16i64 + i, dig[i]); }
+    } else if (s.opts.build_id == BuildIdKind.BuildIdSha1) {
+        List<uint8>:dig = raw compute_sha1(img);
+        for (int64:i in 0i64...20i64) { drop patch_u8(img, base + 16i64 + i, dig[i]); }
+    } else if (s.opts.build_id == BuildIdKind.BuildIdHex) {
+        for (int64:i in 0i64...dlen) {
+            uint8:hi = raw hex_nibble(s.opts.build_id_hex.ptr[i * 2i64]);
+            uint8:lo = raw hex_nibble(s.opts.build_id_hex.ptr[(i * 2i64) + 1i64]);
+            drop patch_u8(img, base + 16i64 + i, (hi << 4u8) | lo);
+        }
+    }
+    pass NIL;
+};

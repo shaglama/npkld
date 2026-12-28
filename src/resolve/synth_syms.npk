@@ -70,7 +70,7 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
 
         if (raw is_known_fixed_synth(s, nm)) {
             gs.def = DefKind.StrongDef;
-            gs.def_shndx = SHN_ABS;
+            gs.def_shndx = 1u32; // image-relative, NOT SHN_ABS (must relocate in PIE/DSO)
             gs.is_synth = true;
             gs.visibility = STV_HIDDEN;
             s.symbols[i] = gs;
@@ -87,7 +87,7 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
             string:sec_nm = raw str_slice_safe(nm, 8i64, nm.len);
             if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
                 gs.def = DefKind.StrongDef;
-                gs.def_shndx = SHN_ABS;
+                gs.def_shndx = 1u32;
                 gs.is_synth = true;
                 gs.visibility = STV_PROTECTED;
                 s.symbols[i] = gs;
@@ -98,7 +98,7 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
             string:sec_nm = raw str_slice_safe(nm, 7i64, nm.len);
             if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
                 gs.def = DefKind.StrongDef;
-                gs.def_shndx = SHN_ABS;
+                gs.def_shndx = 1u32;
                 gs.is_synth = true;
                 gs.visibility = STV_PROTECTED;
                 s.symbols[i] = gs;

@@ -1,0 +1,114 @@
+// TLS code-sequence rewrites: GD->LE, GD->IE, LD->LE (12B & 13B), IE->LE
+// (plan doc 02 section 4 & doc 05 WP-30).
+//
+// Exact byte sequences verified against GCC/Clang + ld.lld (doc 02 §4):
+//   GD->LE (16B): 64 48 8B 04 25 00000000 | 48 81 C0 <TP32>
+//   GD->IE (16B): 64 48 8B 04 25 00000000 | 48 03 05 <gottpoff_disp32>
+//   LD->LE (12B): 66 66 66 64 48 8B 04 25 00000000
+//   LD->LE (13B): 66 66 66 66 64 48 8B 04 25 00000000
+//   IE->LE mov  : 48/4C 8B /r  -> 48/49 C7 C0+r <TP32>  (REX.R moves to REX.B)
+//   IE->LE add  : 48/4C 03 /r  -> 48/49 81 C0+r <TP32>  (REX.R moves to REX.B)
+
+mod:tls_rewrite;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+
+// Rewrite GD->LE at `dst` (where `dst` is r_offset of R_X86_64_TLSGD, 4 bytes into the 16-byte pair).
+pub func:rewrite_gd_to_le = bool(Session->:s, List<uint8>->:img, int64:dst,
+                                 uint64:tp_off, Place:rp) never fails {
+    if (!(raw fits_i32s(tp_off))) {
+        discard(raw diag_record(s, REL_OVERFLOW, "TLS GD->LE TP offset overflow", rp));
+        pass false;
+    }
+    int64:p = dst - 4i64;
+    // mov %fs:0, %rax (9 bytes): 64 48 8B 04 25 00 00 00 00
+    drop patch_u8(img, p + 0i64, 064hexu8);
+    drop patch_u8(img, p + 1i64, 048hexu8);
+    drop patch_u8(img, p + 2i64, 08Bhexu8);
+    drop patch_u8(img, p + 3i64, 004hexu8);
+    drop patch_u8(img, p + 4i64, 025hexu8);
+    drop patch_u32(img, p + 5i64, 0u32);
+    // add $TP, %rax (7 bytes): 48 81 C0 <tp32>
+    drop patch_u8(img, p + 9i64, 048hexu8);
+    drop patch_u8(img, p + 10i64, 081hexu8);
+    drop patch_u8(img, p + 11i64, 0C0hexu8);
+    drop patch_u32(img, p + 12i64, (tp_off & 0FFFFFFFFhexu64) =>! uint32);
+    pass true;
+};
+
+// Rewrite GD->IE at `dst` (r_offset of R_X86_64_TLSGD):
+//   mov %fs:0, %rax; add gottpoff(%rip), %rax
+pub func:rewrite_gd_to_ie = bool(Session->:s, List<uint8>->:img, int64:dst,
+                                 uint64:P_tlsgd, uint64:slot_va, Place:rp) never fails {
+    // Next instruction after the 16-byte sequence is at (P_tlsgd - 4) + 16 = P_tlsgd + 12.
+    uint64:disp = slot_va -% (P_tlsgd +% 12u64);
+    if (!(raw fits_i32s(disp))) {
+        discard(raw diag_record(s, REL_OVERFLOW, "TLS GD->IE GOTTPOFF displacement overflow", rp));
+        pass false;
+    }
+    int64:p = dst - 4i64;
+    // 64 48 8B 04 25 00 00 00 00
+    drop patch_u8(img, p + 0i64, 064hexu8);
+    drop patch_u8(img, p + 1i64, 048hexu8);
+    drop patch_u8(img, p + 2i64, 08Bhexu8);
+    drop patch_u8(img, p + 3i64, 004hexu8);
+    drop patch_u8(img, p + 4i64, 025hexu8);
+    drop patch_u32(img, p + 5i64, 0u32);
+    // 48 03 05 <disp32>
+    drop patch_u8(img, p + 9i64, 048hexu8);
+    drop patch_u8(img, p + 10i64, 003hexu8);
+    drop patch_u8(img, p + 11i64, 005hexu8);
+    drop patch_u32(img, p + 12i64, (disp & 0FFFFFFFFhexu64) =>! uint32);
+    pass true;
+};
+
+// Rewrite LD->LE at `dst` (r_offset of R_X86_64_TLSLD, 3 bytes into the 12B or 13B pair).
+pub func:rewrite_ld_to_le = bool(Session->:s, List<uint8>->:img, int64:dst, Place:rp) never fails {
+    int64:p = dst - 3i64;
+    bool:is_noplt = ((<-img)[p + 7i64] == 0FFhexu8 && (<-img)[p + 8i64] == 015hexu8);
+    int64:pad66 = is (is_noplt) : 4i64 : 3i64;
+    for (int64:i in 0i64...pad66) {
+        drop patch_u8(img, p + i, 066hexu8);
+    }
+    int64:q = p + pad66;
+    // 64 48 8B 04 25 00 00 00 00 (9 bytes)
+    drop patch_u8(img, q + 0i64, 064hexu8);
+    drop patch_u8(img, q + 1i64, 048hexu8);
+    drop patch_u8(img, q + 2i64, 08Bhexu8);
+    drop patch_u8(img, q + 3i64, 004hexu8);
+    drop patch_u8(img, q + 4i64, 025hexu8);
+    drop patch_u32(img, q + 5i64, 0u32);
+    discard(s);
+    discard(rp);
+    pass true;
+};
+
+// Rewrite IE->LE at `dst` (r_offset of R_X86_64_GOTTPOFF, 3 bytes into `48/4C 8B/03 /r disp32`):
+//   48/4C 8B /r -> 48/49 C7 C0+r <TP32>
+//   48/4C 03 /r -> 48/49 81 C0+r <TP32>
+// Moves REX.R (bit 2, 0x04) to REX.B (bit 0, 0x01): e.g., 4C 8B 25 -> 49 C7 C4.
+pub func:rewrite_ie_to_le = bool(Session->:s, List<uint8>->:img, int64:dst,
+                                 uint64:tp_off, Place:rp) never fails {
+    if (!(raw fits_i32s(tp_off))) {
+        discard(raw diag_record(s, REL_OVERFLOW, "TLS IE->LE TP offset overflow", rp));
+        pass false;
+    }
+    int64:p = dst - 3i64;
+    uint8:rex = (<-img)[p + 0i64];
+    uint8:op  = (<-img)[p + 1i64];
+    uint8:mrm = (<-img)[p + 2i64];
+    uint8:reg = (mrm >> 3u8) & 07hexu8;
+    uint8:new_rex = is ((rex & 04hexu8) != 0u8) : 049hexu8 : 048hexu8;
+    uint8:new_op = is (op == 08Bhexu8) : 0C7hexu8 : 081hexu8;
+    drop patch_u8(img, p + 0i64, new_rex);
+    drop patch_u8(img, p + 1i64, new_op);
+    drop patch_u8(img, p + 2i64, 0C0hexu8 | reg);
+    drop patch_u32(img, dst, (tp_off & 0FFFFFFFFhexu64) =>! uint32);
+    pass true;
+};

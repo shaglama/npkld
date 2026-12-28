@@ -1,5 +1,5 @@
-// npkld — Clean-room System V AMD64 ELF64 static & dynamic linker in Nitpick
-// (plan doc 00 & doc 05 WP-37).
+// npkld — Clean-room System V AMD64 ELF64 static, static-PIE, PIE, dynamic,
+// shared-library, and flat-binary linker in Nitpick (plan doc 00 & WP-37).
 //
 // Exit codes:
 //   0 — clean link
@@ -30,7 +30,10 @@ use "./resolve/symtab.npk".*;
 use "./resolve/comdat_common.npk".*;
 use "./resolve/synth_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
+use "./target/x86_64_scan.npk".*;
+use "./layout/dyn_eh.npk".*;
 use "./layout/segments.npk".*;
+use "./layout/script_eval.npk".*;
 use "./emit/writer.npk".*;
 
 func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
@@ -141,9 +144,10 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_LINK;
     }
 
-    // Stage 2: archive backref checks, synthetic symbols, exports, --gc-sections & SHF_MERGE, --as-needed.
+    // Resolution, synthetic & script symbols, exports, --gc-sections & SHF_MERGE, --as-needed.
     drop check_archive_backrefs(@s);
     drop register_synth_symbols(@s);
+    drop register_script_symbols(@s);
     drop compute_symbol_exports(@s);
     drop run_gc_and_merge(@s);
     drop finalize_as_needed(@s);
@@ -153,12 +157,29 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_LINK;
     }
 
-    uint64:loaded_end = raw layout_static(@s);
+    // Pre-layout relocation scan (WP-22): fixes SlotPlan, GOT/PLT/COPY/IFUNC/TLS/GOTPCRELX.
+    if (!(raw scan_x86_64_relocs(@s))) {
+        drop flush_diagnostics(@s, EXIT_LINK);
+        exit EXIT_LINK;
+    }
+
+    // One-pass layout: either -T linker script or standard four-load ELF image.
+    List<ScriptDataPatch>:scr_patches = raw list_init::<ScriptDataPatch>(8i64);
+    uint64:loaded_end = 0u64;
+    if (s.has_script) {
+        loaded_end = raw layout_with_script(@s, @scr_patches);
+    } else {
+        DynSizes:ds = raw plan_dynamic_tables(@s);
+        loaded_end = raw layout_elf_image(@s, ds);
+    }
+
     if (s.error_count > 0i64 || s.fatal_count > 0i64) {
         drop flush_diagnostics(@s, EXIT_LINK);
         exit EXIT_LINK;
     }
-    if (!(raw emit_static_elf(@s, loaded_end))) {
+
+    // Emit final ELF64 or FlatBinary image atomically.
+    if (!(raw emit_output(@s, loaded_end, @scr_patches))) {
         int32:ec = EXIT_LINK;
         if (s.fatal_count > 0i64) { ec = EXIT_USAGE; }
         drop flush_diagnostics(@s, ec);

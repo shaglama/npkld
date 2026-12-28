@@ -1,0 +1,767 @@
+// Pre-layout relocation scanner building SlotPlan: GOT, PLT, PLT.GOT, IPLT,
+// Copy relocations, canonical PLTs, dynamic relocations, GOTPCRELX relaxations,
+// and TLS relaxations (PORT-08, plan doc 02 & doc 05 WP-22).
+//
+// Runs ONCE before layout. Nothing after it changes any section size.
+
+mod:x86_64_scan;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+use "./target_ops.npk".*;
+use "./tls_ifunc_plan.npk".*;
+
+func:scan_place = Place(Session->:s, InputSec:sec, uint64:off, StrId:sname) never fails {
+    InputFile:f = s.files[sec.file.i - 1i64];
+    pass Place{ file: f.path, member: f.member, section: sec.name,
+                offset: off =>! int64, symbol: sname };
+};
+
+// Check whether a GOTPCRELX / REX_GOTPCRELX instruction sequence is eligible for relaxation (doc 02 §2.3).
+func:can_relax_gotpcrelx = bool(Session->:s, InputSec:sec, uint64:r_off, int64:r_addend,
+                                uint32:r_type) never fails {
+    if (!s.slot_plan.allow_got_relax) { pass false; }
+    if ((sec.sh_flags & SHF_EXECINSTR) == 0u64) { pass false; }
+    if (r_addend != (0i64 - 4i64)) { pass false; }
+    if (r_off < 2u64 || (r_off + 4u64) > sec.sh_size) { pass false; }
+    InputFile:f = s.files[sec.file.i - 1i64];
+    int64:p = f.data_off + (sec.sh_offset =>! int64) + (r_off =>! int64);
+    uint8:op = s.raw_bytes[p - 2i64];
+    uint8:mrm = s.raw_bytes[p - 1i64];
+    if (op == 08Bhexu8 && (mrm & 0C7hexu8) == 05hexu8) {
+        // 32-bit mov without REX.W is allowed only in StaticExec (doc 02 §2.3).
+        if (r_type == R_X86_64_GOTPCRELX && s.opts.mode != LinkMode.StaticExec) {
+            if (r_off < 3u64 || (s.raw_bytes[p - 3i64] & 0F8hexu8) != 048hexu8) {
+                pass false;
+            }
+        }
+        pass true;
+    }
+    if (op == 0FFhexu8 && (mrm == 015hexu8 || mrm == 025hexu8)) {
+        pass true;
+    }
+    pass false;
+};
+
+func:add_dyn_reloc = NIL(Session->:s, DynReloc:dr) never fails {
+    drop list_push(@s.dyn_relocs, dr);
+    if (dr.in_rela_plt) { s.slot_plan.rela_plt_count = s.slot_plan.rela_plt_count + 1i64; }
+    else if (dr.in_rela_iplt) { s.slot_plan.rela_iplt_count = s.slot_plan.rela_iplt_count + 1i64; }
+    else { s.slot_plan.rela_dyn_count = s.slot_plan.rela_dyn_count + 1i64; }
+    pass NIL;
+};
+
+// Allocate (or reuse) a normal 8-byte GOT slot for global symbol `sid`.
+func:ensure_got_slot = GotSlotId(Session->:s, SymId:sid) never fails {
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (gs.got_slot.i > 0i64) { pass gs.got_slot; }
+    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+    int64:gid_i = s.got_slots.count + 1i64;
+    GotSlotId:slot_id = GotSlotId{ i: gid_i };
+    drop list_push(@s.got_slots, GotSlot{
+        id: slot_id, kind: GotKind.GotNormal, sym: sid,
+        local_sec: NO_SEC, local_off: 0u64, offset: off, in_got_plt: false
+    });
+    s.slot_plan.got_count = s.slot_plan.got_count + 1i64;
+    gs.got_slot = slot_id;
+    s.symbols[sid.i - 1i64] = gs;
+
+    // Emit dynamic relocation for this GOT slot if needed.
+    bool:has_dyn = raw link_mode_has_dynamic(s.opts.mode);
+    bool:is_pic = raw link_mode_is_pic(s.opts.mode);
+    bool:is_local_ifunc = (gs.def != DefKind.None && gs.def != DefKind.SharedDef && !gs.preemptible && gs.def_type == STT_GNU_IFUNC);
+    if (is_local_ifunc) {
+        // Ensure the single canonical .iplt stub + single IRELATIVE exists.
+        // The data GOT slot holds the canonical .iplt address (via RELATIVE in PIC, statically in non-PIC)
+        // so resolver runs ONCE and function pointer equality holds across all TUs (doc 02 §3).
+        discard(raw ensure_plt_slot(s, sid, true));
+        if (is_pic) {
+            drop add_dyn_reloc(s, DynReloc{
+                target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+                r_type: R_X86_64_RELATIVE, sym: sid, local_sec: NO_SEC, addend: 0i64,
+                in_rela_plt: false, in_rela_iplt: false,
+                target_is_got: true, target_is_got_plt: false,
+                target_is_copy_bss: false, target_is_copy_relro: false
+            });
+        }
+    } else if (has_dyn && (gs.preemptible || gs.def == DefKind.SharedDef ||
+               (gs.def == DefKind.None && (raw ref_has_weak(gs.refs)) && s.opts.mode != LinkMode.StaticPie))) {
+        gs.in_dynsym = true;
+        s.symbols[sid.i - 1i64] = gs;
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+            r_type: R_X86_64_GLOB_DAT, sym: sid, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: false,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+    } else if (is_pic && gs.def != DefKind.None && gs.def_shndx != SHN_ABS) {
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+            r_type: R_X86_64_RELATIVE, sym: sid, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: false,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+    }
+    pass slot_id;
+};
+
+// Allocate (or reuse) a PLT or IPLT stub for global symbol `sid`.
+func:ensure_plt_slot = PltSlotId(Session->:s, SymId:sid, bool:is_ifunc) never fails {
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (gs.plt_slot.i > 0i64) { pass gs.plt_slot; }
+    int64:pid_i = s.plt_slots.count + 1i64;
+    PltSlotId:slot_id = PltSlotId{ i: pid_i };
+
+    if (is_ifunc) {
+        // Local IFUNC gets a GOT slot + 16-byte .iplt entry + R_X86_64_IRELATIVE (doc 02 section 3).
+        uint64:goff = (s.slot_plan.got_count =>! uint64) * 8u64;
+        int64:gid_i = s.got_slots.count + 1i64;
+        drop list_push(@s.got_slots, GotSlot{
+            id: GotSlotId{ i: gid_i }, kind: GotKind.GotIfunc, sym: sid,
+            local_sec: NO_SEC, local_off: 0u64, offset: goff, in_got_plt: false
+        });
+        s.slot_plan.got_count = s.slot_plan.got_count + 1i64;
+
+        uint64:poff = (s.slot_plan.iplt_count =>! uint64) * 16u64;
+        s.slot_plan.iplt_count = s.slot_plan.iplt_count + 1i64;
+        drop list_push(@s.plt_slots, PltSlot{
+            id: slot_id, sym: sid, plt_off: poff, got_plt_off: goff,
+            is_ifunc: true, is_plt_got: false, rela_plt_idx: 0i64
+        });
+        gs.plt_slot = slot_id;
+        s.symbols[sid.i - 1i64] = gs;
+
+        bool:use_iplt_rela = (s.opts.mode == LinkMode.StaticExec);
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: goff,
+            r_type: R_X86_64_IRELATIVE, sym: sid, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: use_iplt_rela,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+        pass slot_id;
+    }
+
+    // Normal dynamic PLT entry: PLT0 (16B) + n * 16B; .got.plt[3 + n] (offset 24 + n*8).
+    int64:pidx = s.slot_plan.plt_count;
+    uint64:poff = 16u64 + ((pidx =>! uint64) * 16u64);
+    uint64:gpoff = 24u64 + ((pidx =>! uint64) * 8u64);
+    s.slot_plan.plt_count = s.slot_plan.plt_count + 1i64;
+    drop list_push(@s.plt_slots, PltSlot{
+        id: slot_id, sym: sid, plt_off: poff, got_plt_off: gpoff,
+        is_ifunc: false, is_plt_got: false, rela_plt_idx: pidx
+    });
+    gs.plt_slot = slot_id;
+    gs.in_dynsym = true;
+    s.symbols[sid.i - 1i64] = gs;
+
+    drop add_dyn_reloc(s, DynReloc{
+        target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: gpoff,
+        r_type: R_X86_64_JUMP_SLOT, sym: sid, local_sec: NO_SEC, addend: 0i64,
+        in_rela_plt: true, in_rela_iplt: false,
+        target_is_got: false, target_is_got_plt: true,
+        target_is_copy_bss: false, target_is_copy_relro: false
+    });
+    pass slot_id;
+};
+
+// Allocate a TLS IE GOT slot (R_X86_64_TPOFF64) for `sid`.
+func:ensure_tls_ie_slot = GotSlotId(Session->:s, SymId:sid) never fails {
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (gs.tls_ie_slot.i > 0i64) { pass gs.tls_ie_slot; }
+    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+    int64:gid_i = s.got_slots.count + 1i64;
+    GotSlotId:slot_id = GotSlotId{ i: gid_i };
+    drop list_push(@s.got_slots, GotSlot{
+        id: slot_id, kind: GotKind.GotTlsIe, sym: sid,
+        local_sec: NO_SEC, local_off: 0u64, offset: off, in_got_plt: false
+    });
+    s.slot_plan.got_count = s.slot_plan.got_count + 1i64;
+    gs.tls_ie_slot = slot_id;
+    if (gs.preemptible || gs.def == DefKind.SharedDef) { gs.in_dynsym = true; }
+    s.symbols[sid.i - 1i64] = gs;
+
+    SymId:rsym = is (gs.preemptible || gs.def == DefKind.SharedDef) : sid : NO_SYM;
+    drop add_dyn_reloc(s, DynReloc{
+        target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+        r_type: R_X86_64_TPOFF64, sym: rsym, local_sec: gs.def_sec,
+        addend: is (rsym.i == 0i64) : (gs.def_value =>! int64) : 0i64,
+        in_rela_plt: false, in_rela_iplt: false,
+        target_is_got: true, target_is_got_plt: false,
+        target_is_copy_bss: false, target_is_copy_relro: false
+    });
+    pass slot_id;
+};
+
+// Allocate a 2-word (16-byte) TLS GD GOT pair (DTPMOD64 + DTPOFF64) in SharedDso.
+func:ensure_tls_gd_slot = GotSlotId(Session->:s, SymId:sid) never fails {
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (gs.tls_gd_slot.i > 0i64) { pass gs.tls_gd_slot; }
+    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+    int64:gid_i = s.got_slots.count + 1i64;
+    GotSlotId:slot_id = GotSlotId{ i: gid_i };
+    drop list_push(@s.got_slots, GotSlot{
+        id: slot_id, kind: GotKind.GotTlsGd, sym: sid,
+        local_sec: NO_SEC, local_off: 0u64, offset: off, in_got_plt: false
+    });
+    s.slot_plan.got_count = s.slot_plan.got_count + 2i64; // 16 bytes (2 slots)
+    gs.tls_gd_slot = slot_id;
+    if (gs.preemptible || gs.def == DefKind.SharedDef) { gs.in_dynsym = true; }
+    s.symbols[sid.i - 1i64] = gs;
+
+    if (gs.preemptible || gs.def == DefKind.SharedDef) {
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+            r_type: R_X86_64_DTPMOD64, sym: sid, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: false,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off + 8u64,
+            r_type: R_X86_64_DTPOFF64, sym: sid, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: false,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+    } else {
+        // Non-preemptible TLS GD in DSO: DTPMOD64 against sym 0, offset written directly in second slot (doc 02 §4).
+        drop add_dyn_reloc(s, DynReloc{
+            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+            r_type: R_X86_64_DTPMOD64, sym: NO_SYM, local_sec: NO_SEC, addend: 0i64,
+            in_rela_plt: false, in_rela_iplt: false,
+            target_is_got: true, target_is_got_plt: false,
+            target_is_copy_bss: false, target_is_copy_relro: false
+        });
+    }
+    pass slot_id;
+};
+
+// Allocate module-wide 2-word TLS LD GOT pair in SharedDso.
+func:ensure_tls_ld_slot = NIL(Session->:s) never fails {
+    if (s.slot_plan.has_tls_ld_slot) { pass NIL; }
+    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+    s.slot_plan.has_tls_ld_slot = true;
+    s.slot_plan.tls_ld_got_off = off;
+    s.slot_plan.got_count = s.slot_plan.got_count + 2i64;
+    drop add_dyn_reloc(s, DynReloc{
+        target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+        r_type: R_X86_64_DTPMOD64, sym: NO_SYM, local_sec: NO_SEC, addend: 0i64,
+        in_rela_plt: false, in_rela_iplt: false,
+        target_is_got: true, target_is_got_plt: false,
+        target_is_copy_bss: false, target_is_copy_relro: false
+    });
+    pass NIL;
+};
+
+// Compute copy relocation alignment: min(lib_sec_align, lowest set bit of sym_addr) (doc 02 §1.5).
+func:copy_reloc_align = uint64(uint64:sec_al, uint64:sym_val) pure never fails {
+    uint64:al = sec_al;
+    if (al == 0u64 || !(raw is_pow2_u64(al))) { al = 1u64; }
+    if (sym_val != 0u64) {
+        uint64:lsb = sym_val & (0u64 -% sym_val);
+        if (lsb < al) { al = lsb; }
+    }
+    if (al == 0u64) { al = 1u64; }
+    if (al > 4096u64) { al = 4096u64; }
+    pass al;
+};
+
+// Create an R_X86_64_COPY relocation for an STT_OBJECT in a shared library,
+// binding every alias at the same (def_sec, def_value) in that library (doc 02 §1.5).
+func:ensure_copy_reloc = bool(Session->:s, SymId:sid, Place:rp) never fails {
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (gs.needs_copy) { pass true; }
+    if (s.opts.z_nocopyreloc) {
+        discard(raw diag_record(s, SYM_COPY_DISALLOWED, raw str_text(s, gs.name), rp));
+        pass false;
+    }
+    if (gs.visibility == STV_PROTECTED) {
+        discard(raw diag_record(s, SYM_COPY_PROTECTED, raw str_text(s, gs.name), rp));
+        pass false;
+    }
+    if (gs.def_size == 0u64) {
+        discard(raw diag_record(s, SYM_COPY_NO_SIZE, raw str_text(s, gs.name), rp));
+        pass false;
+    }
+
+    bool:in_relro = false;
+    uint64:sec_al = 1u64;
+    if (gs.def_sec.i > 0i64 && gs.def_sec.i <= s.input_secs.count) {
+        InputSec:dsec = s.input_secs[gs.def_sec.i - 1i64];
+        sec_al = dsec.sh_addralign;
+        if ((dsec.sh_flags & SHF_WRITE) == 0u64) { in_relro = true; }
+    }
+    uint64:al = raw copy_reloc_align(sec_al, gs.def_value);
+    uint64:coff = 0u64;
+    if (in_relro) {
+        if (al > s.slot_plan.copy_relro_align) { s.slot_plan.copy_relro_align = al; }
+        coff = raw align_up(s.slot_plan.copy_relro_size =>! uint64, al);
+        s.slot_plan.copy_relro_size = (coff + gs.def_size) =>! int64;
+    } else {
+        if (al > s.slot_plan.copy_bss_align) { s.slot_plan.copy_bss_align = al; }
+        coff = raw align_up(s.slot_plan.copy_bss_size =>! uint64, al);
+        s.slot_plan.copy_bss_size = (coff + gs.def_size) =>! int64;
+    }
+
+    gs.needs_copy = true;
+    gs.copy_offset = coff;
+    gs.copy_in_relro = in_relro;
+    gs.is_exported = true;
+    gs.in_dynsym = true;
+    gs.preemptible = false;
+    s.symbols[sid.i - 1i64] = gs;
+
+    // Bind every alias in the SAME shared library at the SAME (def_sec, def_value) (doc 02 §1.5).
+    FileId:lib_fid = gs.def_file;
+    SecId:lib_sec = gs.def_sec;
+    uint64:lib_val = gs.def_value;
+    for (int64:ai in 0i64...s.symbols.count) {
+        if (ai == (sid.i - 1i64)) { continue; }
+        Symbol:asym = s.symbols[ai];
+        if (asym.def == DefKind.SharedDef && asym.def_file.i == lib_fid.i &&
+            asym.def_sec.i == lib_sec.i && asym.def_value == lib_val) {
+            asym.needs_copy = true;
+            asym.copy_offset = coff;
+            asym.copy_in_relro = in_relro;
+            asym.is_exported = true;
+            asym.in_dynsym = true;
+            asym.preemptible = false;
+            s.symbols[ai] = asym;
+        }
+    }
+    // Also note: resolve_shared_symbols already entered every .dynsym symbol of lib_fid into s.symbols.
+    drop add_dyn_reloc(s, DynReloc{
+        target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: coff,
+        r_type: R_X86_64_COPY, sym: sid, local_sec: NO_SEC, addend: 0i64,
+        in_rela_plt: false, in_rela_iplt: false,
+        target_is_got: false, target_is_got_plt: false,
+        target_is_copy_bss: !in_relro, target_is_copy_relro: in_relro
+    });
+    pass true;
+};
+
+// Sort .rela.dyn in place: RELATIVE first (counting relacount), normal relocs,
+// IFUNC-symbol relocs, then IRELATIVE last (doc 02 §3).
+func:sort_rela_dyn = NIL(Session->:s) never fails {
+    List<DynReloc>:rel_first = raw list_init::<DynReloc>(16i64);
+    List<DynReloc>:mid_list = raw list_init::<DynReloc>(16i64);
+    List<DynReloc>:ifunc_sym_list = raw list_init::<DynReloc>(8i64);
+    List<DynReloc>:irel_last = raw list_init::<DynReloc>(8i64);
+    List<DynReloc>:plt_and_iplt = raw list_init::<DynReloc>(16i64);
+
+    for (int64:i in 0i64...s.dyn_relocs.count) {
+        DynReloc:dr = s.dyn_relocs[i];
+        if (dr.in_rela_plt || dr.in_rela_iplt) {
+            drop list_push(@plt_and_iplt, dr);
+        } else if (dr.r_type == R_X86_64_RELATIVE) {
+            drop list_push(@rel_first, dr);
+        } else if (dr.r_type == R_X86_64_IRELATIVE) {
+            drop list_push(@irel_last, dr);
+        } else if (dr.sym.i > 0i64 && s.symbols[dr.sym.i - 1i64].def_type == STT_GNU_IFUNC) {
+            drop list_push(@ifunc_sym_list, dr);
+        } else {
+            drop list_push(@mid_list, dr);
+        }
+    }
+    s.slot_plan.relacount = rel_first.count;
+    List<DynReloc>:out = raw list_init::<DynReloc>(s.dyn_relocs.count + 1i64);
+    for (int64:i in 0i64...rel_first.count)      { drop list_push(@out, rel_first[i]); }
+    for (int64:i in 0i64...mid_list.count)       { drop list_push(@out, mid_list[i]); }
+    for (int64:i in 0i64...ifunc_sym_list.count) { drop list_push(@out, ifunc_sym_list[i]); }
+    for (int64:i in 0i64...irel_last.count)      { drop list_push(@out, irel_last[i]); }
+    for (int64:i in 0i64...plt_and_iplt.count)   { drop list_push(@out, plt_and_iplt[i]); }
+    s.dyn_relocs = move(out);
+    pass NIL;
+};
+
+// Upgrade functions that have BOTH a GotNormal slot AND a PLT slot to an 8-byte
+// .plt.got stub (`FF 25 <got_slot> 66 90`) with no JUMP_SLOT (doc 03 §2.3).
+func:optimize_plt_got = NIL(Session->:s) never fails {
+    bool:any_upg = false;
+    for (int64:i in 0i64...s.plt_slots.count) {
+        PltSlot:ps = s.plt_slots[i];
+        if (ps.is_ifunc || ps.sym.i <= 0i64) { continue; }
+        Symbol:gs = s.symbols[ps.sym.i - 1i64];
+        if (gs.got_slot.i > 0i64 && !gs.canonical_plt) {
+            any_upg = true;
+            break;
+        }
+    }
+    if (!any_upg) { pass NIL; }
+
+    // Rebuild PLT indices and remove redundant JUMP_SLOT relocations.
+    int64:new_plt_cnt = 0i64;
+    int64:new_plt_got_cnt = 0i64;
+    for (int64:i in 0i64...s.plt_slots.count) {
+        PltSlot:ps = s.plt_slots[i];
+        if (ps.is_ifunc) { continue; }
+        Symbol:gs = s.symbols[ps.sym.i - 1i64];
+        if (gs.got_slot.i > 0i64 && !gs.canonical_plt) {
+            ps.is_plt_got = true;
+            ps.plt_off = (new_plt_got_cnt =>! uint64) * 8u64;
+            ps.got_plt_off = s.got_slots[gs.got_slot.i - 1i64].offset;
+            ps.rela_plt_idx = 0i64 - 1i64;
+            new_plt_got_cnt = new_plt_got_cnt + 1i64;
+        } else {
+            ps.is_plt_got = false;
+            ps.plt_off = 16u64 + ((new_plt_cnt =>! uint64) * 16u64);
+            ps.got_plt_off = 24u64 + ((new_plt_cnt =>! uint64) * 8u64);
+            ps.rela_plt_idx = new_plt_cnt;
+            new_plt_cnt = new_plt_cnt + 1i64;
+        }
+        s.plt_slots[i] = ps;
+    }
+    s.slot_plan.plt_count = new_plt_cnt;
+    s.slot_plan.plt_got_count = new_plt_got_cnt;
+
+    // Filter out JUMP_SLOTs for upgraded symbols and update offsets of remaining ones.
+    List<DynReloc>:kept = raw list_init::<DynReloc>(s.dyn_relocs.count + 1i64);
+    int64:rplt_cnt = 0i64;
+    for (int64:i in 0i64...s.dyn_relocs.count) {
+        DynReloc:dr = s.dyn_relocs[i];
+        if (dr.in_rela_plt && dr.r_type == R_X86_64_JUMP_SLOT && dr.sym.i > 0i64) {
+            PltSlotId:psid = s.symbols[dr.sym.i - 1i64].plt_slot;
+            if (psid.i > 0i64) {
+                PltSlot:ps = s.plt_slots[psid.i - 1i64];
+                if (ps.is_plt_got) { continue; }
+                dr.offset = ps.got_plt_off;
+            }
+            rplt_cnt = rplt_cnt + 1i64;
+        }
+        drop list_push(@kept, dr);
+    }
+    s.dyn_relocs = move(kept);
+    s.slot_plan.rela_plt_count = rplt_cnt;
+    pass NIL;
+};
+
+// Main pre-layout scan across all kept alloc sections.
+pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
+    TargetOps:tgt = raw x86_64_target();
+
+    // 1. Pre-layout conservative image size bound for GOTPCRELX relaxation (doc 02 §2.3).
+    uint64:est_size = 1048576u64; // 1 MiB header/table margin
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
+            uint64:al = sec.sh_addralign;
+            if (al > 4096u64) { al = 4096u64; }
+            est_size = est_size +% sec.sh_size +% al;
+        }
+    }
+    s.slot_plan.allow_got_relax = (!s.has_script) && (est_size < tgt.relax_max_img);
+
+    bool:is_pic = raw link_mode_is_pic(s.opts.mode);
+    bool:is_dso = (s.opts.mode == LinkMode.SharedDso);
+    bool:has_dyn = raw link_mode_has_dynamic(s.opts.mode);
+    bool:ok = true;
+
+    // 2. Scan all kept alloc input sections' relocations.
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64) {
+            continue;
+        }
+        if (sec.sh_type == SHT_NOBITS) { continue; }
+        InputFile:f = s.files[sec.file.i - 1i64];
+        bool:sec_writable = (sec.sh_flags & SHF_WRITE) != 0u64;
+        bool:is_eh_sec = (raw str_eq_lit(s, sec.name, ".eh_frame") || sec.sh_type == SHT_X86_64_UNWIND);
+
+        int64:ri = 0i64;
+        while (ri < sec.reloc_count) decreases sec.reloc_count - ri {
+            int64:ridx = sec.first_reloc + ri;
+            InputReloc:rel = s.relocs[ridx];
+            if (rel.consumed || rel.r_type == R_X86_64_NONE) {
+                ri = ri + 1i64;
+                continue;
+            }
+
+            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
+            StrId:sname = isym.name;
+            if (sname.i == 0i64 && isym.sec.i > 0i64) { sname = s.input_secs[isym.sec.i - 1i64].name; }
+            Place:rp = raw scan_place(s, sec, rel.r_offset, sname);
+
+            uint32:rt = rel.r_type;
+            RelocAccept:cls = raw reloc_classify(rt);
+            if (cls == RelocAccept.Reserved) {
+                discard(raw diag_record(s, REL_RESERVED, raw reloc_name(rt), rp));
+                ok = false; ri = ri + 1i64; continue;
+            }
+            if (cls == RelocAccept.Refused) {
+                discard(raw diag_record(s, REL_UNSUPPORTED, raw reloc_name(rt), rp));
+                ok = false; ri = ri + 1i64; continue;
+            }
+
+            bool:is_global = (isym.bind != STB_LOCAL && isym.global_sym.i > 0i64);
+            SymId:gsid = is (is_global) : isym.global_sym : NO_SYM;
+            uint8:sym_type = isym.typ;
+            bool:is_preempt = false;
+            bool:is_shared = false;
+            bool:is_def = (isym.shndx != SHN_UNDEF);
+            bool:is_abs = (isym.shndx == SHN_ABS);
+            bool:is_undef_weak = false;
+            if (is_global) {
+                Symbol:gs = s.symbols[gsid.i - 1i64];
+                sym_type = gs.def_type;
+                is_preempt = gs.preemptible;
+                is_shared = (gs.def == DefKind.SharedDef);
+                is_def = (gs.def != DefKind.None);
+                is_abs = (gs.def_shndx == SHN_ABS);
+                is_undef_weak = (gs.def == DefKind.None && (raw ref_has_weak(gs.refs)));
+            }
+            bool:is_local_ifunc = (is_def && !is_shared && !is_preempt && sym_type == STT_GNU_IFUNC);
+
+            // TLS vs non-TLS type consistency (doc 02 §4).
+            bool:rel_tls = raw reloc_is_tls(rt);
+            bool:sym_tls = (sym_type == STT_TLS);
+            if (rel_tls && !sym_tls && rt != R_X86_64_TLSLD) {
+                discard(raw diag_record(s, SYM_TLS_MISMATCH, raw reloc_name(rt), rp));
+                ok = false; ri = ri + 1i64; continue;
+            }
+            if (!rel_tls && sym_tls) {
+                discard(raw diag_record(s, SYM_TLS_MISMATCH, raw reloc_name(rt), rp));
+                ok = false; ri = ri + 1i64; continue;
+            }
+
+            // Handle TLS relocations.
+            if (rel_tls) {
+                TlsRelaxKind:trel = TlsRelaxKind.TlsNone;
+                if (!(raw plan_tls_reloc(s, sec, ri, is_preempt, rp, @trel))) {
+                    ok = false; ri = ri + 1i64; continue;
+                }
+                rel.tls_relax = trel;
+                if (rt == R_X86_64_TLSGD) {
+                    if (trel == TlsRelaxKind.GdToIe && is_global) {
+                        rel.got_slot = raw ensure_tls_ie_slot(s, gsid);
+                    } else if (trel == TlsRelaxKind.TlsNone) {
+                        if (is_global) {
+                            rel.got_slot = raw ensure_tls_gd_slot(s, gsid);
+                        } else {
+                            // Local static __thread in SharedDso: 2-word GOT slot + local DTPMOD64.
+                            uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+                            GotSlotId:lgid = GotSlotId{ i: s.got_slots.count + 1i64 };
+                            drop list_push(@s.got_slots, GotSlot{
+                                id: lgid, kind: GotKind.GotTlsGd, sym: NO_SYM,
+                                local_sec: isym.sec, local_off: isym.value, offset: off, in_got_plt: false
+                            });
+                            s.slot_plan.got_count = s.slot_plan.got_count + 2i64;
+                            drop add_dyn_reloc(s, DynReloc{
+                                target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+                                r_type: R_X86_64_DTPMOD64, sym: NO_SYM, local_sec: NO_SEC, addend: 0i64,
+                                in_rela_plt: false, in_rela_iplt: false,
+                                target_is_got: true, target_is_got_plt: false,
+                                target_is_copy_bss: false, target_is_copy_relro: false
+                            });
+                            rel.got_slot = lgid;
+                        }
+                    }
+                } else if (rt == R_X86_64_TLSLD && trel == TlsRelaxKind.TlsNone) {
+                    drop ensure_tls_ld_slot(s);
+                } else if (rt == R_X86_64_GOTTPOFF && trel == TlsRelaxKind.TlsNone) {
+                    if (is_global) {
+                        rel.got_slot = raw ensure_tls_ie_slot(s, gsid);
+                    } else {
+                        // Local static __thread IE in SharedDso: 1-word GOT slot + local TPOFF64.
+                        uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+                        GotSlotId:lgid = GotSlotId{ i: s.got_slots.count + 1i64 };
+                        drop list_push(@s.got_slots, GotSlot{
+                            id: lgid, kind: GotKind.GotTlsIe, sym: NO_SYM,
+                            local_sec: isym.sec, local_off: isym.value, offset: off, in_got_plt: false
+                        });
+                        s.slot_plan.got_count = s.slot_plan.got_count + 1i64;
+                        drop add_dyn_reloc(s, DynReloc{
+                            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+                            r_type: R_X86_64_TPOFF64, sym: NO_SYM, local_sec: isym.sec,
+                            addend: isym.value =>! int64,
+                            in_rela_plt: false, in_rela_iplt: false,
+                            target_is_got: true, target_is_got_plt: false,
+                            target_is_copy_bss: false, target_is_copy_relro: false
+                        });
+                        rel.got_slot = lgid;
+                    }
+                }
+                s.relocs[ridx] = rel;
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Handle GOT relocations: GOTPCREL, GOTPCRELX, REX_GOTPCRELX.
+            if (rt == R_X86_64_GOTPCREL || rt == R_X86_64_GOTPCRELX || rt == R_X86_64_REX_GOTPCRELX) {
+                bool:may_relax = (rt == R_X86_64_GOTPCRELX || rt == R_X86_64_REX_GOTPCRELX) &&
+                                 is_def && !is_preempt && !is_local_ifunc && !is_abs && !is_undef_weak &&
+                                 (raw can_relax_gotpcrelx(s, sec, rel.r_offset, rel.r_addend, rt));
+                if (may_relax) {
+                    rel.got_relaxed = true;
+                } else if (is_global) {
+                    rel.got_slot = raw ensure_got_slot(s, gsid);
+                } else {
+                    // Local symbol needing a GOT slot: allocate anonymous GOT entry.
+                    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+                    GotSlotId:lgid = GotSlotId{ i: s.got_slots.count + 1i64 };
+                    drop list_push(@s.got_slots, GotSlot{
+                        id: lgid, kind: GotKind.GotNormal, sym: NO_SYM,
+                        local_sec: isym.sec, local_off: isym.value, offset: off, in_got_plt: false
+                    });
+                    s.slot_plan.got_count = s.slot_plan.got_count + 1i64;
+                    rel.got_slot = lgid;
+                    if (is_pic && isym.sec.i > 0i64) {
+                        drop add_dyn_reloc(s, DynReloc{
+                            target_sec: NO_OUT_SEC, in_sec: NO_SEC, offset: off,
+                            r_type: R_X86_64_RELATIVE, sym: NO_SYM, local_sec: isym.sec,
+                            addend: isym.value =>! int64,
+                            in_rela_plt: false, in_rela_iplt: false,
+                            target_is_got: true, target_is_got_plt: false,
+                            target_is_copy_bss: false, target_is_copy_relro: false
+                        });
+                    }
+                }
+                s.relocs[ridx] = rel;
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Input .eh_frame non-GOT relocations describe local code addresses/LSDA; skip PLT/TEXTREL checks.
+            if (is_eh_sec) {
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Handle PLT32.
+            if (rt == R_X86_64_PLT32) {
+                if (is_local_ifunc && is_global) {
+                    discard(raw ensure_plt_slot(s, gsid, true));
+                } else if (has_dyn && (is_preempt || is_shared) && is_global) {
+                    discard(raw ensure_plt_slot(s, gsid, false));
+                }
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Handle absolute 64-bit relocations (doc 02 §2.2).
+            if (rt == R_X86_64_64) {
+                if (is_local_ifunc && is_global) {
+                    discard(raw ensure_plt_slot(s, gsid, true));
+                    if (is_pic) {
+                        if (!sec_writable) {
+                            discard(raw diag_record(s, REL_TEXTREL, raw reloc_name(rt), rp));
+                            ok = false; ri = ri + 1i64; continue;
+                        }
+                        drop add_dyn_reloc(s, DynReloc{
+                            target_sec: NO_OUT_SEC, in_sec: sec.id, offset: rel.r_offset,
+                            r_type: R_X86_64_RELATIVE, sym: gsid, local_sec: NO_SEC, addend: rel.r_addend,
+                            in_rela_plt: false, in_rela_iplt: false,
+                            target_is_got: false, target_is_got_plt: false,
+                            target_is_copy_bss: false, target_is_copy_relro: false
+                        });
+                    }
+                    ri = ri + 1i64; continue;
+                }
+                if (has_dyn && (is_preempt || is_shared || (is_undef_weak && s.opts.mode != LinkMode.StaticPie)) && is_global) {
+                    if (!sec_writable) {
+                        discard(raw diag_record(s, REL_TEXTREL, raw reloc_name(rt), rp));
+                        ok = false; ri = ri + 1i64; continue;
+                    }
+                    Symbol:gs = s.symbols[gsid.i - 1i64];
+                    gs.in_dynsym = true;
+                    s.symbols[gsid.i - 1i64] = gs;
+                    drop add_dyn_reloc(s, DynReloc{
+                        target_sec: NO_OUT_SEC, in_sec: sec.id, offset: rel.r_offset,
+                        r_type: R_X86_64_64, sym: gsid, local_sec: NO_SEC, addend: rel.r_addend,
+                        in_rela_plt: false, in_rela_iplt: false,
+                        target_is_got: false, target_is_got_plt: false,
+                        target_is_copy_bss: false, target_is_copy_relro: false
+                    });
+                } else if (is_pic && is_def && !is_abs) {
+                    if (!sec_writable) {
+                        discard(raw diag_record(s, REL_TEXTREL, raw reloc_name(rt), rp));
+                        ok = false; ri = ri + 1i64; continue;
+                    }
+                    drop add_dyn_reloc(s, DynReloc{
+                        target_sec: NO_OUT_SEC, in_sec: sec.id, offset: rel.r_offset,
+                        r_type: R_X86_64_RELATIVE, sym: gsid,
+                        local_sec: is (is_global) : NO_SEC : isym.sec,
+                        addend: is (is_global) : rel.r_addend : ((isym.value =>! int64) + rel.r_addend),
+                        in_rela_plt: false, in_rela_iplt: false,
+                        target_is_got: false, target_is_got_plt: false,
+                        target_is_copy_bss: false, target_is_copy_relro: false
+                    });
+                }
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Handle 32/32S/16/8 absolute relocations (doc 02 §2.2).
+            if (rt == R_X86_64_32 || rt == R_X86_64_32S || rt == R_X86_64_16 || rt == R_X86_64_8) {
+                if (is_pic && is_def && !is_abs) {
+                    string:hint = is (is_dso) : "recompile with -fPIC" : "recompile with -fPIE";
+                    discard(raw diag_record(s, REL_NEEDS_PIC, string_concat(raw reloc_name(rt), string_concat("; ", hint)), rp));
+                    ok = false; ri = ri + 1i64; continue;
+                }
+                if (is_local_ifunc && is_global) {
+                    discard(raw ensure_plt_slot(s, gsid, true));
+                } else if (is_shared && is_global && s.opts.mode == LinkMode.DynamicExec) {
+                    Symbol:gs = s.symbols[gsid.i - 1i64];
+                    if (gs.def_type == STT_OBJECT) {
+                        if (!(raw ensure_copy_reloc(s, gsid, rp))) { ok = false; }
+                    } else if (gs.def_type == STT_FUNC) {
+                        discard(raw ensure_plt_slot(s, gsid, false));
+                        gs = s.symbols[gsid.i - 1i64];
+                        gs.canonical_plt = true;
+                        s.symbols[gsid.i - 1i64] = gs;
+                    }
+                }
+                ri = ri + 1i64;
+                continue;
+            }
+
+            // Handle PC32 / PC64 / PC16 / PC8 (doc 02 §1.5 & §2.2).
+            if (rt == R_X86_64_PC32 || rt == R_X86_64_PC64 || rt == R_X86_64_PC16 || rt == R_X86_64_PC8) {
+                if (is_local_ifunc && is_global) {
+                    discard(raw ensure_plt_slot(s, gsid, true));
+                    ri = ri + 1i64; continue;
+                }
+                if (has_dyn && (is_preempt || is_shared) && is_global) {
+                    if (is_dso) {
+                        discard(raw diag_record(s, REL_NEEDS_PIC, string_concat(raw reloc_name(rt), "; recompile with -fPIC"), rp));
+                        ok = false; ri = ri + 1i64; continue;
+                    }
+                    Symbol:gs = s.symbols[gsid.i - 1i64];
+                    if (gs.def_type == STT_OBJECT) {
+                        if (!(raw ensure_copy_reloc(s, gsid, rp))) { ok = false; }
+                    } else if (gs.def_type == STT_FUNC || gs.def_type == STT_NOTYPE) {
+                        discard(raw ensure_plt_slot(s, gsid, false));
+                        if (s.opts.mode == LinkMode.DynamicExec && gs.def_type == STT_FUNC) {
+                            gs = s.symbols[gsid.i - 1i64];
+                            gs.canonical_plt = true;
+                            s.symbols[gsid.i - 1i64] = gs;
+                        }
+                    } else if (gs.def_type == STT_GNU_IFUNC) {
+                        // Imported IFUNC gets neither copy nor canonical PLT (doc 02 §1.5); call via PLT.
+                        discard(raw ensure_plt_slot(s, gsid, false));
+                    }
+                }
+                ri = ri + 1i64;
+                continue;
+            }
+
+            ri = ri + 1i64;
+        }
+    }
+
+    // 3. Upgrade eligible dual GOT+PLT functions to 8-byte .plt.got stubs (doc 03 §2.3).
+    drop optimize_plt_got(s);
+
+    // 4. Order .rela.dyn: RELATIVE first (relacount), then others, then IRELATIVE last (doc 02 §3).
+    drop sort_rela_dyn(s);
+
+    pass ok;
+};

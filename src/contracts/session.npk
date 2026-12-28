@@ -170,6 +170,15 @@ pub struct:Session = {
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
     int64:next_file_order;
     SlotPlan:slot_plan;
+    DynTables:dyn_tbls;
+    List<DynSymItem>:dynsym_items;
+    List<uint8>:dynstr_bytes;
+    List<VerNeedLib>:verneed_libs;
+    List<VerNeedAux>:verneed_auxs;
+    List<uint32>:needed_offs;
+    uint32:soname_off;
+    uint32:rpath_off;
+    uint64:base_vaddr;
     // Diagnostics
     List<Diag>:diags;
     List<RelatedPlace>:related_places;
@@ -240,7 +249,27 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
         rela_plt_count: 0i64,
         rela_iplt_count: 0i64,
         copy_bss_size: 0i64,
-        copy_relro_size: 0i64
+        copy_relro_size: 0i64,
+        copy_bss_align: 1u64,
+        copy_relro_align: 1u64,
+        relacount: 0i64
+    };
+};
+
+pub func:dyn_tables_empty = DynTables() pure never fails {
+    pass DynTables{
+        active: false, dynsym_count: 0i64, symoffset: 1i64, nbuckets: 1i64,
+        bloom_words: 1i64, dyn_entries: 0i64,
+        tls_vaddr: 0u64, tls_filesz: 0u64, tls_memsz: 0u64, tls_align: 1u64, has_tls: false,
+        eh_frame_size: 0u64, eh_frame_hdr_size: 0u64, eh_live_fdes: 0i64,
+        sec_interp: NO_OUT_SEC, sec_build_id: NO_OUT_SEC, sec_gnu_hash: NO_OUT_SEC,
+        sec_dynsym: NO_OUT_SEC, sec_dynstr: NO_OUT_SEC, sec_versym: NO_OUT_SEC,
+        sec_verdef: NO_OUT_SEC, sec_verneed: NO_OUT_SEC, sec_rela_dyn: NO_OUT_SEC,
+        sec_rela_plt: NO_OUT_SEC, sec_rela_iplt: NO_OUT_SEC, sec_eh_frame_hdr: NO_OUT_SEC,
+        sec_eh_frame: NO_OUT_SEC, sec_plt: NO_OUT_SEC, sec_plt_got: NO_OUT_SEC,
+        sec_iplt: NO_OUT_SEC, sec_dynamic: NO_OUT_SEC, sec_got: NO_OUT_SEC,
+        sec_got_plt: NO_OUT_SEC, sec_bss_relro: NO_OUT_SEC, sec_bss: NO_OUT_SEC,
+        copy_bss_base: 0u64, common_bss_base: 0u64
     };
 };
 
@@ -290,6 +319,15 @@ pub func:session_init = Session() never fails {
         script_stack: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         slot_plan: raw slot_plan_empty(),
+        dyn_tbls: raw dyn_tables_empty(),
+        dynsym_items: raw list_init::<DynSymItem>(32i64),
+        dynstr_bytes: raw list_init::<uint8>(256i64),
+        verneed_libs: raw list_init::<VerNeedLib>(8i64),
+        verneed_auxs: raw list_init::<VerNeedAux>(16i64),
+        needed_offs: raw list_init::<uint32>(8i64),
+        soname_off: 0u32,
+        rpath_off: 0u32,
+        base_vaddr: 0400000hexu64,
         diags: raw list_init::<Diag>(16i64),
         related_places: raw list_init::<RelatedPlace>(16i64),
         error_count: 0i64,

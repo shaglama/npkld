@@ -125,6 +125,74 @@ func:sym_place = Place(Session->:s, FileId:fid, SecId:sec, StrId:sym_name) never
     pass Place{ file: fp, member: mp, section: sp, offset: 0i64 - 1i64, symbol: sym_name };
 };
 
+func:make_ver_key = StrId(Session->:s, StrId:base, StrId:ver) never fails {
+    if (ver.i <= 0i64) { pass base; }
+    string:k = string_concat(raw str_text(s, base), string_concat("@", raw str_text(s, ver)));
+    pass raw intern_str(s, k);
+};
+
+// Strip any "@version" suffix from a symbol table key for ELF emission.
+pub func:sym_base_name = string(Session->:s, StrId:key) never fails {
+    string:t = raw str_text(s, key);
+    for (int64:i in 0i64...t.len) {
+        if (t.ptr[i] == 64u8) { pass raw str_slice_safe(t, 0i64, i); }
+    }
+    pass t;
+};
+
+// Enter a shared-library symbol definition or reference under `key_name`.
+func:apply_shared_sym = NIL(Session->:s, FileId:fid, InputSym:isym, StrId:key_name) never fails {
+    SymId:sid = raw sym_get_or_create(s, key_name);
+    Symbol:gs = s.symbols[sid.i - 1i64];
+    if (isym.shndx == SHN_UNDEF) {
+        gs.refs = raw ref_add(gs.refs, REF_SHARED);
+        s.symbols[sid.i - 1i64] = gs;
+        pass NIL;
+    }
+    DefOutcome:out = raw def_combine(gs.def, DefKind.SharedDef);
+    if (out == DefOutcome.Take) {
+        gs.def = DefKind.SharedDef;
+        gs.def_file = fid;
+        gs.def_sec = isym.sec;
+        gs.def_shndx = isym.shndx;
+        gs.def_value = isym.value;
+        gs.def_size = isym.size;
+        gs.def_type = isym.typ;
+        gs.visibility = isym.vis;
+        gs.version = isym.version;
+    }
+    s.symbols[sid.i - 1i64] = gs;
+    pass NIL;
+};
+
+// Enter all non-local exported symbols & undefined references of an ET_DYN shared library.
+pub func:resolve_shared_symbols = NIL(Session->:s, FileId:fid) never fails {
+    InputFile:f = s.files[fid.i - 1i64];
+    int64:start = f.first_sym;
+    int64:cnt = f.sym_count;
+    int64:k = 0i64;
+    while (k < cnt) decreases cnt - k {
+        InputSym:isym = s.input_syms[start + k];
+        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) {
+            k = k + 1i64;
+            continue;
+        }
+        if (isym.shndx == SHN_UNDEF) {
+            drop apply_shared_sym(s, fid, isym, isym.name);
+        } else if (isym.version.i > 0i64) {
+            StrId:vk = raw make_ver_key(s, isym.name, isym.version);
+            drop apply_shared_sym(s, fid, isym, vk);
+            if (isym.ver_default) {
+                drop apply_shared_sym(s, fid, isym, isym.name);
+            }
+        } else {
+            drop apply_shared_sym(s, fid, isym, isym.name);
+        }
+        k = k + 1i64;
+    }
+    pass NIL;
+};
+
 // Enter all non-local symbols of an ET_REL object file into the global table.
 pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
     InputFile:f = s.files[fid.i - 1i64];
@@ -144,7 +212,11 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
                 continue;
             }
         }
-        SymId:sid = raw sym_get_or_create(s, isym.name);
+        StrId:key = isym.name;
+        if (isym.version.i > 0i64 && (isym.shndx == SHN_UNDEF || !isym.ver_default)) {
+            key = raw make_ver_key(s, isym.name, isym.version);
+        }
+        SymId:sid = raw sym_get_or_create(s, key);
         isym.global_sym = sid;
         s.input_syms[start + k] = isym;
 
@@ -174,6 +246,7 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
                     gs.def_shndx = isym.shndx;
                     gs.def_value = isym.value;
                     gs.def_size = isym.size;
+                    if (isym.version.i > 0i64) { gs.version = isym.version; }
                     if (inc == DefKind.CommonDef) {
                         uint64:ca = isym.value;
                         if (ca == 0u64) { ca = 1u64; }
@@ -201,9 +274,36 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
     pass NIL;
 };
 
-// Verify every strong reference has a definition (for static executables).
+// Seed -u / --undefined and --require-defined as strong references before reading inputs.
+pub func:seed_cli_undefs = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.opts.undef_syms.count) {
+        string:nm = string_from_bytes(s.opts.undef_syms[i].ptr, s.opts.undef_syms[i].len);
+        SymId:sid = raw sym_get_or_create(s, raw intern_str(s, nm));
+        Symbol:gs = s.symbols[sid.i - 1i64];
+        gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
+        s.symbols[sid.i - 1i64] = gs;
+    }
+    for (int64:i in 0i64...s.opts.req_def_syms.count) {
+        string:nm = string_from_bytes(s.opts.req_def_syms[i].ptr, s.opts.req_def_syms[i].len);
+        SymId:sid = raw sym_get_or_create(s, raw intern_str(s, nm));
+        Symbol:gs = s.symbols[sid.i - 1i64];
+        gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
+        s.symbols[sid.i - 1i64] = gs;
+    }
+    pass NIL;
+};
+
+// Verify every strong reference (and --require-defined) has a definition.
 pub func:check_unresolved_symbols = bool(Session->:s) never fails {
     bool:ok = true;
+    for (int64:i in 0i64...s.opts.req_def_syms.count) {
+        string:nm = string_from_bytes(s.opts.req_def_syms[i].ptr, s.opts.req_def_syms[i].len);
+        SymId:sid = raw sym_find(s, raw intern_str(s, nm));
+        if (sid.i == 0i64 || s.symbols[sid.i - 1i64].def == DefKind.None) {
+            discard(raw diag_simple(s, SYM_REQUIRE_DEF, nm));
+            ok = false;
+        }
+    }
     for (int64:i in 0i64...s.symbols.count) {
         Symbol:gs = s.symbols[i];
         if (gs.def == DefKind.None && (raw ref_has_strong(gs.refs))) {

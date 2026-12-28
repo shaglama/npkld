@@ -1,0 +1,509 @@
+// Unix/GNU/SYM64/BSD/thin archive reader, lazy member extraction, and unified
+// input dispatcher (PORT-05, plan doc 01 sections 2 & 3.1, doc 05 WP-12).
+//
+// Magic sniffing dispatches each input to:
+//   - `\x7fELF`    -> elf_reader (ET_REL or ET_DYN)
+//   - `!<arch>\n`  -> regular archive (`/` 32-bit or `/SYM64/` 64-bit index, `//` long names, `#1/len`)
+//   - `!<thin>\n`  -> thin archive (members opened strictly via nfs.open_beneath)
+//   - otherwise    -> implicit linker script (depth <= 16, cycle detection)
+
+mod:archive;
+
+use "../../.nitpick/lib/nfs.npk".*;
+use "../../.nitpick/lib/nsys.npk".*;
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../driver/search_paths.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+use "./elf_reader.npk".*;
+use "./linker_script.npk".*;
+use "../resolve/symtab.npk".*;
+
+func:NR_READ_SYSCALL = int64() pure never fails { pass 0i64; };
+
+func:match_magic_8 = bool(Session->:s, int64:off, int64:len, string:mag) never fails {
+    if (len < 8i64 || mag.len != 8i64) { pass false; }
+    for (int64:i in 0i64...8i64) {
+        if (s.raw_bytes[off + i] != mag.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+pub func:is_regular_archive = bool(Session->:s, int64:off, int64:len) never fails {
+    pass raw match_magic_8(s, off, len, "!<arch>\n");
+};
+
+pub func:is_thin_archive = bool(Session->:s, int64:off, int64:len) never fails {
+    pass raw match_magic_8(s, off, len, "!<thin>\n");
+};
+
+// Parse an ASCII decimal field in an ar header (trimmed of spaces). Returns false if invalid.
+func:parse_ar_dec = bool(Session->:s, int64:off, int64:width, int64->:out) never fails {
+    int64:i = 0i64;
+    while (i < width && s.raw_bytes[off + i] == 32u8) decreases width - i { i = i + 1i64; }
+    if (i >= width) { pass false; }
+    int64:v = 0i64;
+    bool:saw_digit = false;
+    while (i < width) decreases width - i {
+        uint8:b = s.raw_bytes[off + i];
+        if (b == 32u8) { break; }
+        if (b < 48u8 || b > 57u8) { pass false; }
+        saw_digit = true;
+        int64:d = (b - 48u8) => int64;
+        if (v > ((07FFFFFFFFFFFFFFFhexu64 =>! int64) - d) / 10i64) { pass false; }
+        v = (v * 10i64) + d;
+        i = i + 1i64;
+    }
+    while (i < width) decreases width - i {
+        if (s.raw_bytes[off + i] != 32u8) { pass false; }
+        i = i + 1i64;
+    }
+    if (!saw_digit) { pass false; }
+    (<-out) = v;
+    pass true;
+};
+
+// Read a thin-archive member strictly beneath `dir_path` using nfs.open_beneath.
+func:load_thin_member_bytes = bool(Session->:s, string:dir_path, string:rel_path,
+                                   Place:ap, int64->:out_off, int64->:out_len) never fails {
+    Result<Path>:dp = path_parse(dir_path);
+    if (dp.is_error) {
+        discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap));
+        pass false;
+    }
+    Result<fd>:rdfd = dir_open(dp.value);
+    if (rdfd.is_error) {
+        discard(raw diag_record(s, CLI_INPUT_READ, dir_path, ap));
+        pass false;
+    }
+    fd:dfd = rdfd.value;
+    Result<fd>:rmfd = open_beneath(dfd, rel_path, O_RDONLY | O_CLOEXEC);
+    Result<NIL>:cd = close(dfd);
+    if (cd.is_error) { }
+    if (rmfd.is_error) {
+        discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap));
+        pass false;
+    }
+    fd:mfd = rmfd.value;
+
+    int64:start_off = s.raw_bytes.count;
+    int64:cap = 65536i64;
+    wild int8->:buf = alloc(cap);
+    bool:read_ok = true;
+    int64:max_chunks = 65536i64; // up to 4 GiB cap
+    while (max_chunks > 0i64) decreases max_chunks {
+        max_chunks = max_chunks - 1i64;
+        Result<int64>:rr = sys(raw NR_READ_SYSCALL(), mfd, buf, cap);
+        if (rr.is_error) { read_ok = false; break; }
+        if (rr.value <= 0i64) { break; }
+        int64:got = rr.value;
+        drop list_reserve(@s.raw_bytes, got);
+        for (int64:i in 0i64...got) {
+            drop list_push(@s.raw_bytes, buf[i] =>! uint8);
+        }
+    }
+    dalloc(buf);
+    Result<NIL>:cm = close(mfd);
+    if (cm.is_error) { }
+    if (!read_ok) {
+        discard(raw diag_record(s, CLI_INPUT_READ, rel_path, ap));
+        pass false;
+    }
+    (<-out_off) = start_off;
+    (<-out_len) = s.raw_bytes.count - start_off;
+    pass true;
+};
+
+// Extract one archive member (if not already extracted) and resolve its symbols.
+pub func:extract_archive_member = bool(Session->:s, int64:arc_idx, int64:mem_idx) never fails {
+    Archive:arc = s.archives[arc_idx];
+    ArchiveMember:mem = s.archive_members[mem_idx];
+    if (mem.extracted) { pass true; }
+    mem.extracted = true;
+    s.archive_members[mem_idx] = mem;
+
+    int64:doff = mem.data_off;
+    int64:dlen = mem.data_len;
+    if (arc.is_thin) {
+        Place:ap = Place{ file: arc.path, member: mem.name, section: NO_STR,
+                          offset: 0i64 - 1i64, symbol: NO_STR };
+        if (!(raw load_thin_member_bytes(s, raw str_text(s, arc.dir), raw str_text(s, mem.name), ap, @doff, @dlen))) {
+            pass false;
+        }
+        mem.data_off = doff;
+        mem.data_len = dlen;
+        s.archive_members[mem_idx] = mem;
+    }
+
+    s.next_file_order = s.next_file_order + 1i64;
+    FileId:fid = raw read_elf_file(s, arc.path, mem.name, doff, dlen, s.next_file_order, false, false);
+    if (fid.i == 0i64) { pass false; }
+    drop resolve_object_symbols(s, fid);
+    pass true;
+};
+
+// Drain all pending archive extractions triggered by strong undefs meeting candidates.
+pub func:drain_archive_queue = bool(Session->:s) never fails {
+    // Repeat until fixed point: each extracted member can introduce new strong references.
+    int64:guard = s.archive_members.count + 4i64;
+    while (guard > 0i64) decreases guard {
+        guard = guard - 1i64;
+        bool:extracted_any = false;
+        int64:sc = s.symbols.count;
+        int64:i = 0i64;
+        while (i < sc) decreases sc - i {
+            Symbol:gs = s.symbols[i];
+            if (gs.cand_archive >= 0i64 && gs.cand_member >= 0i64 &&
+                (raw should_extract_archive(gs.refs, gs.def, true))) {
+                int64:ai = gs.cand_archive;
+                int64:mi = gs.cand_member;
+                if (!(raw extract_archive_member(s, ai, mi))) { pass false; }
+                extracted_any = true;
+                // Extraction may have grown s.symbols; continue scan cleanly.
+            }
+            i = i + 1i64;
+        }
+        if (!extracted_any) { break; }
+    }
+    pass true;
+};
+
+// Parse regular or thin archive, register symbol candidates, and handle --whole-archive.
+func:read_archive_file = bool(Session->:s, StrId:path_id, int64:data_off, int64:data_len,
+                              bool:is_thin, bool:whole_archive) never fails {
+    Place:ap = Place{ file: path_id, member: NO_STR, section: NO_STR,
+                      offset: 0i64 - 1i64, symbol: NO_STR };
+    BinCursor:cur = raw cursor_of(data_off, data_len);
+
+    int64:arc_idx = s.archives.count;
+    int64:first_member = s.archive_members.count;
+    string:dir_str = raw path_dirname(raw str_text(s, path_id));
+    StrId:dir_id = raw intern_str(s, dir_str);
+
+    // First pass over archive members: locate `/`, `/SYM64/`, `//` longname table, and member headers.
+    bool:has_sym32 = false;
+    bool:has_sym64 = false;
+    int64:sym_tbl_off = 0i64;
+    int64:sym_tbl_len = 0i64;
+    bool:has_strtab = false;
+    int64:str_tbl_off = 0i64;
+    int64:str_tbl_len = 0i64;
+
+    int64:pos = 8i64; // past 8-byte magic
+    int64:guard = (data_len / 60i64) + 4i64;
+    while (pos < data_len && guard > 0i64) decreases guard {
+        guard = guard - 1i64;
+        if ((pos + 60i64) > data_len) {
+            discard(raw diag_record(s, ARC_TRUNCATED, "truncated 60-byte archive member header", ap));
+            pass false;
+        }
+        // Check header magic `` `\n `` at bytes 58..59.
+        if (s.raw_bytes[data_off + pos + 58i64] != 96u8 || s.raw_bytes[data_off + pos + 59i64] != 10u8) {
+            discard(raw diag_record(s, ARC_BAD_HEADER, "archive member header missing '`\\n' trailer", ap));
+            pass false;
+        }
+        int64:msz = 0i64;
+        if (!(raw parse_ar_dec(s, data_off + pos + 48i64, 10i64, @msz)) || msz < 0i64) {
+            discard(raw diag_record(s, ARC_BAD_HEADER, "non-decimal archive member size field", ap));
+            pass false;
+        }
+
+        // Trim raw 16-byte member name (trailing spaces).
+        int64:nlen = 16i64;
+        while (nlen > 0i64 && s.raw_bytes[data_off + pos + nlen - 1i64] == 32u8) decreases nlen {
+            nlen = nlen - 1i64;
+        }
+        StrId:raw_mname = raw intern_raw(s, data_off + pos, nlen);
+        int64:payload_off = data_off + pos + 60i64;
+        int64:member_hdr_off = pos;
+
+        // Special members are always embedded (even in thin archives).
+        bool:is_sym_idx32 = raw str_eq_lit(s, raw_mname, "/");
+        bool:is_sym_idx64 = raw str_eq_lit(s, raw_mname, "/SYM64/");
+        bool:is_longnames = raw str_eq_lit(s, raw_mname, "//");
+        bool:is_bsd_sym = raw str_eq_lit(s, raw_mname, "__.SYMDEF") ||
+                          raw str_eq_lit(s, raw_mname, "__.SYMDEF SORTED");
+        if (is_bsd_sym) {
+            discard(raw diag_record(s, ARC_BSD_INDEX, "BSD __.SYMDEF archive index", ap));
+            pass false;
+        }
+
+        bool:payload_in_file = !is_thin || is_sym_idx32 || is_sym_idx64 || is_longnames;
+        if (payload_in_file) {
+            if (msz > (data_len - (pos + 60i64))) {
+                discard(raw diag_record(s, ARC_TRUNCATED, "archive member size exceeds archive file length", ap));
+                pass false;
+            }
+        }
+
+        if (is_sym_idx32) {
+            has_sym32 = true;
+            sym_tbl_off = pos + 60i64;
+            sym_tbl_len = msz;
+        } else if (is_sym_idx64) {
+            has_sym64 = true;
+            sym_tbl_off = pos + 60i64;
+            sym_tbl_len = msz;
+        } else if (is_longnames) {
+            has_strtab = true;
+            str_tbl_off = pos + 60i64;
+            str_tbl_len = msz;
+        } else {
+            // Normal object member: resolve GNU `/offset`, BSD `#1/len`, or plain `name/`.
+            StrId:mname = NO_STR;
+            int64:actual_doff = payload_off;
+            int64:actual_dlen = msz;
+
+            if (nlen >= 3i64 && s.raw_bytes[data_off + pos] == 35u8 &&
+                s.raw_bytes[data_off + pos + 1i64] == 49u8 && s.raw_bytes[data_off + pos + 2i64] == 47u8) {
+                // BSD #1/len extended name embedded at start of payload.
+                int64:ext_len = 0i64;
+                if (!(raw parse_ar_dec(s, data_off + pos + 3i64, nlen - 3i64, @ext_len)) || ext_len > msz) {
+                    discard(raw diag_record(s, ARC_BAD_HEADER, "invalid BSD #1/len extended member name", ap));
+                    pass false;
+                }
+                int64:trim_ext = ext_len;
+                while (trim_ext > 0i64 && s.raw_bytes[payload_off + trim_ext - 1i64] == 0u8) decreases trim_ext {
+                    trim_ext = trim_ext - 1i64;
+                }
+                mname = raw intern_raw(s, payload_off, trim_ext);
+                actual_doff = payload_off + ext_len;
+                actual_dlen = msz - ext_len;
+                if (raw str_eq_lit(s, mname, "__.SYMDEF") || raw str_eq_lit(s, mname, "__.SYMDEF SORTED")) {
+                    discard(raw diag_record(s, ARC_BSD_INDEX, "BSD __.SYMDEF archive index", ap));
+                    pass false;
+                }
+            } else if (nlen >= 2i64 && s.raw_bytes[data_off + pos] == 47u8) {
+                // GNU long name `/offset` pointing into `//` table.
+                int64:noff = 0i64;
+                if (!has_strtab || !(raw parse_ar_dec(s, data_off + pos + 1i64, nlen - 1i64, @noff)) ||
+                    noff >= str_tbl_len) {
+                    discard(raw diag_record(s, ARC_BAD_HEADER, "invalid GNU long-name offset", ap));
+                    pass false;
+                }
+                int64:ns = data_off + str_tbl_off + noff;
+                int64:nlim = data_off + str_tbl_off + str_tbl_len;
+                int64:np = ns;
+                while (np < nlim) decreases nlim - np {
+                    uint8:b = s.raw_bytes[np];
+                    if (b == 10u8) { break; }
+                    if (b == 47u8 && (np + 1i64) < nlim && s.raw_bytes[np + 1i64] == 10u8) { break; }
+                    np = np + 1i64;
+                }
+                mname = raw intern_raw(s, ns, np - ns);
+            } else {
+                // Plain name, strip trailing '/'.
+                int64:tl = nlen;
+                if (tl > 0i64 && s.raw_bytes[data_off + pos + tl - 1i64] == 47u8) { tl = tl - 1i64; }
+                mname = raw intern_raw(s, data_off + pos, tl);
+            }
+
+            if (is_thin) { actual_doff = 0i64 - 1i64; }
+            drop list_push(@s.archive_members, ArchiveMember{
+                archive_idx: arc_idx,
+                name: mname,
+                file_off: member_hdr_off,
+                data_off: actual_doff,
+                data_len: actual_dlen,
+                extracted: false
+            });
+        }
+
+        if (payload_in_file) {
+            pos = pos + 60i64 + msz;
+            if ((pos % 2i64) != 0i64) { pos = pos + 1i64; } // even offset alignment
+        } else {
+            pos = pos + 60i64; // thin archive non-special member has header only
+        }
+    }
+
+    int64:mem_count = s.archive_members.count - first_member;
+    s.next_file_order = s.next_file_order + 1i64;
+    drop list_push(@s.archives, Archive{
+        idx: arc_idx, path: path_id, dir: dir_id, is_thin: is_thin,
+        whole_archive: whole_archive, order: s.next_file_order,
+        first_member: first_member, member_count: mem_count
+    });
+
+    // Archive with object members and no symbol index is an error (doc 01 section 2.1).
+    if (mem_count > 0i64 && !has_sym32 && !has_sym64 && !whole_archive) {
+        discard(raw diag_record(s, ARC_NO_INDEX, "archive has object members but no '/' or '/SYM64/' symbol table", ap));
+        pass false;
+    }
+
+    // --whole-archive extracts every member immediately at this position.
+    if (whole_archive) {
+        for (int64:mi in first_member...(first_member + mem_count)) {
+            if (!(raw extract_archive_member(s, arc_idx, mi))) { pass false; }
+        }
+        pass true;
+    }
+
+    // Register symbol candidates from `/` (32-bit BE) or `/SYM64/` (64-bit BE).
+    if (has_sym32 || has_sym64) {
+        int64:ent_sz = is (has_sym64) : 8i64 : 4i64;
+        if (sym_tbl_len < ent_sz) {
+            discard(raw diag_record(s, ARC_TRUNCATED, "archive symbol table shorter than count field", ap));
+            pass false;
+        }
+        Result<BinCursor>:r_sc = cur_sub(cur, sym_tbl_off =>! uint64, sym_tbl_len =>! uint64);
+        if (r_sc.is_error) {
+            discard(raw diag_record(s, ARC_TRUNCATED, "archive symbol table out of bounds", ap));
+            pass false;
+        }
+        BinCursor:sc = r_sc.value;
+        uint64:nsyms = 0u64;
+        if (has_sym64) {
+            Result<uint64>:rn64 = cur_u64_be(s, sc, 0u64);
+            if (rn64.is_error) { pass false; }
+            nsyms = rn64.value;
+        } else {
+            Result<uint32>:rn32 = cur_u32_be(s, sc, 0u64);
+            if (rn32.is_error) { pass false; }
+            nsyms = rn32.value => uint64;
+        }
+        Result<NIL>:ok_tbl = cur_check_table(sc, ent_sz =>! uint64, nsyms, ent_sz =>! uint64);
+        if (ok_tbl.is_error) {
+            discard(raw diag_record(s, ARC_TRUNCATED, "archive symbol offset table out of bounds", ap));
+            pass false;
+        }
+        uint64:str_pos = (ent_sz =>! uint64) + (nsyms * (ent_sz =>! uint64));
+        int64:ncnt = nsyms =>! int64;
+        int64:si = 0i64;
+        while (si < ncnt) decreases ncnt - si {
+            uint64:moff = 0u64;
+            uint64:eoff = (ent_sz =>! uint64) + ((si =>! uint64) * (ent_sz =>! uint64));
+            if (has_sym64) {
+                Result<uint64>:rm = cur_u64_be(s, sc, eoff);
+                if (rm.is_error) { pass false; }
+                moff = rm.value;
+            } else {
+                Result<uint32>:rm = cur_u32_be(s, sc, eoff);
+                if (rm.is_error) { pass false; }
+                moff = rm.value => uint64;
+            }
+            Result<StrId>:rnm = cur_intern_cstr(s, sc, str_pos);
+            if (rnm.is_error) {
+                discard(raw diag_record(s, ARC_TRUNCATED, "archive symbol name table truncated", ap));
+                pass false;
+            }
+            StrId:sname = rnm.value;
+            str_pos = str_pos + ((raw str_len(s, sname)) =>! uint64) + 1u64;
+
+            // Find matching ArchiveMember by file_off.
+            int64:match_mi = 0i64 - 1i64;
+            int64:moff_i = moff =>! int64;
+            for (int64:mi in first_member...(first_member + mem_count)) {
+                if (s.archive_members[mi].file_off == moff_i) { match_mi = mi; break; }
+            }
+            if (match_mi >= 0i64) {
+                SymId:sid = raw sym_get_or_create(s, sname);
+                Symbol:gs = s.symbols[sid.i - 1i64];
+                if (gs.cand_archive < 0i64) {
+                    gs.cand_archive = arc_idx;
+                    gs.cand_member = match_mi;
+                    s.symbols[sid.i - 1i64] = gs;
+                } else if (s.opts.warn_dup_archive) {
+                    Place:dp = Place{ file: path_id, member: s.archive_members[match_mi].name,
+                                      section: NO_STR, offset: 0i64 - 1i64, symbol: sname };
+                    discard(raw diag_record(s, ARC_DUP_MEMBER, raw str_text(s, sname), dp));
+                }
+            }
+            si = si + 1i64;
+        }
+    }
+
+    pass raw drain_archive_queue(s);
+};
+
+// Unified input loader: dispatches ELF, archive, thin archive, or implicit script
+// (up to nesting depth 16, detecting script self-inclusion cycles).
+pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
+                                bool:as_needed, bool:whole_archive, bool:bstatic,
+                                int64:depth) decreases depth never fails {
+    if (depth <= 0i64) {
+        discard(raw diag_simple(s, SCR_DEPTH, path));
+        pass false;
+    }
+    int64:off = 0i64;
+    int64:len = 0i64;
+    if (!(raw load_file_bytes(s, path, @off, @len))) { pass false; }
+    StrId:path_sid = raw intern_str(s, path);
+
+    if (raw has_elf_magic(s, off, len)) {
+        s.next_file_order = s.next_file_order + 1i64;
+        FileId:fid = raw read_elf_file(s, path_sid, NO_STR, off, len, s.next_file_order, from_dash_l, as_needed);
+        if (fid.i == 0i64) { pass false; }
+        InputFile:f = s.files[fid.i - 1i64];
+        if (f.kind == InputFileKind.ObjFile) {
+            drop resolve_object_symbols(s, fid);
+        } else if (f.kind == InputFileKind.SharedFile) {
+            drop resolve_shared_symbols(s, fid);
+        }
+        pass raw drain_archive_queue(s);
+    }
+
+    if (raw is_regular_archive(s, off, len)) {
+        pass raw read_archive_file(s, path_sid, off, len, false, whole_archive);
+    }
+    if (raw is_thin_archive(s, off, len)) {
+        pass raw read_archive_file(s, path_sid, off, len, true, whole_archive);
+    }
+
+    // Otherwise parse as implicit linker script (doc 01 section 3.1).
+    for (int64:si in 0i64...s.script_stack.count) {
+        if (s.script_stack[si].i == path_sid.i) {
+            Place:cp = Place{ file: path_sid, member: NO_STR, section: NO_STR,
+                              offset: 0i64 - 1i64, symbol: NO_STR };
+            discard(raw diag_record(s, SCR_CYCLE, path, cp));
+            pass false;
+        }
+    }
+    if (s.script_stack.count >= 16i64) {
+        Place:dp = Place{ file: path_sid, member: NO_STR, section: NO_STR,
+                          offset: 0i64 - 1i64, symbol: NO_STR };
+        discard(raw diag_record(s, SCR_DEPTH, path, dp));
+        pass false;
+    }
+
+    // Copy script bytes into an owned string for lexing.
+    wild int8->:sbuf = alloc(len + 1i64);
+    for (int64:bi in 0i64...len) { sbuf[bi] = s.raw_bytes[off + bi] =>! int8; }
+    string:src = string_concat(string_from_bytes(sbuf, len), "");
+    dalloc(sbuf);
+
+    List<ImplicitItem>:items = raw list_init::<ImplicitItem>(8i64);
+    if (!(raw parse_implicit_script(s, path, src, as_needed, @items))) {
+        pass false;
+    }
+
+    drop list_push(@s.script_stack, path_sid);
+    bool:ok = true;
+    for (int64:ii in 0i64...items.count) {
+        ImplicitItem:it = items[ii];
+        string:vstr = raw str_text(s, it.value);
+        string:resolved = "";
+        if (it.is_lib) {
+            resolved = raw resolve_library(s, vstr, false, bstatic);
+        } else {
+            resolved = raw resolve_script_file(s, path, vstr);
+        }
+        if (resolved.len == 0i64) {
+            discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, vstr));
+            ok = false;
+            break;
+        }
+        if (!(raw load_input_path(s, resolved, it.is_lib, it.as_needed, whole_archive, bstatic, depth - 1i64))) {
+            ok = false;
+            break;
+        }
+    }
+    discard(raw list_pop(@s.script_stack));
+    pass ok;
+};

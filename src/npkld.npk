@@ -10,6 +10,7 @@
 mod:npkld;
 
 use "../.nitpick/lib/nio.npk".*;
+use "../.nitpick/lib/nfs.npk".*;
 use "./contracts/handles.npk".*;
 use "./contracts/elf64_spec.npk".*;
 use "./contracts/diag_catalog.npk".*;
@@ -19,10 +20,30 @@ use "./resolve/intern.npk".*;
 use "./io/cursor.npk".*;
 use "./io/diag_json.npk".*;
 use "./driver/cli.npk".*;
+use "./driver/search_paths.npk".*;
 use "./input/elf_reader.npk".*;
+use "./input/eh_split.npk".*;
+use "./input/linker_script.npk".*;
+use "./input/archive.npk".*;
+use "./input/version_script.npk".*;
 use "./resolve/symtab.npk".*;
 use "./layout/segments.npk".*;
 use "./emit/writer.npk".*;
+
+func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) {
+        discard(raw diag_simple(s, CLI_INPUT_READ, path));
+        pass false;
+    }
+    Result<string>:r = read_file(cp.value);
+    if (r.is_error) {
+        discard(raw diag_simple(s, CLI_INPUT_READ, path));
+        pass false;
+    }
+    (<-out) = move(r.value);
+    pass true;
+};
 
 func:main = int32(cstring[]:argv) {
     Session:s = raw session_init();
@@ -37,32 +58,82 @@ func:main = int32(cstring[]:argv) {
         exit EXIT_USAGE;
     }
 
-    // Load all input objects.
-    int64:order = 0i64;
-    for (int64:ii in 0i64...s.opts.inputs.count) {
-        InputArg:ia = s.opts.inputs[ii];
-        if (ia.kind != InputArgKind.ArgPath) {
-            discard(raw diag_simple(@s, CLI_LIB_NOT_FOUND, raw str_text(@s, ia.value)));
+    // Parse optional -T linker script, --version-script, and --dynamic-list.
+    if (s.opts.script_file.len > 0i64) {
+        string:stxt = "";
+        if (!(raw read_text_file(@s, s.opts.script_file, @stxt))) {
             drop flush_diagnostics(@s, EXIT_USAGE);
             exit EXIT_USAGE;
         }
-        string:path = raw str_text(@s, ia.value);
-        int64:off = 0i64;
-        int64:len = 0i64;
-        if (!(raw load_file_bytes(@s, path, @off, @len))) {
-            drop flush_diagnostics(@s, EXIT_USAGE);
-            exit EXIT_USAGE;
-        }
-        order = order + 1i64;
-        FileId:fid = raw read_elf_object(@s, ia.value, NO_STR, off, len, order);
-        if (fid.i == 0i64) {
+        if (!(raw parse_t_script(@s, s.opts.script_file, stxt))) {
             drop flush_diagnostics(@s, EXIT_LINK);
             exit EXIT_LINK;
         }
-        drop resolve_object_symbols(@s, fid);
+        if (s.script_entry.i > 0i64) {
+            s.opts.entry = raw str_text(@s, s.script_entry);
+        }
+    }
+    if (s.opts.version_script.len > 0i64) {
+        string:vtxt = "";
+        if (!(raw read_text_file(@s, s.opts.version_script, @vtxt))) {
+            drop flush_diagnostics(@s, EXIT_USAGE);
+            exit EXIT_USAGE;
+        }
+        if (!(raw parse_version_script_text(@s, vtxt, s.opts.version_script))) {
+            drop flush_diagnostics(@s, EXIT_LINK);
+            exit EXIT_LINK;
+        }
+    }
+    if (s.opts.dynamic_list.len > 0i64) {
+        string:dtxt = "";
+        if (!(raw read_text_file(@s, s.opts.dynamic_list, @dtxt))) {
+            drop flush_diagnostics(@s, EXIT_USAGE);
+            exit EXIT_USAGE;
+        }
+        if (!(raw parse_dynamic_list_text(@s, dtxt, s.opts.dynamic_list))) {
+            drop flush_diagnostics(@s, EXIT_LINK);
+            exit EXIT_LINK;
+        }
+    }
+
+    // Seed -u / --require-defined before reading inputs so archives extract immediately.
+    drop seed_cli_undefs(@s);
+
+    // Load all CLI inputs through unified archive/ELF/script dispatcher.
+    for (int64:ii in 0i64...s.opts.inputs.count) {
+        InputArg:ia = s.opts.inputs[ii];
+        string:val = raw str_text(@s, ia.value);
+        string:path = "";
+        bool:from_l = false;
+        if (ia.kind == InputArgKind.ArgPath) {
+            path = raw str_copy(val);
+        } else {
+            from_l = true;
+            bool:exact = (ia.kind == InputArgKind.ArgLibFile);
+            path = raw resolve_library(@s, val, exact, ia.bstatic);
+            if (path.len == 0i64) {
+                discard(raw diag_simple(@s, CLI_LIB_NOT_FOUND, val));
+                drop flush_diagnostics(@s, EXIT_LINK);
+                exit EXIT_LINK;
+            }
+        }
+        if (!(raw load_input_path(@s, path, from_l, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64))) {
+            int32:ec = EXIT_LINK;
+            if (s.fatal_count > 0i64 && s.error_count == 0i64) { ec = EXIT_USAGE; }
+            drop flush_diagnostics(@s, ec);
+            exit ec;
+        }
     }
 
     if (s.error_count > 0i64 || s.fatal_count > 0i64) {
+        int32:ec = EXIT_LINK;
+        if (s.fatal_count > 0i64 && s.error_count == 0i64) { ec = EXIT_USAGE; }
+        drop flush_diagnostics(@s, ec);
+        exit ec;
+    }
+
+    // Split .eh_frame sections into CIE/FDE records (WP-10).
+    if (!(raw split_all_eh_frames(@s))) {
         drop flush_diagnostics(@s, EXIT_LINK);
         exit EXIT_LINK;
     }
@@ -90,6 +161,10 @@ func:failsafe = int32(Error:e) {
     pick (e) {
         (cursor.ECursorBounds)   { exit EXIT_DEFECT; },
         (cursor.ECursorOverflow) { exit EXIT_DEFECT; },
+        (nfs.EFsPath)            { exit EXIT_DEFECT; },
+        (nfs.EFsIndex)           { exit EXIT_DEFECT; },
+        (nfs.EFsRecord)          { exit EXIT_DEFECT; },
+        (BadPath)                { exit EXIT_DEFECT; },
         (RequiresViolated)       { exit EXIT_DEFECT; },
         (EnsuresViolated)        { exit EXIT_DEFECT; },
         (IntOverflow)            { exit EXIT_DEFECT; },

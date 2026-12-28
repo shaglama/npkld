@@ -290,3 +290,162 @@ pub struct:EhFde = {
     uint64:out_offset;
     uint64:resolved_pc;
 };
+
+// Archive metadata & lazy member tracking (WP-12, PORT-05).
+#[derive(Copy)]
+pub struct:ArchiveMember = {
+    int64:archive_idx;
+    StrId:name;
+    int64:file_off;      // offset of member header inside archive raw_bytes
+    int64:data_off;      // offset of member payload in Session.raw_bytes (or -1 for unextracted thin)
+    int64:data_len;
+    bool:extracted;
+};
+
+#[derive(Copy)]
+pub struct:Archive = {
+    int64:idx;
+    StrId:path;
+    StrId:dir;           // directory containing the archive (for thin archives)
+    bool:is_thin;
+    bool:whole_archive;
+    int64:order;
+    int64:first_member;
+    int64:member_count;
+};
+
+// Shared library symbol-version definition entry (from .gnu.version_d).
+#[derive(Copy)]
+pub struct:SharedVerDef = {
+    FileId:file;
+    uint16:ndx;
+    StrId:name;
+    uint32:hash;
+};
+
+// Version script node & pattern rule (WP-13).
+#[derive(Copy)]
+pub struct:VerNode = {
+    int64:idx;
+    StrId:name;          // NO_STR for anonymous version script
+    StrId:parent;        // parent version name, or NO_STR
+    int64:first_rule;
+    int64:rule_count;
+    uint16:out_ndx;      // assigned 2..N in output .gnu.version_d
+};
+
+#[derive(Copy)]
+pub struct:VerRule = {
+    StrId:pattern;
+    bool:is_local;       // true for local:, false for global:
+    bool:is_exact;       // no *, ?, or [
+    bool:is_star;        // pattern is literally "*"
+    int64:node_idx;
+};
+
+// Linker script (-T) flat AST (WP-11, WP-25).
+#[derive(Copy)]
+pub enum:ScrExprKind = {
+    ExprNum;
+    ExprDot;
+    ExprSym;
+    ExprNeg;
+    ExprBitNot;
+    ExprLogNot;
+    ExprAdd;
+    ExprSub;
+    ExprMul;
+    ExprDiv;
+    ExprMod;
+    ExprBitAnd;
+    ExprBitOr;
+    ExprBitXor;
+    ExprShl;
+    ExprShr;
+    ExprEq;
+    ExprNe;
+    ExprLt;
+    ExprLe;
+    ExprGt;
+    ExprGe;
+    ExprLogAnd;
+    ExprLogOr;
+    ExprTernary;
+    ExprAlign1;          // ALIGN(n)
+    ExprAlign2;          // ALIGN(x, n)
+    ExprAddr;            // ADDR(sec)
+    ExprLoadAddr;        // LOADADDR(sec)
+    ExprSizeof;          // SIZEOF(sec)
+    ExprOrigin;          // ORIGIN(region)
+    ExprLength;          // LENGTH(region)
+    ExprMax;             // MAX(a, b)
+    ExprMin;             // MIN(a, b)
+    ExprDefined;         // DEFINED(sym)
+};
+
+#[derive(Copy)]
+pub struct:ScrExpr = {
+    ScrExprKind:kind;
+    uint64:num;
+    StrId:name;
+    int64:a;             // child expr index (-1 if none)
+    int64:b;
+    int64:c;
+};
+
+#[derive(Copy)]
+pub struct:ScrMemory = {
+    StrId:name;
+    uint32:attrs;        // PF_R/PF_W/PF_X
+    int64:origin_expr;
+    int64:length_expr;
+    uint64:origin;
+    uint64:length;
+    uint64:used;
+};
+
+#[derive(Copy)]
+pub enum:ScrItemKind = {
+    ItemAssign;          // sym = expr; (or . = expr;)
+    ItemAssignAdd;       // . += expr;
+    ItemProvide;         // PROVIDE(sym = expr);
+    ItemProvideHidden;   // PROVIDE_HIDDEN(sym = expr);
+    ItemAssert;          // ASSERT(expr, "msg");
+    ItemInputPat;        // *(pat...) or file(pat...)
+    ItemDataVal;         // BYTE/SHORT/LONG/QUAD(expr)
+};
+
+#[derive(Copy)]
+pub struct:ScrItem = {
+    ScrItemKind:kind;
+    StrId:sym_or_file;   // symbol name, file glob ("*" for all), or assert msg
+    StrId:sec_pat;       // section glob pattern
+    int64:expr;          // expression index
+    int64:data_width;    // 1, 2, 4, 8 for ItemDataVal
+    bool:keep;           // wrapped in KEEP(...)
+    bool:sort_name;      // SORT_BY_NAME
+    bool:sort_init_prio; // SORT_BY_INIT_PRIORITY
+};
+
+#[derive(Copy)]
+pub struct:ScrOutSec = {
+    StrId:name;
+    bool:is_discard;     // /DISCARD/
+    bool:is_noload;      // (NOLOAD)
+    int64:addr_expr;     // -1 if none
+    int64:at_expr;       // -1 if none
+    int64:align_expr;    // -1 if none
+    StrId:region;        // >region, or NO_STR
+    StrId:lma_region;    // AT>region, or NO_STR
+    bool:has_fill;
+    uint32:fill_val;
+    int64:first_item;
+    int64:item_count;
+};
+
+#[derive(Copy)]
+pub struct:ScrTopStmt = {
+    bool:is_out_sec;     // true -> out_sec_idx, false -> item_idx (assignment/assert)
+    int64:idx;
+};
+

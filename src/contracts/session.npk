@@ -152,6 +152,23 @@ pub struct:Session = {
     List<DynReloc>:dyn_relocs;
     List<EhCie>:eh_cies;
     List<EhFde>:eh_fdes;
+    bool:eh_fallback_raw;
+    // Archives, shared versions, version scripts, and -T linker scripts
+    List<Archive>:archives;
+    List<ArchiveMember>:archive_members;
+    List<SharedVerDef>:shared_verdefs;
+    List<VerNode>:ver_nodes;
+    List<VerRule>:ver_rules;
+    List<StrId>:dyn_list_syms;
+    bool:has_script;
+    StrId:script_entry;
+    List<ScrExpr>:scr_exprs;
+    List<ScrMemory>:scr_memories;
+    List<ScrItem>:scr_items;
+    List<ScrOutSec>:scr_out_secs;
+    List<ScrTopStmt>:scr_stmts;
+    List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
+    int64:next_file_order;
     SlotPlan:slot_plan;
     // Diagnostics
     List<Diag>:diags;
@@ -256,6 +273,22 @@ pub func:session_init = Session() never fails {
         dyn_relocs: raw list_init::<DynReloc>(16i64),
         eh_cies: raw list_init::<EhCie>(8i64),
         eh_fdes: raw list_init::<EhFde>(16i64),
+        eh_fallback_raw: false,
+        archives: raw list_init::<Archive>(8i64),
+        archive_members: raw list_init::<ArchiveMember>(32i64),
+        shared_verdefs: raw list_init::<SharedVerDef>(16i64),
+        ver_nodes: raw list_init::<VerNode>(8i64),
+        ver_rules: raw list_init::<VerRule>(16i64),
+        dyn_list_syms: raw list_init::<StrId>(8i64),
+        has_script: false,
+        script_entry: NO_STR,
+        scr_exprs: raw list_init::<ScrExpr>(32i64),
+        scr_memories: raw list_init::<ScrMemory>(8i64),
+        scr_items: raw list_init::<ScrItem>(32i64),
+        scr_out_secs: raw list_init::<ScrOutSec>(16i64),
+        scr_stmts: raw list_init::<ScrTopStmt>(16i64),
+        script_stack: raw list_init::<StrId>(16i64),
+        next_file_order: 0i64,
         slot_plan: raw slot_plan_empty(),
         diags: raw list_init::<Diag>(16i64),
         related_places: raw list_init::<RelatedPlace>(16i64),

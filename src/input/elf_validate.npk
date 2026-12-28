@@ -1,0 +1,132 @@
+// ELF64 header, extended section numbering (SHN_XINDEX), and section-table
+// bounds validator (plan doc 01 section 1.1 & doc 05 WP-08).
+
+mod:elf_validate;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+
+#[derive(Copy)]
+pub struct:ValidatedElfHdr = {
+    bool:ok;
+    uint16:e_type;
+    uint64:shoff;
+    uint64:shnum;
+    uint64:shstrndx;
+    BinCursor:shstr_cur;
+};
+
+func:bad_hdr = ValidatedElfHdr() pure never fails {
+    pass ValidatedElfHdr{
+        ok: false, e_type: 0u16, shoff: 0u64, shnum: 0u64, shstrndx: 0u64,
+        shstr_cur: BinCursor{ base: 0i64, len: 0i64 }
+    };
+};
+
+func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
+    relay cur_check(cur, 0u64, 64u64);
+    uint8:m0 = relay cur_u8(s, cur, 0u64);
+    uint8:m1 = relay cur_u8(s, cur, 1u64);
+    uint8:m2 = relay cur_u8(s, cur, 2u64);
+    uint8:m3 = relay cur_u8(s, cur, 3u64);
+    if (m0 != ELFMAG0 || m1 != ELFMAG1 || m2 != ELFMAG2 || m3 != ELFMAG3) {
+        discard(raw diag_record(s, ELF_BAD_MAGIC, "missing \\x7fELF magic", fp));
+        pass raw bad_hdr();
+    }
+    uint8:e_class  = relay cur_u8(s, cur, 4u64);
+    uint8:e_data   = relay cur_u8(s, cur, 5u64);
+    uint8:e_iver   = relay cur_u8(s, cur, 6u64);
+    uint16:e_type  = relay cur_u16(s, cur, 16u64);
+    uint16:e_mach  = relay cur_u16(s, cur, 18u64);
+    uint32:e_ver   = relay cur_u32(s, cur, 20u64);
+    uint64:shoff   = relay cur_u64(s, cur, 40u64);
+    uint16:e_ehsz  = relay cur_u16(s, cur, 52u64);
+    uint16:e_shesz = relay cur_u16(s, cur, 58u64);
+    uint16:e_shnum = relay cur_u16(s, cur, 60u64);
+    uint16:e_shstr = relay cur_u16(s, cur, 62u64);
+
+    if (e_class != ELFCLASS64) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "ei_class must be ELFCLASS64 (2)", fp));
+        pass raw bad_hdr();
+    }
+    if (e_data != ELFDATA2LSB) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "ei_data must be ELFDATA2LSB (1)", fp));
+        pass raw bad_hdr();
+    }
+    if (e_iver != EV_CURRENT) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "ei_version must be EV_CURRENT (1)", fp));
+        pass raw bad_hdr();
+    }
+    if (e_ver != 1u32) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "e_version must be 1", fp));
+        pass raw bad_hdr();
+    }
+    if (e_mach != EM_X86_64) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "e_machine must be EM_X86_64 (62)", fp));
+        pass raw bad_hdr();
+    }
+    if (e_type != ET_REL && e_type != ET_DYN) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "e_type must be ET_REL or ET_DYN", fp));
+        pass raw bad_hdr();
+    }
+    if (e_ehsz != ELF64_EHDR_SIZE) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "e_ehsize must be 64", fp));
+        pass raw bad_hdr();
+    }
+    if (e_shesz != ELF64_SHDR_SIZE) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, "e_shentsize must be 64", fp));
+        pass raw bad_hdr();
+    }
+    if (shoff == 0u64) {
+        discard(raw diag_record(s, ELF_NO_SECTIONS, "e_shoff is 0 (stripped section headers are refused)", fp));
+        pass raw bad_hdr();
+    }
+
+    relay cur_check(cur, shoff, 64u64);
+    uint64:shnum = e_shnum => uint64;
+    if (shnum == 0u64) {
+        uint64:sh0_sz = relay cur_u64(s, cur, shoff + 32u64);
+        if (sh0_sz == 0u64) {
+            discard(raw diag_record(s, ELF_BAD_SHNDX, "e_shnum is 0 while shdr[0].sh_size is 0", fp));
+            pass raw bad_hdr();
+        }
+        shnum = sh0_sz;
+    }
+    uint64:shstrndx = e_shstr => uint64;
+    if (shstrndx == (SHN_XINDEX => uint64)) {
+        uint32:sh0_lk = relay cur_u32(s, cur, shoff + 40u64);
+        shstrndx = sh0_lk => uint64;
+    }
+    if (shstrndx >= shnum) {
+        discard(raw diag_record(s, ELF_BAD_SHNDX, "e_shstrndx past last section", fp));
+        pass raw bad_hdr();
+    }
+    relay cur_check_table(cur, shoff, shnum, 64u64);
+
+    uint64:shstr_hdr = shoff + (shstrndx * 64u64);
+    uint64:shstr_off = relay cur_u64(s, cur, shstr_hdr + 24u64);
+    uint64:shstr_sz  = relay cur_u64(s, cur, shstr_hdr + 32u64);
+    BinCursor:shstr_cur = relay cur_sub(cur, shstr_off, shstr_sz);
+
+    pass ValidatedElfHdr{
+        ok: true,
+        e_type: e_type,
+        shoff: shoff,
+        shnum: shnum,
+        shstrndx: shstrndx,
+        shstr_cur: shstr_cur
+    };
+};
+
+pub func:validate_elf64_header = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) never fails {
+    Result<ValidatedElfHdr>:r = validate_inner(s, cur, fp);
+    if (r.is_error) {
+        discard(raw diag_record(s, ELF_TRUNCATED, "ELF64 header or section header table out of bounds", fp));
+        pass raw bad_hdr();
+    }
+    pass r.value;
+};

@@ -60,6 +60,7 @@ func:apply_z_opt = bool(Session->:s, string:arg) never fails {
     if (raw str_eq(arg, "text")) { pass true; } // -z text is always on
     if (raw str_eq(arg, "defs")) { s.opts.z_defs = true; pass true; }
     if (raw str_eq(arg, "undefs")) { s.opts.z_defs = false; pass true; }
+    if (raw str_eq(arg, "muldefs")) { s.opts.z_muldefs = true; pass true; }
     if (raw str_eq(arg, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass true; }
     if (raw str_eq(arg, "nodelete")) { s.opts.z_nodelete = true; pass true; }
     if (raw str_eq(arg, "start-stop-gc")) { s.opts.start_stop_gc = true; pass true; }
@@ -182,6 +183,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:args) never fails {
         if (raw str_eq(a, "--enable-new-dtags")) { s.opts.disable_new_dtags = false; continue; }
         if (raw str_eq(a, "--warn-backrefs")) { s.opts.warn_backrefs = true; continue; }
         if (raw str_eq(a, "--no-undefined")) { s.opts.z_defs = true; continue; }
+        if (raw str_eq(a, "--allow-multiple-definition")) { s.opts.z_muldefs = true; continue; }
         if (raw str_eq(a, "--undefined-version")) { continue; } // accepted for lld compatibility (npkcee TOOLS.md)
         if (raw str_eq(a, "--build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; continue; }
         if (raw str_eq(a, "--json-diag")) { s.opts.json_diag = true; continue; }

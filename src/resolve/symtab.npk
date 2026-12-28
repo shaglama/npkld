@@ -263,10 +263,12 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
                     if (isym.value > gs.def_align) { gs.def_align = isym.value; }
                 },
                 (DefOutcome.DuplicateError) {
-                    Place:p_new = raw sym_place(s, fid, isym.sec, isym.name);
-                    Place:p_old = raw sym_place(s, gs.def_file, gs.def_sec, isym.name);
-                    DiagId:did = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name), p_new);
-                    drop diag_add_related(s, did, "previous definition", p_old);
+                    if (!s.opts.z_muldefs) {
+                        Place:p_new = raw sym_place(s, fid, isym.sec, isym.name);
+                        Place:p_old = raw sym_place(s, gs.def_file, gs.def_sec, isym.name);
+                        DiagId:did = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name), p_new);
+                        drop diag_add_related(s, did, "previous definition", p_old);
+                    }
                 },
                 (DefOutcome.Keep) { }
             }

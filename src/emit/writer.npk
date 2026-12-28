@@ -54,6 +54,9 @@ func:emit_shdr = NIL(List<uint8>->:out, uint32:name, uint32:typ, uint64:flags,
 
 // Atomically write `img` to `path` (beside final name + rename) with mode `mode`.
 pub func:write_file_atomic = bool(Session->:s, string:path, List<uint8>->:img, int64:mode) never fails {
+    if (raw str_eq(path, "/dev/null")) {
+        pass true;
+    }
     Result<int64>:rpid = sys(raw SYS_GETPID());
     int64:pid_num = 0i64;
     if (!rpid.is_error) { pid_num = rpid.value; }

@@ -101,6 +101,7 @@ pub struct:Options = {
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
     bool:z_defs;                // -z defs / --no-undefined
+    bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
     bool:z_nodelete;            // -z nodelete
     bool:bsymbolic;             // -Bsymbolic
@@ -216,6 +217,7 @@ pub func:options_default = Options() never fails {
         bind_now: true,
         execstack: false,
         z_defs: false,
+        z_muldefs: false,
         z_nocopyreloc: false,
         z_nodelete: false,
         bsymbolic: false,

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Stage 1 Gate Runner: AT-03, AT-04, AT-05, AT-06, AT-07 (plan doc 05 section 3)."""
+import json
 import struct
 import subprocess
 import sys
@@ -201,56 +202,45 @@ def test_at03(td: Path):
     r = run([str(UNITS)])
     assert "AT-03" in r.stdout, r.stdout
 
-    # 2. 30 invalid CLI invocations refused with exit code 2 and valid DiagnosticReportV1 JSON
-    bad_clilists = [
-        [],
-        ["--unknown-flag", "a.o"],
-        ["-Z"],
-        ["-o"],
-        ["-m"],
-        ["-m", "elf_i386", "a.o"],
-        ["-melf_i386", "a.o"],
-        ["-e"],
-        ["-dynamic-linker"],
-        ["--hash-style"],
-        ["--hash-style=fast", "a.o"],
-        ["--pack-dyn-relocs=android", "a.o"],
-        ["-L"],
-        ["-l"],
-        ["-z"],
-        ["-z", "notext", "a.o"],
-        ["-z", "cet-report", "a.o"],
-        ["-z", "cet-report=maybe", "a.o"],
-        ["--sort-section=size", "a.o"],
-        ["-z", "bogus-z", "a.o"],
-        ["-z", "max-page-size=3000", "a.o"],
-        ["-soname"],
-        ["-rpath"],
-        ["-u"],
-        ["--require-defined"],
-        ["-T"],
-        ["--oformat=srec", "a.o"],
-        ["--build-id=uuid", "a.o"],
-        ["--build-id=bogus", "a.o"],
-        ["-shared", "-pie", "a.o"],
-        ["--defsym", "a.o"],
-        ["--pop-state", "a.o"],
-        ["-r", "a.o"],
-    ]
-    assert len(bad_clilists) >= 30
-    diags_to_validate = []
-    for idx, args in enumerate(bad_clilists):
-        jf = td / f"cli_bad_{idx}.json"
-        res = run([str(NPKLD), f"--json-diag={jf}"] + args, check=False)
-        assert res.returncode == 2, f"bad CLI #{idx} ({args}): got exit {res.returncode}, want 2; stderr={res.stderr}"
-        diags_to_validate.append(jf)
+    # 2. Command lines that are refused, by the code that says why. All of them exit with 2 and write
+    # a valid report. a.o is there and can be linked, so that nothing else is wrong with them.
+    refused = {
+        "NPKLD-CLI-001": [
+            ["-o"], ["-m"], ["-e"], ["-dynamic-linker"], ["--hash-style"], ["-L"], ["-l"], ["-z"], ["-soname"],
+            ["-rpath"], ["-u"], ["--require-defined"], ["-T"], ["--defsym", "a.o"], ["--pop-state", "a.o"],
+            ["-z", "max-page-size=3000", "a.o"],
+        ],
+        "NPKLD-CLI-002": [
+            ["--unknown-flag", "a.o"], ["-Z", "a.o"], ["-z", "bogus-z", "a.o"], ["-z", "cet-report", "a.o"],
+            ["-z", "cet-report=maybe", "a.o"], ["--hash-style=fast", "a.o"], ["--sort-section=size", "a.o"],
+            ["--build-id=bogus", "a.o"],
+        ],
+        "NPKLD-CLI-003": [
+            ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["-z", "notext", "a.o"], ["--oformat=srec", "a.o"],
+            ["--pack-dyn-relocs=android", "a.o"], ["--build-id=uuid", "a.o"],
+        ],
+        "NPKLD-CLI-006": [[], ["-static"]],
+        "NPKLD-CLI-007": [["-shared", "-pie", "a.o"], ["-r", "-shared", "a.o"]],
+    }
+    source = td / "a.s"
+    source.write_text(".globl _start\n_start: ret\n.section .note.GNU-stack,\"\",@progbits\n")
+    run([str(LLVM_BIN / "clang"), "-c", str(source), "-o", str(td / "a.o")])
+    run([str(NPKLD), "-o", "a", "a.o"], cwd=td)
+    reports = []
+    for code, args in [(code, args) for code, lines in refused.items() for args in lines]:
+        report = td / f"refused_{len(reports)}.json"
+        res = run([str(NPKLD), f"--json-diag={report}"] + args, check=False, cwd=td)
+        found = [d["code"] for d in json.loads(report.read_text())["diagnostics"]]
+        assert res.returncode == 2 and found == [code], f"{args}: exit code {res.returncode} and {found}, not 2 and {code}"
+        assert not (td / "a.out").exists(), f"{args}: there is a file all the same"
+        reports.append(report)
 
     run([
         python_with_jsonschema(), "-c",
         "import json, sys, jsonschema; s=json.load(open('roadmap/plan/npkld-contracts.schema.json')); "
         "[jsonschema.validate(json.load(open(p)), s) for p in sys.argv[1:]]",
-    ] + [str(p) for p in diags_to_validate], cwd=ROOT)
-    print(f"AT-03 pass: npkcee/Nitpick CLI lists + {len(bad_clilists)} invalid CLI refusals (schema-validated)")
+    ] + [str(p) for p in reports], cwd=ROOT)
+    print(f"AT-03 pass: npkcee/Nitpick CLI lists + {len(reports)} invalid CLI refusals (schema-validated)")
 
 
 def test_at04(td: Path):

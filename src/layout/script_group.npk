@@ -426,6 +426,19 @@ func:number_out_secs = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// What a pattern takes, and the orphans of a section, are sorted each by itself.
+func:sort_linked = NIL(Session->:s) never fails {
+    if (!s.has_linked) { pass NIL; }
+    List<int64>:places = raw member_places(s);
+    for (int64:i in 0i64...s.script.items.count) {
+        drop sort_by_link(s, @places, s.script.items[i].first_member, s.script.items[i].member_count);
+    }
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        drop sort_by_link(s, @places, s.script.out_secs[k].first_tail, s.script.out_secs[k].tail_count);
+    }
+    pass NIL;
+};
+
 // --- regions of MEMORY -------------------------------------------------------
 
 func:takes_flags = bool(ScrMemory->:m, uint64:flags) never fails {
@@ -496,5 +509,6 @@ pub func:group_by_script = bool(Session->:s) never fails {
     if (!(raw check_contents(s))) { pass false; }
     drop insert_orphans(s);
     drop number_out_secs(s);
+    drop sort_linked(s);
     pass (raw choose_regions(s)) && s.error_count == 0i64;
 };

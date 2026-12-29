@@ -167,7 +167,20 @@ func:number_of = uint32(Session->:s, Made:which) never fails {
     pass (raw made_out(s, which)).i =>! uint32;
 };
 
-// What sh_link and sh_info say about the linker's own sections.
+// The output section that one with SHF_LINK_ORDER describes is that of its first member.
+func:link_described = NIL(Session->:s, int64:oi) never fails {
+    uint32:link = 0u32;
+    if (s.out_secs[oi].member_count > 0i64) {
+        SecId:other = raw linked_section(s, @s.input_secs[s.members[s.out_secs[oi].first_member]]);
+        if (other.i > 0i64) { link = s.input_secs[other.i - 1i64].out_sec.i =>! uint32; }
+    }
+    if (link == 0u32) { s.out_secs[oi].sh_flags = s.out_secs[oi].sh_flags & (~SHF_LINK_ORDER); }
+    s.out_secs[oi].sh_link = link;
+    pass NIL;
+};
+
+// What sh_link and sh_info say about the linker's own sections, and those that
+// describe others.
 pub func:link_tables = NIL(Session->:s) never fails {
     uint32:syms = raw number_of(s, Made.DynSym);
     uint32:names = raw number_of(s, Made.DynStr);
@@ -181,6 +194,9 @@ pub func:link_tables = NIL(Session->:s) never fails {
     drop set_link(s, Made.RelaPlt, syms, raw number_of(s, Made.GotPlt));
     drop set_link(s, Made.RelaIplt, 0u32, raw number_of(s, Made.Got));
     drop set_link(s, Made.Dynamic, names, 0u32);
+    for (int64:i in 0i64...s.out_secs.count) {
+        if ((s.out_secs[i].sh_flags & SHF_LINK_ORDER) != 0u64) { drop link_described(s, i); }
+    }
     pass NIL;
 };
 

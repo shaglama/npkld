@@ -23,6 +23,7 @@ use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "../io/text_buf.npk".*;
 use "../layout/script_match.npk".*;
+use "../layout/sec_group.npk".*;
 
 fixed int64:NONE = -1i64;
 
@@ -74,13 +75,10 @@ func:build_graph = Graph(Session->:s) never fails {
             g.group_next[i] = g.group_first[sec.group.i];
             g.group_first[sec.group.i] = i;
         }
-        if ((sec.sh_flags & SHF_LINK_ORDER) != 0u64) {
-            InputFile->:f = @s.files[sec.file.i - 1i64];
-            if ((sec.sh_link => int64) >= f.sec_count) { continue; }
-            int64:to = f.first_sec + (sec.sh_link => int64);
-            g.order_next[i] = g.order_first[to];
-            g.order_first[to] = i;
-        }
+        int64:to = (raw linked_section(s, sec)).i - 1i64;
+        if (to < 0i64) { continue; }
+        g.order_next[i] = g.order_first[to];
+        g.order_first[to] = i;
     }
     pass g;
 };

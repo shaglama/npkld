@@ -142,6 +142,14 @@ pub func:goes_out = bool(Session->:s, InputSec->:sec) never fails {
     pass s.opts.mode != LinkMode.FlatBinary && (raw is_kept_unloaded(s, sec));
 };
 
+// The section that one with SHF_LINK_ORDER describes, or NO_SEC.
+pub func:linked_section = SecId(Session->:s, InputSec->:sec) never fails {
+    if ((sec.sh_flags & SHF_LINK_ORDER) == 0u64 || sec.sh_link == 0u32 || sec.file.i <= 0i64) { pass NO_SEC; }
+    InputFile->:f = @s.files[sec.file.i - 1i64];
+    if ((sec.sh_link => int64) >= f.sec_count) { pass NO_SEC; }
+    pass SecId{ i: f.first_sec + (sec.sh_link => int64) + 1i64 };
+};
+
 // --- output sections ---------------------------------------------------------
 
 pub func:add_out_sec = OutSecId(Session->:s, StrId:name) never fails {
@@ -188,12 +196,13 @@ func:out_sec_for = OutSecId(Session->:s, StrId:name, uint64:flags) never fails {
 };
 
 // Make an input section part of an output section, which gets its flags, and
-// its type and entry size if all agree.
+// its type, entry size and SHF_LINK_ORDER if all agree.
 pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
     InputSec:sec = s.input_secs[si];
     OutSec:os = s.out_secs[id.i - 1i64];
     uint32:sh_type = is (sec.sh_type == SHT_X86_64_UNWIND) : SHT_PROGBITS : sec.sh_type;
-    uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK);
+    uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK | SHF_LINK_ORDER);
+    if ((fl & SHF_LINK_ORDER) != 0u64) { s.has_linked = true; }
     if ((sec.sh_flags & SHF_ALLOC) != 0u64) {
         fl = fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS | SHF_X86_64_LARGE));
     }
@@ -205,7 +214,8 @@ pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
         if (os.sh_type != sh_type) { os.sh_type = SHT_PROGBITS; }
         uint64:pieces = SHF_MERGE | SHF_STRINGS;
         bool:alike = os.entsize == sec.sh_entsize && ((os.sh_flags ^ fl) & pieces) == 0u64;
-        os.sh_flags = os.sh_flags | fl;
+        uint64:linked = os.sh_flags & fl & SHF_LINK_ORDER;
+        os.sh_flags = ((os.sh_flags | fl) & (~SHF_LINK_ORDER)) | linked;
         if (!alike) {
             os.sh_flags = os.sh_flags & (~pieces);
             os.entsize = 0u64;
@@ -380,6 +390,44 @@ func:sort_by_priority = NIL(Session->:s, OutSecId:id) never fails {
     pass NIL;
 };
 
+// By section: its place among all members, counted from 1, or 0 for none. What was
+// cut in pieces is where its pool is.
+pub func:member_places = List<int64>(Session->:s) never fails {
+    List<int64>:places = raw list_init::<int64>(s.input_secs.len + 1i64);
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@places, 0i64); }
+    int64:n = 0i64;
+    for (int64:oi in 0i64...s.out_secs.count) {
+        int64:first = s.out_secs[oi].first_member;
+        for (int64:i in first...(first + s.out_secs[oi].member_count)) {
+            n = n + 1i64;
+            places[s.members[i]] = n;
+        }
+    }
+    for (int64:i in 0i64...s.input_secs.len) {
+        SecId:pool = s.input_secs[i].pool;
+        if (pool.i > 0i64) { places[i] = places[pool.i - 1i64]; }
+    }
+    pass places;
+};
+
+// Put those of s.members[first ...] that describe other sections in the order in
+// which the others stand (doc 03 section 1), and the rest behind them.
+pub func:sort_by_link = NIL(Session->:s, List<int64>->:places, int64:first, int64:count) never fails {
+    bool:linked = false;
+    List<SortItem>:items = raw list_init::<SortItem>(count + 1i64);
+    for (int64:i in first...(first + count)) {
+        SecId:other = raw linked_section(s, @s.input_secs[s.members[i]]);
+        int64:place = is (other.i > 0i64) : (<-places)[other.i - 1i64] : 0i64;
+        if (place == 0i64) { place = places.count + 1i64; }
+        else { linked = true; }
+        drop list_push(@items, SortItem{ key: place =>! uint64, val: s.members[i] });
+    }
+    if (!linked) { pass NIL; }
+    drop sort_items(@items);
+    for (int64:i in 0i64...count) { s.members[first + i] = items[i].val; }
+    pass NIL;
+};
+
 // List the sections with bytes of their own by output section, in the order of
 // the inputs. What was cut in pieces is there as its pool.
 func:list_members = NIL(Session->:s) never fails {
@@ -410,6 +458,11 @@ func:list_members = NIL(Session->:s) never fails {
     }
     drop sort_by_priority(s, raw find_out_sec(s, ".init_array"));
     drop sort_by_priority(s, raw find_out_sec(s, ".fini_array"));
+    if (!s.has_linked) { pass NIL; }
+    List<int64>:places = raw member_places(s);
+    for (int64:i in 0i64...s.out_secs.count) {
+        drop sort_by_link(s, @places, s.out_secs[i].first_member, s.out_secs[i].member_count);
+    }
     pass NIL;
 };
 

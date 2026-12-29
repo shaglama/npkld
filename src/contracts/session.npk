@@ -296,6 +296,7 @@ pub struct:Session = {
     Piece[]:pieces;            // of mergeable sections
     List<SecId>:pools;         // the sections that those went to
     int64:first_made;          // where the linker's own begin in input_secs, or -1
+    bool:has_linked;           // some section in the output has SHF_LINK_ORDER
     Region:sym_map;
     Symbol[]:symbols;
     List<VersionedSym>:versioned;
@@ -504,6 +505,7 @@ pub func:session_init = Session() never fails {
         pieces: raw no_table::<Piece>(),
         pools: raw list_init::<SecId>(8i64),
         first_made: 0i64 - 1i64,
+        has_linked: false,
         sym_map: raw region_reserve(room / 32i64),
         symbols: raw no_table::<Symbol>(),
         versioned: raw list_init::<VersionedSym>(4i64),

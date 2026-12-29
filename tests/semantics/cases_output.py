@@ -3,9 +3,9 @@
 import re
 import struct
 
-from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC, SHN_ABS,
-                     SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed, case, expect, expect_in,
-                     expect_not_in)
+from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC,
+                     SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed,
+                     case, expect, expect_in, expect_not_in)
 
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 
@@ -232,6 +232,27 @@ def code_refers_to_a_string_by_its_section(t):
                      + "xor %eax, %eax\ncmpl $0x746e6177, .rodata.str1.1 + 2(%rip)\nsete %al\nret\n")
     for flag in ("-pie", "-static"):
         t.prints(t.link("p" + flag, a, b, c, flag), "x ted a wanted 1")
+
+
+@case
+def descriptions_stand_like_the_described(t):
+    """Sections with SHF_LINK_ORDER get the order of the sections that they describe."""
+    functions = "".join(f'.section .text.{n},"ax",@progbits\n.globl {n}\n{n}: ret\n.fill {i + 1}, 1, 0x90\n'
+                        for i, n in enumerate(("one", "two", "three", "_start")))
+    tables = "".join(f'.section {name},"{flags}o",@progbits,.text.{n}\n.quad {n}\n'
+                     for n in ("three", "_start", "one", "two") for name, flags in (("about", "a"), (".note_of", "")))
+    a = t.obj("a.s", functions + tables)
+    t.file("s.ld", """SECTIONS { . = 0x10000; .text : { *(.text.two) *(.text.three) *(.text*) }
+                      .rodata : { *(.rodata*) } about : { *(about) } }""")
+    for name, args, order in (("std", [], ["one", "two", "three", "_start"]),
+                              ("scr", ["-T", "s.ld"], ["two", "three", "one", "_start"])):
+        elf = t.elf(t.ld(name, a, *args))
+        code = elf.section(".text")
+        for section in ("about", ".note_of"):
+            found = [int.from_bytes(elf.content(section)[i:i + 8], "little") for i in range(0, 32, 8)]
+            expect(found, [elf.sym(n)["value"] for n in order], f"{section} in {name}")
+            sh = elf.section(section)
+            expect((bool(sh["sh_flags"] & SHF_LINK_ORDER), sh["sh_link"]), (True, code["idx"]), f"what {section} describes")
 
 
 @case

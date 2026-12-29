@@ -469,12 +469,17 @@ pub struct:VerRule = {
     int64:node_idx;
 };
 
-// Linker script (-T) flat AST (WP-11, WP-25).
+// --- linker scripts given with -T (plan doc 01 section 3.2) --------------------
+//
+// input/layout_script.npk fills these tables, which refer to one another by index,
+// with -1 for none. layout/script_match.npk and layout/script_layout.npk add what
+// the script comes to for the sections of this link.
+
 #[derive(Copy)]
 pub enum:ScrExprKind = {
-    ExprNum;
+    ExprNum;             // num
     ExprDot;
-    ExprSym;
+    ExprSym;             // the symbol `name`
     ExprNeg;
     ExprBitNot;
     ExprLogNot;
@@ -496,17 +501,24 @@ pub enum:ScrExprKind = {
     ExprGe;
     ExprLogAnd;
     ExprLogOr;
-    ExprTernary;
-    ExprAlign1;          // ALIGN(n)
-    ExprAlign2;          // ALIGN(x, n)
-    ExprAddr;            // ADDR(sec)
-    ExprLoadAddr;        // LOADADDR(sec)
-    ExprSizeof;          // SIZEOF(sec)
-    ExprOrigin;          // ORIGIN(region)
-    ExprLength;          // LENGTH(region)
+    ExprTernary;         // a ? b : c
+    ExprAbsolute;        // ABSOLUTE(a)
+    ExprSegment;         // SEGMENT_START("...", a), an address
+    ExprAlign;           // ALIGN(a, b), and ALIGN(b) with `.` for a
+    ExprLog2Ceil;        // LOG2CEIL(a)
     ExprMax;             // MAX(a, b)
     ExprMin;             // MIN(a, b)
-    ExprDefined;         // DEFINED(sym)
+    ExprAddr;            // ADDR(name), an output section
+    ExprLoadAddr;        // LOADADDR(name)
+    ExprSizeof;          // SIZEOF(name)
+    ExprAlignof;         // ALIGNOF(name)
+    ExprOrigin;          // ORIGIN(name), a region of MEMORY
+    ExprLength;          // LENGTH(name)
+    ExprDefined;         // DEFINED(name), a symbol
+    ExprHeaders;         // SIZEOF_HEADERS
+    ExprDataStart;       // DATA_SEGMENT_ALIGN(a, b)
+    ExprRelroEnd;        // DATA_SEGMENT_RELRO_END(a, b)
+    ExprAssert;          // ASSERT(a, "name")
 };
 
 #[derive(Copy)]
@@ -514,64 +526,217 @@ pub struct:ScrExpr = {
     ScrExprKind:kind;
     uint64:num;
     StrId:name;
-    int64:a;             // child expr index (-1 if none)
+    int64:a;
     int64:b;
     int64:c;
+    int64:depth;         // of the longest way down to a leaf
+};
+
+// The value of an expression. Addresses move with the image, the others don't.
+#[derive(Copy)]
+pub enum:ScrValKind = {
+    ValNumber;           // inside an output section, `.` counts from its start if set to one
+    ValAbsolute;
+    ValAddress;
 };
 
 #[derive(Copy)]
+pub struct:ScrVal = {
+    ScrValKind:kind;
+    uint64:v;
+    OutSecId:sec;        // what an address belongs to, or NO_OUT_SEC in front of the first section
+};
+
+// MEMORY { name (attributes) : ORIGIN = ..., LENGTH = ... }
+#[derive(Copy)]
 pub struct:ScrMemory = {
     StrId:name;
-    uint32:attrs;        // PF_R/PF_W/PF_X
+    // The attributes. A section that names no region goes to the first one that
+    // takes one of its flags, or the lack of one, and refuses nothing about it.
+    uint64:takes_set;
+    uint64:takes_clear;
+    uint64:refuses_set;
+    uint64:refuses_clear;
     int64:origin_expr;
     int64:length_expr;
     uint64:origin;
     uint64:length;
-    uint64:used;
+    uint64:pos;          // the first free address, during layout
+    StrId:full;          // the section that went over the end, or NO_STR
+};
+
+// REGION_ALIAS("name", region)
+#[derive(Copy)]
+pub struct:ScrAlias = {
+    StrId:name;
+    StrId:region;
+};
+
+// PHDRS { name type FILEHDR PHDRS AT(at) FLAGS(flags); }
+#[derive(Copy)]
+pub struct:ScrPhdr = {
+    StrId:name;
+    uint32:p_type;
+    bool:file_header;
+    bool:table;
+    int64:at_expr;
+    int64:flags_expr;
+};
+
+// The bytes that fill gaps: the last `len` of `bits`, the first one in the highest
+// place. None were given if len is 0, unless there's an expression, for four.
+#[derive(Copy)]
+pub struct:ScrFill = {
+    uint64:bits;
+    int64:len;
+    int64:expr;
+};
+
+pub func:no_fill = ScrFill() pure never fails {
+    pass ScrFill{ bits: 0u64, len: 0i64, expr: -1i64 };
+};
+
+pub func:byte_fill = ScrFill(uint8:value) pure never fails {
+    pass ScrFill{ bits: value => uint64, len: 1i64, expr: -1i64 };
 };
 
 #[derive(Copy)]
 pub enum:ScrItemKind = {
-    ItemAssign;          // sym = expr; (or . = expr;)
-    ItemAssignAdd;       // . += expr;
-    ItemProvide;         // PROVIDE(sym = expr);
-    ItemProvideHidden;   // PROVIDE_HIDDEN(sym = expr);
-    ItemAssert;          // ASSERT(expr, "msg");
-    ItemInputPat;        // *(pat...) or file(pat...)
-    ItemDataVal;         // BYTE/SHORT/LONG/QUAD(expr)
+    ItemAssign;          // name = expr
+    ItemAssert;          // ASSERT(expr, "name")
+    ItemData;            // BYTE(expr) and others, `width` bytes
+    ItemFill;            // FILL(...)
+    ItemInput;           // file(pattern ...)
 };
 
+// What stands in an output section, or beside them.
 #[derive(Copy)]
 pub struct:ScrItem = {
     ScrItemKind:kind;
-    StrId:sym_or_file;   // symbol name, file glob ("*" for all), or assert msg
-    StrId:sec_pat;       // section glob pattern
-    int64:expr;          // expression index
-    int64:data_width;    // 1, 2, 4, 8 for ItemDataVal
-    bool:keep;           // wrapped in KEEP(...)
-    bool:sort_name;      // SORT_BY_NAME
-    bool:sort_init_prio; // SORT_BY_INIT_PRIORITY
+    StrId:file;          // where it stands
+    int64:line;
+    StrId:name;
+    int64:expr;
+    bool:provide;        // only if something refers to the symbol and no object defines it
+    bool:is_hidden;
+    int64:target;        // the symbol, in Script.syms, or -1 if it isn't assigned
+    int64:width;
+    ScrFill:fill;
+    int64:first_pat;     // range in Script.pats
+    int64:pat_count;
+    int64:first_member;  // range in Session.members
+    int64:member_count;
 };
 
+// How the sections of a pattern are sorted.
+#[derive(Copy)]
+pub enum:ScrSort = {
+    SortNone;
+    SortName;
+    SortAlignment;       // the greatest first
+    SortPriority;        // by the number at the end of the name
+};
+
+#[derive(Copy)]
+pub struct:ScrGlob = {
+    StrId:text;          // NO_STR for `*`
+    bool:exact;          // it has no wildcards
+};
+
+// One pattern for names of input sections, with the files it speaks of.
+#[derive(Copy)]
+pub struct:ScrPat = {
+    ScrGlob:name;
+    ScrGlob:file;
+    int64:first_excluded; // range in Script.excluded: EXCLUDE_FILE
+    int64:excluded_count;
+    ScrSort:sort;
+    ScrSort:tie_sort;    // among those that `sort` finds equal
+    int64:block;         // the first pattern of its block: a block's sections stand in one order
+    bool:keep;
+    int64:item;
+    int64:out;           // in Script.out_secs
+};
+
+#[derive(Copy)]
+pub enum:ScrOnlyIf = {
+    Always;
+    OnlyReadOnly;        // ONLY_IF_RO
+    OnlyWritable;        // ONLY_IF_RW
+};
+
+// An output section of the script, or one for sections that it doesn't mention.
 #[derive(Copy)]
 pub struct:ScrOutSec = {
     StrId:name;
-    bool:is_discard;     // /DISCARD/
-    bool:is_noload;      // (NOLOAD)
-    int64:addr_expr;     // -1 if none
-    int64:at_expr;       // -1 if none
-    int64:align_expr;    // -1 if none
+    StrId:file;
+    int64:line;
+    bool:orphan;
+    bool:thrown_out;     // /DISCARD/
+    ScrOnlyIf:only_if;
+    bool:off;            // `only_if` doesn't hold
+    bool:no_contents;    // (NOLOAD)
+    bool:unloaded;       // (INFO), (COPY), (DSECT), (OVERLAY)
+    bool:read_only;      // (READONLY)
+    uint32:sh_type;      // (TYPE=...), or 0
+    int64:addr_expr;
+    int64:at_expr;       // AT(...)
+    int64:align_expr;    // ALIGN(...)
+    int64:subalign_expr; // SUBALIGN(...)
     StrId:region;        // >region, or NO_STR
-    StrId:lma_region;    // AT>region, or NO_STR
-    bool:has_fill;
-    uint32:fill_val;
-    int64:first_item;
+    StrId:load_region;   // AT>region, or NO_STR
+    int64:first_phdr;    // range in Script.phdr_names: ":text :note"
+    int64:phdr_count;
+    ScrFill:fill;        // =0x90
+    int64:first_item;    // range in Script.items
     int64:item_count;
+    // For this link:
+    OutSecId:out;        // NO_OUT_SEC if it isn't in the output
+    bool:has_symbols;    // it assigns to some
+    int64:memory;        // in Script.memories, or -1
+    int64:load_memory;
+    int64:first_tail;    // range in Session.members: what no pattern in it takes
+    int64:tail_count;
+    uint64:vaddr;
+    uint64:lma;
+    uint64:size;
+    uint64:align;
 };
 
+// SECTIONS is a list of output sections and items.
 #[derive(Copy)]
-pub struct:ScrTopStmt = {
-    bool:is_out_sec;     // true -> out_sec_idx, false -> item_idx (assignment/assert)
-    int64:idx;
+pub struct:ScrStmt = {
+    int64:out;           // in Script.out_secs, or -1
+    int64:item;          // in Script.items, or -1
 };
 
+// A symbol that the script assigns to.
+#[derive(Copy)]
+pub struct:ScrSym = {
+    SymId:sym;
+    int64:round;         // the last round of layout that assigned to it
+    ScrVal:val;
+    // What an object defines it as, which counts up to the first assignment.
+    bool:has_input;
+    SecId:input_sec;
+    uint64:input_value;
+};
+
+// Bytes that the script puts between sections: BYTE(1) and the like.
+#[derive(Copy)]
+pub struct:ScrData = {
+    OutSecId:out;
+    uint64:offset;
+    int64:width;
+    uint64:value;
+};
+
+// Unused room in an output section that isn't to be zeros.
+#[derive(Copy)]
+pub struct:Gap = {
+    OutSecId:out;
+    uint64:offset;
+    uint64:size;
+    uint64:bits;         // as in ScrFill
+    int64:len;
+};

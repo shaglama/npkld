@@ -133,7 +133,8 @@ func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
 // own sections aren't in the output.
 pub func:goes_out = bool(Session->:s, InputSec->:sec) never fails {
     if (sec.discarded || sec.body == SecBody.Records) { pass false; }
-    pass (sec.sh_flags & SHF_ALLOC) != 0u64 || (raw is_kept_unloaded(s, sec));
+    if ((sec.sh_flags & SHF_ALLOC) != 0u64) { pass true; }
+    pass s.opts.mode != LinkMode.FlatBinary && (raw is_kept_unloaded(s, sec));
 };
 
 // --- output sections ---------------------------------------------------------
@@ -301,7 +302,7 @@ func:rank_writable = int64(string:name, bool:nobits, bool:bind_now) pure never f
     pass RANK_DATA + 2i64;
 };
 
-func:rank_of = int64(Session->:s, OutSec->:os) never fails {
+pub func:rank_of = int64(Session->:s, OutSec->:os) never fails {
     if ((os.sh_flags & SHF_ALLOC) == 0u64) { pass RANK_UNLOADED; }
     string:name = raw str_text(s, os.name);
     bool:nobits = (os.sh_type == SHT_NOBITS);
@@ -311,20 +312,14 @@ func:rank_of = int64(Session->:s, OutSec->:os) never fails {
     pass raw rank_read_only(name, os.sh_type);
 };
 
-// Put the output sections in order: by rank, and by first use among equals.
-func:order_out_secs = NIL(Session->:s) never fails {
-    List<SortItem>:order = raw list_init::<SortItem>(s.out_secs.count + 1i64);
-    for (int64:i in 0i64...s.out_secs.count) {
-        int64:rank = raw rank_of(s, @s.out_secs[i]);
-        s.out_secs[i].rank = rank;
-        drop list_push(@order, SortItem{ key: rank =>! uint64, val: i });
-    }
-    drop sort_items(@order);
-    List<OutSec>:sorted = raw list_init::<OutSec>(s.out_secs.count + 1i64);
-    List<OutSecId>:new_id = raw list_init::<OutSecId>(s.out_secs.count + 1i64); // by old number
+// Put the output sections in the order that `order` gives by index, and number them
+// anew. Returns the new number of each by its old one.
+pub func:renumber_out_secs = List<OutSecId>(Session->:s, List<int64>->:order) never fails {
+    List<OutSec>:sorted = raw list_init::<OutSec>(order.count + 1i64);
+    List<OutSecId>:new_id = raw list_init::<OutSecId>(s.out_secs.count + 1i64);
     for (int64:i in 0i64...(s.out_secs.count + 1i64)) { drop list_push(@new_id, NO_OUT_SEC); }
     for (int64:i in 0i64...order.count) {
-        OutSec:os = s.out_secs[order[i].val];
+        OutSec:os = s.out_secs[(<-order)[i]];
         new_id[os.id.i] = OutSecId{ i: i + 1i64 };
         os.id = OutSecId{ i: i + 1i64 };
         os.same_name = NO_OUT_SEC;
@@ -337,6 +332,21 @@ func:order_out_secs = NIL(Session->:s) never fails {
         OutSecId:was = s.input_secs[i].out_sec;
         if (was.i > 0i64) { s.input_secs[i].out_sec = new_id[was.i]; }
     }
+    pass new_id;
+};
+
+// Put the output sections in order: by rank, and by first use among equals.
+func:order_out_secs = NIL(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) {
+        int64:rank = raw rank_of(s, @s.out_secs[i]);
+        s.out_secs[i].rank = rank;
+        drop list_push(@items, SortItem{ key: rank =>! uint64, val: i });
+    }
+    drop sort_items(@items);
+    List<int64>:order = raw list_init::<int64>(items.count + 1i64);
+    for (int64:i in 0i64...items.count) { drop list_push(@order, items[i].val); }
+    discard(raw renumber_out_secs(s, @order));
     pass NIL;
 };
 
@@ -389,15 +399,29 @@ func:list_members = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// What stands between the members of an output section. Among functions that's INT3,
+// so that whoever jumps there notices. But the parts of `.init` and `.fini` run one
+// after the other, with NOPs between them.
+pub func:default_fill = ScrFill(Session->:s, OutSec->:os) never fails {
+    if ((os.sh_flags & SHF_EXECINSTR) == 0u64) { pass raw no_fill(); }
+    bool:runs_on = (raw str_eq_lit(s, os.name, ".init")) || (raw str_eq_lit(s, os.name, ".fini"));
+    pass raw byte_fill(is (runs_on) : 090hexu8 : 0CChexu8);
+};
+
 // Give every member its offset, and so every output section its size.
 func:place_members = bool(Session->:s) never fails {
     uint64:total = 0u64;
     for (int64:oi in 0i64...s.out_secs.count) {
         uint64:size = 0u64;
         int64:first = s.out_secs[oi].first_member;
+        ScrFill:fill = raw default_fill(s, @s.out_secs[oi]);
         for (int64:i in first...(first + s.out_secs[oi].member_count)) {
+            uint64:at = raw align_up(size, s.input_secs[s.members[i]].sh_addralign);
+            if (at > size && fill.len > 0i64) {
+                drop list_push(@s.gaps, Gap{ out: s.out_secs[oi].id, offset: size, size: at - size, bits: fill.bits, len: fill.len });
+            }
+            size = at;
             InputSec->:sec = @s.input_secs[s.members[i]];
-            size = raw align_up(size, sec.sh_addralign);
             sec.out_offset = size;
             if (sec.sh_size > IMAGE_MAX || (size + sec.sh_size) > IMAGE_MAX) {
                 discard(raw diag_simple(s, LAY_TOO_BIG, raw str_text(s, s.out_secs[oi].name)));

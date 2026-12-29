@@ -39,7 +39,7 @@ pub func:start_stop_section = StrId(Session->:s, StrId:name) never fails {
 // True if the output has to define this name itself: nothing here does, and
 // somebody refers to it. A library's own `end` or `__start_x` is about the
 // library, so it doesn't count.
-func:is_missing = bool(Session->:s, SymId:sid) never fails {
+pub func:is_missing = bool(Session->:s, SymId:sid) never fails {
     if (sid.i <= 0i64) { pass false; }
     Symbol->:g = @s.symbols[sid.i - 1i64];
     if (g.def == DefKind.None) { pass g.refs.bits != REF_NONE; }
@@ -64,6 +64,13 @@ func:make_named = NIL(Session->:s, string:name, uint8:visibility) never fails {
     pass NIL;
 };
 
+// The name of the output section that an input section goes to, as far as it matters
+// for names that are C identifiers: only a linker script gives those another one.
+pub func:output_name = StrId(Session->:s, int64:si) never fails {
+    if (si >= s.script.homes.count || s.script.homes[si] < 0i64) { pass s.input_secs[si].name; }
+    pass s.script.out_secs[s.script.pats[s.script.homes[si]].out].name;
+};
+
 // __start_NAME and __stop_NAME for every kept section whose name is a C
 // identifier.
 func:make_start_stop = NIL(Session->:s) never fails {
@@ -80,7 +87,8 @@ func:make_start_stop = NIL(Session->:s) never fails {
             for (int64:k in 0i64...s.strings.count) { drop list_push(@is_section, false); }
             for (int64:k in 0i64...s.input_secs.count) {
                 InputSec->:sec = @s.input_secs[k];
-                if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) { is_section[sec.name.i] = true; }
+                if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+                is_section[(raw output_name(s, k)).i] = true;
             }
         }
         if (section.i >= is_section.count) { continue; }
@@ -108,15 +116,18 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
     drop make_named(s, "__fini_array_start", STV_HIDDEN);
     drop make_named(s, "__fini_array_end", STV_HIDDEN);
 
-    // Libraries may ask a program where it ends, but not each other.
-    uint8:ends = is (s.opts.mode == LinkMode.SharedDso) : STV_HIDDEN : STV_DEFAULT;
-    drop make_named(s, "etext", ends);
-    drop make_named(s, "_etext", ends);
-    drop make_named(s, "edata", ends);
-    drop make_named(s, "_edata", ends);
-    drop make_named(s, "end", ends);
-    drop make_named(s, "_end", ends);
-    drop make_named(s, "__bss_start", ends);
+    // Libraries may ask a program where it ends, but not each other. A linker script
+    // that lays out the image has to say itself where these are.
+    if (!s.script.has_sections) {
+        uint8:ends = is (s.opts.mode == LinkMode.SharedDso) : STV_HIDDEN : STV_DEFAULT;
+        drop make_named(s, "etext", ends);
+        drop make_named(s, "_etext", ends);
+        drop make_named(s, "edata", ends);
+        drop make_named(s, "_edata", ends);
+        drop make_named(s, "end", ends);
+        drop make_named(s, "_end", ends);
+        drop make_named(s, "__bss_start", ends);
+    }
 
     if (s.opts.mode == LinkMode.StaticExec) {
         drop make_named(s, "__rela_iplt_start", STV_HIDDEN);
@@ -146,7 +157,7 @@ func:forgive_reference = NIL(Session->:s, string:name) never fails {
 // Nothing here gets the number of an absolute value, because all of it moves with
 // the image.
 #[derive(Copy)]
-struct:Spot = {
+pub struct:Spot = {
     uint64:vaddr;
     OutSecId:sec;
 };
@@ -162,6 +173,13 @@ func:section_edge = Spot(Session->:s, string:name, bool:at_end, Spot:otherwise) 
     OutSecId:os = s.strings[id.i].out;
     if (os.i <= 0i64) { pass otherwise; }
     pass raw edge_of(s, os, at_end);
+};
+
+// Start of one of the linker's own sections, and `otherwise` without it.
+func:start_of_made = Spot(Session->:s, Made:which, Spot:otherwise) never fails {
+    OutSecId:os = raw made_out(s, which);
+    if (os.i <= 0i64) { pass otherwise; }
+    pass Spot{ vaddr: raw made_vaddr(s, which), sec: os };
 };
 
 // An address at the end of something, as part of the last section before it.
@@ -202,10 +220,9 @@ func:image_ends = ImageEnds(Session->:s, uint64:base) never fails {
 // `start` is the start of the image, which counts as part of the first section.
 func:synth_spot = Spot(Session->:s, StrId:id, Spot:start, ImageEnds:ends) never fails {
     string:n = raw str_text(s, id);
-    if (raw str_eq(n, "_DYNAMIC")) { pass raw section_edge(s, ".dynamic", false, start); }
+    if (raw str_eq(n, "_DYNAMIC")) { pass raw start_of_made(s, Made.Dynamic, start); }
     if (raw str_eq(n, "_GLOBAL_OFFSET_TABLE_")) {
-        Spot:got = raw section_edge(s, ".got.plt", false, raw section_edge(s, ".got", false, start));
-        pass Spot{ vaddr: raw got_base_vaddr(s), sec: got.sec };
+        pass raw start_of_made(s, Made.GotPlt, raw start_of_made(s, Made.Got, start));
     }
     if (raw str_eq(n, "etext") || raw str_eq(n, "_etext")) { pass raw end_spot(s, ends.code, start); }
     if (raw str_eq(n, "edata") || raw str_eq(n, "_edata")) { pass raw end_spot(s, ends.data, start); }
@@ -226,6 +243,12 @@ func:synth_spot = Spot(Session->:s, StrId:id, Spot:start, ImageEnds:ends) never 
         pass raw section_edge(s, raw str_text(s, section), raw str_starts(n, "__stop_"), start);
     }
     pass start; // __ehdr_start, __executable_start, __dso_handle
+};
+
+// Where one of these names stands as far as layout has got, for a linker script.
+pub func:synth_address = Spot(Session->:s, StrId:name) never fails {
+    Spot:start = Spot{ vaddr: s.base_vaddr, sec: OutSecId{ i: 1i64 } };
+    pass raw synth_spot(s, name, start, raw image_ends(s, s.base_vaddr));
 };
 
 // Give the linker-made names their addresses, once layout is fixed.

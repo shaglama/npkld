@@ -57,7 +57,7 @@ func:file_place = Place(Session->:s, FileId:file, StrId:section) never fails {
 };
 
 func:check_stack_notes = NIL(Session->:s) never fails {
-    if (s.opts.execstack) { pass NIL; }
+    if (s.opts.execstack || !s.opts.warn_execstack) { pass NIL; }
     for (int64:i in 0i64...s.files.count) {
         InputFile->:f = @s.files[i];
         if (f.kind != InputFileKind.ObjFile) { continue; }
@@ -97,15 +97,30 @@ func:check_write_or_execute = bool(Session->:s) never fails {
     pass ok;
 };
 
+// The headers of the file have 16 bits for either number.
+pub func:check_counts = bool(Session->:s) never fails {
+    string:what = "";
+    if (s.phdrs.count > PHDRS_MAX) { what = "too many program headers"; }
+    if (s.out_secs.count > SECTIONS_MAX) { what = "too many sections"; }
+    if (what.len == 0i64) { pass true; }
+    discard(raw diag_simple(s, LAY_TOO_BIG, what));
+    pass false;
+};
+
 // --- before addresses --------------------------------------------------------
 
-func:is_tls_nobits = bool(OutSec->:os) never fails {
+// What the addresses of loads are multiples of.
+pub func:page_size = uint64(Session->:s) never fails {
+    pass is (s.opts.nmagic) : 1u64 : s.opts.max_page_size;
+};
+
+pub func:is_tls_nobits = bool(OutSec->:os) never fails {
     pass (os.sh_flags & SHF_TLS) != 0u64 && os.sh_type == SHT_NOBITS;
 };
 
 // A section without contents that has others behind it in its load takes room
 // in the file like them.
-pub func:fill_holes = NIL(Session->:s, Load->:ld) never fails {
+func:fill_holes = NIL(Session->:s, Load->:ld) never fails {
     bool:contents_behind = false;
     int64:i = ld.stop;
     while (i > ld.first) decreases i - ld.first {
@@ -167,7 +182,7 @@ pub func:link_tables = NIL(Session->:s) never fails {
 
 // --- program headers ---------------------------------------------------------
 
-func:add_phdr = NIL(Session->:s, uint32:p_type, uint32:flags, uint64:off, uint64:vaddr, uint64:paddr,
+pub func:add_phdr = NIL(Session->:s, uint32:p_type, uint32:flags, uint64:off, uint64:vaddr, uint64:paddr,
                     uint64:file_size, uint64:mem_size, uint64:align) never fails {
     drop list_push(@s.phdrs, Phdr{
         id: PhdrId{ i: s.phdrs.count + 1i64 }, p_type: p_type, p_flags: flags,
@@ -176,16 +191,31 @@ func:add_phdr = NIL(Session->:s, uint32:p_type, uint32:flags, uint64:off, uint64
     pass NIL;
 };
 
-// A header for one output section, if there is one.
-func:add_section_phdr = NIL(Session->:s, OutSecId:id, uint32:p_type, uint32:flags, uint64:align) never fails {
+// A header for one of the linker's own sections, which a script may have put behind
+// others in its output section. None if the output doesn't load it.
+func:add_made_phdr = NIL(Session->:s, Made:which, uint32:p_type, uint32:flags, uint64:align) never fails {
+    OutSecId:id = raw made_out(s, which);
     if (id.i <= 0i64) { pass NIL; }
     OutSec:os = s.out_secs[id.i - 1i64];
-    drop add_phdr(s, p_type, flags, os.file_off, os.vaddr, os.lma, os.size, os.size, align);
+    if ((os.sh_flags & SHF_ALLOC) == 0u64) { pass NIL; }
+    uint64:off = s.input_secs[(raw made_id(s, which)).i - 1i64].out_offset;
+    uint64:size = raw made_size(s, which);
+    drop add_phdr(s, p_type, flags, os.file_off +% off, os.vaddr +% off, os.lma +% off, size, size, align);
     pass NIL;
 };
 
 func:is_loaded_note = bool(OutSec->:os) never fails {
     pass os.sh_type == SHT_NOTE && (os.sh_flags & SHF_ALLOC) != 0u64 && os.size > 0u64;
+};
+
+// Whether a note follows the last one, which ends at `stop`. In the standard layout all
+// do, and their number is asked for before their addresses are known.
+func:is_next_note = bool(Session->:s, OutSec->:first, uint64:stop, OutSec->:os) never fails {
+    if (!(raw is_loaded_note(os)) || os.align != first.align) { pass false; }
+    if (!s.script.has_sections) { pass true; }
+    uint64:from_first = os.vaddr -% first.vaddr;
+    pass os.vaddr == (raw align_addr(stop, os.align)) && (os.file_off -% first.file_off) == from_first &&
+         (os.lma -% first.lma) == from_first;
 };
 
 // One header for each run of notes with one alignment, since readers step
@@ -199,7 +229,7 @@ func:add_note_phdrs = NIL(Session->:s) never fails {
         uint64:stop = first.vaddr +% first.size;
         while (i < s.out_secs.count) decreases s.out_secs.count - i {
             OutSec:next = s.out_secs[i];
-            if (!(raw is_loaded_note(@next)) || next.align != first.align) { break; }
+            if (!(raw is_next_note(s, @first, stop, @next))) { break; }
             stop = next.vaddr +% next.size;
             i = i + 1i64;
         }
@@ -240,34 +270,41 @@ func:add_tls_phdr = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Make the program headers from the output sections and loads. `relro` is the
-// index of the load to protect after start, or -1, and `headers` tells whether
-// the first load begins with the headers. How many there are doesn't depend on
-// addresses, so this is called once to count them and once to have them.
-pub func:make_phdrs = NIL(Session->:s, List<Load>->:loads, int64:relro, bool:headers) never fails {
+// The section that names the loader. An object may have brought its own.
+func:add_interp_phdr = NIL(Session->:s) never fails {
+    if (raw has_made(s, Made.Interp)) { drop add_made_phdr(s, Made.Interp, PT_INTERP, PF_R, 1u64); pass NIL; }
+    OutSec:os = s.out_secs[(raw find_out_sec(s, ".interp")).i - 1i64];
+    drop add_phdr(s, PT_INTERP, PF_R, os.file_off, os.vaddr, os.lma, os.size, os.size, 1u64);
+    pass NIL;
+};
+
+// Make the program headers from the output sections and loads. `relro` is what to
+// protect after start, or a load without sections, and `headers` tells whether the
+// first load begins with the headers. In the standard layout their number doesn't
+// depend on addresses, so this is called once to count them and once to have them.
+pub func:make_phdrs = NIL(Session->:s, List<Load>->:loads, Load:relro, bool:headers) never fails {
     drop list_clear(@s.phdrs);
-    OutSecId:interp = raw find_out_sec(s, ".interp");
-    if (interp.i > 0i64) {
+    if ((raw find_out_sec(s, ".interp")).i > 0i64 || (raw has_made(s, Made.Interp))) {
         if (headers) {
             uint64:va = (<-loads)[0i64].vaddr +% (ELF64_EHDR_SIZE => uint64);
-            drop add_phdr(s, PT_PHDR, PF_R, ELF64_EHDR_SIZE => uint64, va, va, 0u64, 0u64, 8u64);
+            uint64:pa = (<-loads)[0i64].paddr +% (ELF64_EHDR_SIZE => uint64);
+            drop add_phdr(s, PT_PHDR, PF_R, ELF64_EHDR_SIZE => uint64, va, pa, 0u64, 0u64, 8u64);
         }
-        drop add_section_phdr(s, interp, PT_INTERP, PF_R, 1u64);
+        drop add_interp_phdr(s);
     }
     for (int64:i in 0i64...loads.count) {
         Load:ld = (<-loads)[i];
         drop add_phdr(s, PT_LOAD, ld.flags, ld.file_off, ld.vaddr, ld.paddr, ld.file_size, ld.mem_size, ld.align);
     }
-    drop add_section_phdr(s, raw made_out(s, Made.Dynamic), PT_DYNAMIC, PF_R | PF_W, 8u64);
+    drop add_made_phdr(s, Made.Dynamic, PT_DYNAMIC, PF_R | PF_W, 8u64);
     drop add_note_phdrs(s);
-    drop add_section_phdr(s, raw made_out(s, Made.Property), PT_GNU_PROPERTY, PF_R, 8u64);
+    drop add_made_phdr(s, Made.Property, PT_GNU_PROPERTY, PF_R, 8u64);
     drop add_tls_phdr(s);
-    drop add_section_phdr(s, raw made_out(s, Made.EhFrameHdr), PT_GNU_EH_FRAME, PF_R, 4u64);
+    drop add_made_phdr(s, Made.EhFrameHdr, PT_GNU_EH_FRAME, PF_R, 4u64);
     uint32:stack_flags = is (s.opts.execstack) : (PF_R | PF_W | PF_X) : (PF_R | PF_W);
     drop add_phdr(s, PT_GNU_STACK, stack_flags, 0u64, 0u64, 0u64, 0u64, s.opts.stack_size, 16u64);
-    if (relro >= 0i64) {
-        Load:ld = (<-loads)[relro];
-        drop add_phdr(s, PT_GNU_RELRO, PF_R, ld.file_off, ld.vaddr, ld.paddr, ld.file_size, ld.mem_size, 1u64);
+    if (relro.first < relro.stop) {
+        drop add_phdr(s, PT_GNU_RELRO, PF_R, relro.file_off, relro.vaddr, relro.paddr, relro.file_size, relro.mem_size, 1u64);
     }
     // The table describes itself.
     uint64:table = (s.phdrs.count =>! uint64) * (ELF64_PHDR_SIZE => uint64);
@@ -315,7 +352,7 @@ func:place_sections = NIL(Session->:s, Load->:ld, uint64:skip) never fails {
 // The runs of output sections with the ranks of each load. Those of a load
 // without contents count as part of the one before.
 func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
-    uint64:page = s.opts.max_page_size;
+    uint64:page = raw page_size(s);
     List<Load>:loads = raw list_init::<Load>(4i64);
     drop list_push(@loads, raw new_load(0i64, PF_R, page));
     int64:i = 0i64;
@@ -352,7 +389,7 @@ func:image_base = uint64(Session->:s) never fails {
 };
 
 func:place_loads = NIL(Session->:s, List<Load>->:loads, int64:relro) never fails {
-    uint64:page = s.opts.max_page_size;
+    uint64:page = raw page_size(s);
     for (int64:k in 0i64...loads.count) {
         Load:ld = (<-loads)[k];
         uint64:skip = 0u64;
@@ -430,18 +467,16 @@ pub func:layout_elf_image = bool(Session->:s) never fails {
     s.base_vaddr = raw image_base(s);
     int64:relro = 0i64 - 1i64;
     List<Load>:loads = raw find_loads(s, @relro);
-    drop make_phdrs(s, @loads, relro, true);
-    if (s.phdrs.count > PHDRS_MAX) {
-        discard(raw diag_simple(s, LAY_TOO_BIG, "too many program headers"));
-        pass false;
-    }
+    Load:none = raw new_load(0i64, PF_R, 1u64);
+    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, true);
+    if (!(raw check_counts(s))) { pass false; }
     drop place_loads(s, @loads, relro);
     if (loads[loads.count - 1i64].vaddr < s.base_vaddr) {
         discard(raw diag_simple(s, LAY_TOO_BIG, "it goes past the last address"));
         pass false;
     }
     drop measure_tls(s);
-    drop make_phdrs(s, @loads, relro, true);
+    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, true);
     Load:last = loads[loads.count - 1i64];
     drop place_unloaded(s, last.file_off + last.file_size);
     drop assign_symbol_values(s);

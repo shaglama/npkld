@@ -176,8 +176,12 @@ pub fixed uint64:IMAGE_MAX = 0800000000000hexu64;       // 2^47
 // The greatest alignment an input may ask for, and the greatest that GCC has. The
 // file has to be padded as far as the image, so more would only fill disks.
 pub fixed uint64:SEC_ALIGN_MAX = 010000000hexu64;       // 2^28
-// Program headers that e_phnum can count, with some to spare.
-pub fixed int64:PHDRS_MAX  = 65000i64;
+// Program headers that e_phnum can count, and sections that a symbol can have for its
+// own, with some to spare.
+pub fixed int64:PHDRS_MAX    = 65000i64;
+pub fixed int64:SECTIONS_MAX = 65000i64;
+// The greatest flat image. More would be a mistake in the script's addresses.
+pub fixed uint64:FLAT_MAX = 040000000hexu64;            // 2^30
 
 pub func:is_pow2_u64 = bool(uint64:a) pure never fails {
     pass a > 0u64 && (a & (a - 1u64)) == 0u64;

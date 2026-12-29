@@ -20,6 +20,16 @@ pub func:path_readable = bool(string:path) never fails {
     pass !r.is_error;
 };
 
+// Read all of a file. False if that's impossible.
+pub func:read_text_file = bool(string:path, string->:out) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    Result<string>:r = read_file(cp.value);
+    if (r.is_error) { pass false; }
+    (<-out) = move(r.value);
+    pass true;
+};
+
 // Return directory prefix of `path` ("" if no '/'), without trailing '/'.
 pub func:path_dirname = string(string:path) never fails {
     int64:last = 0i64 - 1i64;

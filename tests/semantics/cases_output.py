@@ -294,3 +294,41 @@ def map_lists_what_went_where(t):
     r = t.cc_link("q", a, "-Wl,-Map=-")
     expect(r.rc, 0, "exit code of -Map=-")
     expect_in("a.o:(.text)", r.out, "map on standard output")
+
+
+@case(differs={"bfd": "fills with NOPs everywhere"})
+def padding_between_functions_traps(t):
+    """What stands between functions is INT3, so that nothing can run there unnoticed."""
+    a = t.obj("a.s", """
+        .text
+        .globl _start
+        _start: ret
+        .section .text.two,"ax",@progbits
+        .p2align 3
+        ret
+        .section .rodata,"a",@progbits
+        .byte 1
+        .section .rodata.two,"a",@progbits
+        .p2align 2
+        .byte 2
+        """)
+    elf = t.elf(t.ld("p", a))
+    expect(elf.content(".text"), b"\xc3" + b"\xcc" * 7 + b"\xc3", ".text")
+    expect(elf.content(".rodata"), b"\1\0\0\0\2", ".rodata")
+
+
+@case(differs={"lld": "fills with INT3 there as well"})
+def parts_of_init_run_one_after_the_other(t):
+    """.init and .fini are put together from parts, so padding in them must be harmless."""
+    t.obj("a.s", """
+        .section .init,"ax",@progbits
+        .globl _start
+        _start: xorl %edi, %edi
+        """)
+    t.obj("b.s", """
+        .section .init,"ax",@progbits
+        .p2align 5
+        movl $60, %eax
+        syscall
+        """)
+    t.prints(t.ld("p", "a.o", "b.o"), "")

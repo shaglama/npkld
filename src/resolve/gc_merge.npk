@@ -17,9 +17,9 @@ use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../resolve/synth_syms.npk".*;
 use "../resolve/str_merge.npk".*;
-use "../input/version_script.npk".*;
 use "../input/reloc_view.npk".*;
 use "../input/eh_split.npk".*;
+use "../layout/script_match.npk".*;
 
 fixed int64:NONE = -1i64;
 
@@ -42,6 +42,13 @@ func:chains = List<int64>(int64:n) never fails {
     pass out;
 };
 
+// The record that describes a function, unless its own section isn't in the output
+// anyway.
+func:described_by = SecId(Session->:s, int64:fde) never fails {
+    if (s.input_secs[s.eh_fdes[fde].sec.i - 1i64].discarded) { pass NO_SEC; }
+    pass s.eh_fdes[fde].target_sec;
+};
+
 func:build_graph = Graph(Session->:s) never fails {
     int64:n = s.input_secs.count;
     Graph:g = Graph{
@@ -52,7 +59,7 @@ func:build_graph = Graph(Session->:s) never fails {
         kept_names: raw list_init::<StrId>(4i64)
     };
     for (int64:i in 0i64...s.eh_fdes.count) {
-        int64:target = s.eh_fdes[i].target_sec.i - 1i64;
+        int64:target = (raw described_by(s, i)).i - 1i64;
         if (target < 0i64) { continue; }
         g.fde_next[i] = g.fde_first[target];
         g.fde_first[target] = i;
@@ -131,16 +138,6 @@ func:mark_target = NIL(Session->:s, Graph->:g, int64:si, int64:ri) never fails {
     pass NIL;
 };
 
-func:kept_by_script = bool(Session->:s, InputSec->:sec) never fails {
-    for (int64:i in 0i64...s.scr_items.count) {
-        ScrItem->:it = @s.scr_items[i];
-        if (it.kind == ScrItemKind.ItemInputPat && it.keep) {
-            if (raw glob_match(raw str_text(s, it.sec_pat), raw str_text(s, sec.name))) { pass true; }
-        }
-    }
-    pass false;
-};
-
 func:is_root_section = bool(Session->:s, InputSec->:sec) never fails {
     if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass false; }
     // Unwind data keeps nothing by itself.
@@ -158,7 +155,7 @@ func:is_root_section = bool(Session->:s, InputSec->:sec) never fails {
         raw str_starts_lit(s, sec.name, ".dtors")) {
         pass true;
     }
-    pass s.has_script && (raw kept_by_script(s, sec));
+    pass raw script_keeps(s, sec);
 };
 
 func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
@@ -174,11 +171,12 @@ func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
             drop mark_symbol(s, g, s.symbols[i].id);
         }
     }
-    // Symbols the expressions of a script use (doc 03 section 3).
-    for (int64:i in 0i64...s.scr_exprs.count) {
-        if (s.scr_exprs[i].kind == ScrExprKind.ExprSym) {
-            drop mark_symbol(s, g, raw sym_find(s, s.scr_exprs[i].name));
-        }
+    // What an object calls by the name of a script's symbol counts up to the
+    // assignment. All other symbols that a script uses have a reference (doc 03
+    // section 3).
+    for (int64:i in 0i64...s.script.syms.count) {
+        ScrSym:y = s.script.syms[i];
+        if (y.has_input) { drop mark_place(s, g, y.input_sec, y.input_value); }
     }
     pass NIL;
 };
@@ -234,7 +232,7 @@ func:forget_pieces = NIL(Session->:s) never fails {
 // Cut up the mergeable sections, drop what --gc-sections can't reach, and find
 // the live unwind records.
 pub func:run_gc_and_merge = NIL(Session->:s) never fails {
-    if (!s.has_script) { drop cut_merge_sections(s); }
+    drop cut_merge_sections(s);
     if (s.opts.gc_sections) {
         drop forget_pieces(s);
         Graph:g = raw build_graph(s);
@@ -254,7 +252,7 @@ pub func:run_gc_and_merge = NIL(Session->:s) never fails {
             if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) { sec.live = true; }
         }
         for (int64:i in 0i64...s.eh_fdes.count) {
-            SecId:target = s.eh_fdes[i].target_sec;
+            SecId:target = raw described_by(s, i);
             if (target.i > 0i64 && s.input_secs[target.i - 1i64].live) { drop keep_fde(s, i); }
         }
     }

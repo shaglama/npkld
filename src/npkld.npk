@@ -24,60 +24,58 @@ use "./driver/cli.npk".*;
 use "./driver/search_paths.npk".*;
 use "./input/elf_reader.npk".*;
 use "./input/eh_split.npk".*;
-use "./input/linker_script.npk".*;
+use "./input/layout_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
 use "./resolve/symtab.npk".*;
 use "./resolve/exports.npk".*;
 use "./resolve/synth_syms.npk".*;
 use "./resolve/cli_syms.npk".*;
+use "./resolve/script_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
 use "./target/x86_64_scan.npk".*;
 use "./layout/made_secs.npk".*;
 use "./layout/property_note.npk".*;
 use "./layout/dyn_eh.npk".*;
 use "./layout/segments.npk".*;
-use "./layout/script_eval.npk".*;
+use "./layout/script_match.npk".*;
+use "./layout/script_layout.npk".*;
 use "./emit/writer.npk".*;
 
 // Read a text file that an option names.
-func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
-    Result<cstring>:cp = to_cstring(path);
-    if (!cp.is_error) {
-        Result<string>:r = read_file(cp.value);
-        if (!r.is_error) {
-            (<-out) = move(r.value);
-            pass true;
-        }
-    }
+func:read_option_file = bool(Session->:s, string:path, string->:out) never fails {
+    if (raw read_text_file(path, out)) { pass true; }
     discard(raw diag_simple(s, CLI_INPUT_READ, path));
     pass false;
 };
 
+// Read the script that -T names, which may be in a -L directory.
+func:read_layout_script = bool(Session->:s) never fails {
+    string:path = raw resolve_script_file(s, "", s.opts.script_file);
+    if (path.len == 0i64) { path = raw str_copy(s.opts.script_file); }
+    string:text = "";
+    if (!(raw read_option_file(s, path, @text))) { pass false; }
+    if (!(raw parse_layout_script(s, path, text))) { pass false; }
+    if (s.opts.inputs.count == 0i64) { discard(raw diag_simple(s, CLI_NO_INPUTS, "")); }
+    pass s.opts.inputs.count > 0i64;
+};
+
 // Read the -T script, the version script, and the lists of names to export.
 func:read_option_files = bool(Session->:s) never fails {
-    if (s.opts.script_file.len > 0i64) {
-        string:text = "";
-        if (!(raw read_text_file(s, s.opts.script_file, @text))) { pass false; }
-        if (!(raw parse_t_script(s, s.opts.script_file, text))) { pass false; }
-        if (s.script_entry.i > 0i64 && !s.opts.entry_given) {
-            s.opts.entry = raw str_text(s, s.script_entry);
-            s.opts.entry_given = true;
-        }
-    }
+    if (s.opts.script_file.len > 0i64 && !(raw read_layout_script(s))) { pass false; }
     if (s.opts.version_script.len > 0i64) {
         string:text = "";
-        if (!(raw read_text_file(s, s.opts.version_script, @text))) { pass false; }
+        if (!(raw read_option_file(s, s.opts.version_script, @text))) { pass false; }
         if (!(raw parse_version_script_text(s, text, s.opts.version_script))) { pass false; }
     }
     if (s.opts.dynamic_list.len > 0i64) {
         string:text = "";
-        if (!(raw read_text_file(s, s.opts.dynamic_list, @text))) { pass false; }
+        if (!(raw read_option_file(s, s.opts.dynamic_list, @text))) { pass false; }
         if (!(raw parse_dynamic_list_text(s, text, s.opts.dynamic_list))) { pass false; }
     }
     if (s.opts.export_list.len > 0i64) {
         string:text = "";
-        if (!(raw read_text_file(s, s.opts.export_list, @text))) { pass false; }
+        if (!(raw read_option_file(s, s.opts.export_list, @text))) { pass false; }
         if (!(raw parse_dynamic_list_text(s, text, s.opts.export_list))) { pass false; }
     }
     for (int64:i in 0i64...s.opts.export_syms.count) {
@@ -101,8 +99,27 @@ func:load_input = bool(Session->:s, InputArg:ia) never fails {
     pass raw load_input_path(s, path, true, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
 };
 
+func:has_shared_library = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind == InputFileKind.SharedFile) { pass true; }
+    }
+    pass false;
+};
+
+// What all scripts together say about the image.
+func:check_script = bool(Session->:s) never fails {
+    if (s.script.entry.i > 0i64 && !s.opts.entry_given) {
+        s.opts.entry = raw str_copy(raw str_text(s, s.script.entry));
+        s.opts.entry_given = true;
+    }
+    if (s.script.phdrs.count == 0i64 || s.script.has_sections) { pass true; }
+    discard(raw diag_simple(s, SCR_PHDRS, "PHDRS without SECTIONS"));
+    pass false;
+};
+
 func:load_inputs = bool(Session->:s) never fails {
     drop seed_cli_undefs(s);
+    drop seed_script_refs(s);
     bool:ok = true;
     for (int64:i in 0i64...s.opts.inputs.count) {
         if (!(raw load_input(s, s.opts.inputs[i]))) {
@@ -112,10 +129,25 @@ func:load_inputs = bool(Session->:s) never fails {
             ok = false;
         }
     }
-    if (!ok) { pass false; }
+    if (!ok || !(raw check_script(s))) { pass false; }
+    // Scripts among the inputs may have added to these.
+    drop seed_cli_undefs(s);
+    drop seed_script_refs(s);
     drop refer_to_entry(s);
     if (!(raw take_wanted_members(s))) { pass false; }
+    if (!(raw refer_to_provided(s))) { pass false; }
+    // Without a library there is nothing for a loader to do.
+    if (s.opts.mode == LinkMode.DynamicExec && !(raw has_shared_library(s))) { s.opts.mode = LinkMode.StaticExec; }
     pass s.error_count == 0i64;
+};
+
+// Give every section its place, by the script if it says how.
+func:lay_out = bool(Session->:s) never fails {
+    if (s.script.has_sections) { pass raw layout_with_script(s); }
+    if (!(raw layout_elf_image(s))) { pass false; }
+    if (s.script.given && !(raw evaluate_script(s))) { pass false; }
+    if (s.opts.mode == LinkMode.FlatBinary) { pass raw place_flat(s); }
+    pass true;
 };
 
 // Everything from the inputs to the output file. False after an error, which has
@@ -128,9 +160,11 @@ func:link = bool(Session->:s) never fails {
     // What every name means.
     drop check_archive_backrefs(s);
     drop allocate_commons(s);
-    drop register_synth_symbols(s);
-    if (!(raw define_cli_symbols(s))) { pass false; }
+    drop define_cli_numbers(s);
+    drop match_inputs(s);
     drop register_script_symbols(s);
+    drop register_synth_symbols(s);
+    if (!(raw define_cli_aliases(s))) { pass false; }
     if (!(raw check_required_symbols(s))) { pass false; }
     drop compute_symbol_exports(s);
 
@@ -139,14 +173,13 @@ func:link = bool(Session->:s) never fails {
     drop run_gc_and_merge(s);
     drop finalize_as_needed(s);
     drop add_made_sections(s);
+    drop match_made_sections(s);
     if (!(raw scan_x86_64_relocs(s))) { pass false; }
 
-    // Where it goes: one pass, after which no size changes.
-    List<ScriptDataPatch>:patches = raw list_init::<ScriptDataPatch>(8i64);
+    // Where it goes. All sizes are known by now.
     drop plan_dynamic_tables(s);
-    bool:ok = is (s.has_script) : (raw layout_with_script(s, @patches)) : (raw layout_elf_image(s));
-    if (!ok || s.error_count > 0i64) { pass false; }
-    pass raw emit_output(s, @patches);
+    if (!(raw lay_out(s)) || s.error_count > 0i64) { pass false; }
+    pass raw emit_output(s);
 };
 
 // Errors of the inputs count more than those of the command line and of files.
@@ -156,7 +189,9 @@ func:exit_code = int32(Session->:s, bool:ok) never fails {
     pass EXIT_LINK;
 };
 
-func:main = int32(cstring[]:argv) {
+// Do what the command line asks for. False if that has to be done again without
+// shortening loads from the GOT (see reloc/gotpcrelx.npk).
+func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
     Session:s = raw session_init();
     List<string>:args = raw list_init::<string>(16i64);
     for (int64:i in 1i64...argv.len) {
@@ -164,10 +199,22 @@ func:main = int32(cstring[]:argv) {
         drop list_push(@args, move(w));
     }
     bool:ok = raw parse_cli(@s, @args);
-    if (ok && s.cli_done) { exit EXIT_OK; }
+    if (ok && s.cli_done) { (<-code) = EXIT_OK; pass true; }
+    if (!first) {
+        s.opts.no_relax = true;
+        s.opts.trace = false; // this has been said already
+        s.opts.print_gc = false;
+    }
     if (ok) { ok = raw link(@s); }
-    int32:code = raw exit_code(@s, ok);
-    if (s.diags.count > 0i64 || s.opts.json_diag) { drop flush_diagnostics(@s, code); }
+    if (first && s.out_of_reach) { pass false; }
+    (<-code) = raw exit_code(@s, ok);
+    if (s.diags.count > 0i64 || s.opts.json_diag) { drop flush_diagnostics(@s, <-code); }
+    pass true;
+};
+
+func:main = int32(cstring[]:argv) {
+    int32:code = EXIT_DEFECT;
+    if (!(raw run(argv, true, @code))) { discard(raw run(argv, false, @code)); }
     exit code;
 };
 

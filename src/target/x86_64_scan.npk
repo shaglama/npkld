@@ -41,6 +41,7 @@ struct:Target = {
     bool:dynamic;        // only the loader knows its address
     bool:undefined;
     bool:absolute;       // a number, which doesn't move with the image
+    bool:scripted;       // a linker script gives it its value
     bool:ifunc;          // an IFUNC of this image
     bool:dropped;        // in a section the output doesn't have
     bool:tls_section;    // the section symbol of a thread-local section
@@ -54,7 +55,7 @@ func:target_of = Target(Session->:s, InputSym->:isym) never fails {
         if (g.def_sec.i > 0i64 && !shared) { dropped = s.input_secs[g.def_sec.i - 1i64].discarded; }
         pass Target{
             sym: isym.global_sym, typ: g.def_type, dynamic: g.preemptible || shared,
-            undefined: g.def == DefKind.None, absolute: g.def_shndx == SHN_ABS && !shared,
+            undefined: g.def == DefKind.None, absolute: g.def_shndx == SHN_ABS && !shared, scripted: g.is_synth,
             ifunc: raw sym_is_local_ifunc(g), dropped: dropped, tls_section: false
         };
     }
@@ -68,7 +69,7 @@ func:target_of = Target(Session->:s, InputSym->:isym) never fails {
     pass Target{
         sym: NO_SYM, typ: isym.typ, dynamic: false, undefined: false,
         // Symbol 0, which stands for no symbol, is the number 0.
-        absolute: isym.shndx == SHN_ABS || isym.shndx == SHN_UNDEF,
+        absolute: isym.shndx == SHN_ABS || isym.shndx == SHN_UNDEF, scripted: false,
         ifunc: isym.typ == STT_GNU_IFUNC, dropped: gone, tls_section: tls
     };
 };
@@ -229,7 +230,8 @@ func:scan_distance = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputRe
         if (t.undefined) { pass true; }
         pass raw fix_address(s, sec, ri, t.sym);
     }
-    if (m.pic && t.absolute) {
+    // The numbers in a script are mostly addresses in the image as it was linked.
+    if (m.pic && t.absolute && !t.scripted) {
         pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against an absolute symbol");
     }
     if (t.ifunc) { drop need(s, raw record_of(s, m, rel), NEED_PLT); }
@@ -345,8 +347,8 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
 };
 
 pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
-    s.slot_plan.allow_got_relax = !s.has_script && !s.opts.no_relax &&
-                                  (raw image_bound(s)) < (raw x86_64_target()).relax_max_img;
+    s.slot_plan.allow_got_relax = !s.opts.no_relax &&
+                                  (s.script.given || (raw image_bound(s)) < (raw x86_64_target()).relax_max_img);
     bool:ok = true;
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec:sec = s.input_secs[si];

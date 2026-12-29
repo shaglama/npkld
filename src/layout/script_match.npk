@@ -1,0 +1,277 @@
+// Which pattern of a linker script takes every input section (plan doc 01 section
+// 3.2). The first one in the script that fits does.
+//
+// The inputs are matched before unwanted sections are dropped, since KEEP and
+// /DISCARD/ count for that, and the linker's own sections when they are made.
+
+mod:script_match;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../input/version_script.npk".*;
+use "../io/diag_json.npk".*;
+use "./made_secs.npk".*;
+use "./sec_group.npk".*;
+
+// What Script.homes says of a section that no pattern takes.
+pub fixed int64:HOME_NONE    = -1i64;
+pub fixed int64:HOME_DISCARD = -2i64; // it isn't in the output
+
+fixed uint8:UNKNOWN = 0u8;
+fixed uint8:FITS    = 1u8;
+fixed uint8:DIFFERS = 2u8;
+
+// What is known about patterns and names, so that nothing is compared twice.
+struct:Matcher = {
+    List<int64>:literal; // by pattern: how many characters stand in front of the first wildcard
+    List<bool>:rest;     // by pattern: whether anything may stand behind them
+    List<int64>:first;   // by section name: where the patterns that fit it begin in `fitting`, or -1
+    List<int64>:fitting; // numbers of patterns, with -1 behind the last one for a name
+    List<int64>:globs;   // by StrId: the row of a pattern for files, or -1
+    int64:rows;
+    List<uint8>:files;   // by row and file: whether the pattern fits the file
+};
+
+func:is_wildcard = bool(uint8:c) pure never fails {
+    pass c == 42u8 || c == 63u8 || c == 91u8;
+};
+
+func:give_row = NIL(Matcher->:m, ScrGlob:g) never fails {
+    if (g.text.i <= 0i64 || m.globs[g.text.i] >= 0i64) { pass NIL; }
+    m.globs[g.text.i] = m.rows;
+    m.rows = m.rows + 1i64;
+    pass NIL;
+};
+
+func:new_matcher = Matcher(Session->:s) never fails {
+    int64:none = 0i64 - 1i64;
+    Matcher:m = Matcher{
+        literal: raw list_init::<int64>(s.script.pats.count + 1i64),
+        rest: raw list_init::<bool>(s.script.pats.count + 1i64),
+        first: raw list_init::<int64>(s.strings.count + 1i64),
+        fitting: raw list_init::<int64>(256i64),
+        globs: raw list_init::<int64>(s.strings.count + 1i64),
+        rows: 0i64,
+        files: raw list_init::<uint8>(256i64)
+    };
+    for (int64:i in 0i64...s.strings.count) {
+        drop list_push(@m.first, none);
+        drop list_push(@m.globs, none);
+    }
+    for (int64:i in 0i64...s.script.pats.count) {
+        ScrPat:p = s.script.pats[i];
+        string:text = raw str_text(s, p.name.text);
+        int64:n = 0i64;
+        while (n < text.len && !(raw is_wildcard(text.ptr[n]))) decreases text.len - n { n = n + 1i64; }
+        drop list_push(@m.literal, n);
+        drop list_push(@m.rest, p.name.text.i <= 0i64 || (n + 1i64 == text.len && text.ptr[n] == 42u8));
+        drop give_row(@m, p.file);
+        for (int64:k in p.first_excluded...(p.first_excluded + p.excluded_count)) {
+            drop give_row(@m, s.script.excluded[k]);
+        }
+    }
+    int64:cells = m.rows * (s.files.count + 1i64);
+    for (int64:i in 0i64...cells) { drop list_push(@m.files, UNKNOWN); }
+    pass m;
+};
+
+// --- names -------------------------------------------------------------------
+
+func:name_fits = bool(Session->:s, Matcher->:m, int64:pat, StrId:name) never fails {
+    ScrGlob:g = s.script.pats[pat].name;
+    if (g.exact) { pass g.text.i == name.i; }
+    if (g.text.i <= 0i64) { pass true; }
+    string:pattern = raw str_text(s, g.text);
+    string:text = raw str_text(s, name);
+    int64:n = m.literal[pat];
+    if (text.len < n) { pass false; }
+    for (int64:i in 0i64...n) {
+        if (text.ptr[i] != pattern.ptr[i]) { pass false; }
+    }
+    pass m.rest[pat] || (raw glob_match(pattern, text));
+};
+
+// The patterns that fit a section name, as an index in `fitting`. Those behind one
+// that takes the sections of every file never get any.
+func:patterns_for = int64(Session->:s, Matcher->:m, StrId:name) never fails {
+    if (name.i >= m.first.count) { pass 0i64 - 1i64; }
+    if (m.first[name.i] >= 0i64) { pass m.first[name.i]; }
+    int64:begun = m.fitting.count;
+    for (int64:i in 0i64...s.script.pats.count) {
+        if (s.script.out_secs[s.script.pats[i].out].off) { continue; }
+        if (!(raw name_fits(s, m, i, name))) { continue; }
+        drop list_push(@m.fitting, i);
+        if (s.script.pats[i].file.text.i <= 0i64 && s.script.pats[i].excluded_count == 0i64) { break; }
+    }
+    drop list_push(@m.fitting, 0i64 - 1i64);
+    m.first[name.i] = begun;
+    pass begun;
+};
+
+// --- files -------------------------------------------------------------------
+
+// ARCHIVE:MEMBER, where nothing stands for any member, or for no archive.
+func:parts_fit = bool(string:pattern, int64:colon, string:path, string:member) never fails {
+    string:archive = raw str_slice_safe(pattern, 0i64, colon);
+    string:inside = raw str_slice_safe(pattern, colon + 1i64, pattern.len);
+    if (archive.len == 0i64) { pass member.len == 0i64 && (raw glob_match(inside, path)); }
+    if (member.len == 0i64 || !(raw glob_match(archive, path))) { pass false; }
+    pass inside.len == 0i64 || (raw glob_match(inside, member));
+};
+
+func:compare_file = bool(Session->:s, StrId:glob, FileId:file) never fails {
+    string:pattern = raw str_text(s, glob);
+    if (file.i <= 0i64) { pass raw glob_match(pattern, ""); } // the linker's own sections
+    string:path = raw str_text(s, s.files[file.i - 1i64].path);
+    string:member = raw str_text(s, s.files[file.i - 1i64].member);
+    for (int64:i in 0i64...pattern.len) {
+        if (pattern.ptr[i] == 58u8) { pass raw parts_fit(pattern, i, path, member); }
+    }
+    if (raw glob_match(pattern, path)) { pass true; }
+    pass member.len > 0i64 && (raw glob_match(pattern, member));
+};
+
+func:file_fits = bool(Session->:s, Matcher->:m, ScrGlob:g, FileId:file) never fails {
+    if (g.text.i <= 0i64) { pass true; }
+    int64:cell = (m.globs[g.text.i] * (s.files.count + 1i64)) + file.i;
+    if (m.files[cell] == UNKNOWN) {
+        bool:fits = raw compare_file(s, g.text, file);
+        m.files[cell] = is (fits) : FITS : DIFFERS;
+    }
+    pass m.files[cell] == FITS;
+};
+
+// --- sections ----------------------------------------------------------------
+
+func:home_of = int64(Session->:s, Matcher->:m, int64:si) never fails {
+    FileId:file = s.input_secs[si].file;
+    int64:at = raw patterns_for(s, m, s.input_secs[si].name);
+    if (at < 0i64) { pass HOME_NONE; }
+    while (m.fitting[at] >= 0i64) decreases m.fitting.count - at {
+        ScrPat:p = s.script.pats[m.fitting[at]];
+        bool:fits = raw file_fits(s, m, p.file, file);
+        for (int64:k in p.first_excluded...(p.first_excluded + p.excluded_count)) {
+            if (fits && raw file_fits(s, m, s.script.excluded[k], file)) { fits = false; }
+        }
+        if (fits) { pass m.fitting[at]; }
+        at = at + 1i64;
+    }
+    pass HOME_NONE;
+};
+
+// Match all sections once. Unwind records count too: whether they stay is decided
+// by their own sections, even though the output has them in another one.
+func:match_all = NIL(Session->:s) never fails {
+    Matcher:m = raw new_matcher(s);
+    drop list_clear(@s.script.homes);
+    for (int64:i in 0i64...s.input_secs.count) {
+        bool:counts = !s.input_secs[i].discarded &&
+                      (s.input_secs[i].body == SecBody.Records || (raw goes_out(s, @s.input_secs[i])));
+        int64:home = is (counts) : (raw home_of(s, @m, i)) : HOME_NONE;
+        drop list_push(@s.script.homes, home);
+    }
+    pass NIL;
+};
+
+// The first output section that has the wrong sections for its ONLY_IF_RO or
+// ONLY_IF_RW, or -1.
+func:first_violated = int64(Session->:s) never fails {
+    List<bool>:writable = raw list_init::<bool>(s.script.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.script.out_secs.count) { drop list_push(@writable, false); }
+    for (int64:i in 0i64...s.script.homes.count) {
+        int64:home = s.script.homes[i];
+        if (home < 0i64 || (s.input_secs[i].sh_flags & SHF_WRITE) == 0u64) { continue; }
+        writable[s.script.pats[home].out] = true;
+    }
+    for (int64:i in 0i64...s.script.out_secs.count) {
+        ScrOutSec->:o = @s.script.out_secs[i];
+        if (o.off || o.only_if == ScrOnlyIf.Always) { continue; }
+        if (writable[i] != (o.only_if == ScrOnlyIf.OnlyWritable)) { pass i; }
+    }
+    pass 0i64 - 1i64;
+};
+
+// Match the sections of the inputs, and drop those that go to /DISCARD/.
+pub func:match_inputs = NIL(Session->:s) never fails {
+    if (!s.script.has_sections) { pass NIL; }
+    drop match_all(s);
+    int64:wrong = raw first_violated(s);
+    while (wrong >= 0i64) unbounded { // every round turns one off for good
+        s.script.out_secs[wrong].off = true;
+        drop match_all(s);
+        wrong = raw first_violated(s);
+    }
+    for (int64:i in 0i64...s.script.homes.count) {
+        int64:home = s.script.homes[i];
+        if (home < 0i64) {
+            bool:orphan = !s.input_secs[i].discarded &&
+                          (s.input_secs[i].body == SecBody.Records || (raw goes_out(s, @s.input_secs[i])));
+            if (orphan && s.opts.orphan_handling == OrphanMode.OrphanDiscard) { s.input_secs[i].discarded = true; }
+            continue;
+        }
+        ScrOutSec:o = s.script.out_secs[s.script.pats[home].out];
+        if (o.thrown_out) {
+            s.input_secs[i].discarded = true;
+            s.script.homes[i] = HOME_DISCARD;
+        } else if (o.unloaded) {
+            s.input_secs[i].sh_flags = s.input_secs[i].sh_flags & (~SHF_ALLOC);
+        }
+    }
+    pass NIL;
+};
+
+// Whether KEEP protects a section from --gc-sections.
+pub func:script_keeps = bool(Session->:s, InputSec->:sec) never fails {
+    if (sec.id.i > s.script.homes.count) { pass false; }
+    int64:home = s.script.homes[sec.id.i - 1i64];
+    pass home >= 0i64 && s.script.pats[home].keep;
+};
+
+// True for the linker's own sections that only exist if something can't do without
+// them: relocations, stubs, the GOT, and copies of a library's objects. `n` counts
+// as Made does.
+func:is_vital = bool(int64:n) pure never fails {
+    bool:relocations = n >= (Made.RelaDyn =>! int64) && n <= (Made.RelaIplt =>! int64);
+    bool:stubs = n >= (Made.Plt =>! int64) && n <= (Made.Iplt =>! int64);
+    pass relocations || stubs || n >= (Made.Got =>! int64);
+};
+
+// Match the sections that the linker has just made. Those that go to /DISCARD/
+// stay empty, unless they are vital (see check_needed_sections).
+pub func:match_made_sections = NIL(Session->:s) never fails {
+    if (!s.script.has_sections) { pass NIL; }
+    while (s.script.homes.count < s.input_secs.count) decreases s.input_secs.count - s.script.homes.count {
+        drop list_push(@s.script.homes, HOME_NONE);
+    }
+    Matcher:m = raw new_matcher(s);
+    for (int64:si in s.first_made...s.input_secs.count) {
+        int64:home = raw home_of(s, @m, si);
+        if (home >= 0i64) {
+            ScrOutSec:o = s.script.out_secs[s.script.pats[home].out];
+            if (o.thrown_out) {
+                home = HOME_DISCARD;
+                if (!(raw is_vital(si - s.first_made))) { s.input_secs[si].live = false; }
+            } else if (o.unloaded) {
+                s.input_secs[si].sh_flags = s.input_secs[si].sh_flags & (~SHF_ALLOC);
+            }
+        }
+        s.script.homes[si] = home;
+    }
+    pass NIL;
+};
+
+// False if something in the output needs a section that the script throws away.
+pub func:check_needed_sections = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in s.first_made...s.input_secs.count) {
+        if (s.script.homes[i] != HOME_DISCARD || s.input_secs[i].discarded) { continue; }
+        discard(raw diag_simple(s, SCR_DISCARD, raw str_text(s, s.input_secs[i].name)));
+        ok = false;
+    }
+    pass ok;
+};

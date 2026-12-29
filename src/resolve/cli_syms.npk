@@ -13,8 +13,9 @@ use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../io/diag_json.npk".*;
 
-// The command line counts as an object with a strong reference to the name.
-func:refer_to = NIL(Session->:s, StrId:name) never fails {
+// The command line, or a linker script, counts as an object with a strong reference
+// to the name.
+pub func:refer_to = NIL(Session->:s, StrId:name) never fails {
     SymId:sid = raw sym_get_or_create(s, name);
     if (sid.i <= 0i64) { pass NIL; }
     Symbol->:g = @s.symbols[sid.i - 1i64];
@@ -54,12 +55,12 @@ pub func:check_required_symbols = bool(Session->:s) never fails {
     pass ok;
 };
 
-// Define the names of --defsym. They replace any definition of an input, as
-// with other linkers. One that stands for another symbol is in the same section.
-pub func:define_cli_symbols = bool(Session->:s) never fails {
-    bool:ok = true;
+// The names of --defsym replace any definition of an input, as with other linkers.
+// Those that stand for a number come first, for the linker script to use.
+pub func:define_cli_numbers = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.opts.defsyms.count) {
         DefSym:d = s.opts.defsyms[i];
+        if (d.target.i > 0i64) { continue; }
         SymId:sid = raw sym_get_or_create(s, d.name);
         Symbol:g = s.symbols[sid.i - 1i64];
         drop forget_definition(@g);
@@ -68,37 +69,52 @@ pub func:define_cli_symbols = bool(Session->:s) never fails {
         g.def_value = d.offset;
         g.def_type = STT_NOTYPE;
         g.is_synth = false;
-        if (d.target.i > 0i64) {
-            Symbol:t = s.symbols[(raw sym_find(s, d.target)).i - 1i64];
-            if (t.def == DefKind.None || t.def == DefKind.SharedDef) {
-                Place:p = raw no_place();
-                p.symbol = d.name;
-                discard(raw diag_record(s, SYM_UNDEFINED,
-                                        string_concat(raw str_text(s, d.target), " (named by --defsym)"), p));
-                ok = false;
-                continue;
-            }
-            g.def = t.def;
-            g.def_file = t.def_file;
-            g.def_sec = t.def_sec;
-            g.def_shndx = t.def_shndx;
-            g.def_value = t.def_value +% d.offset;
-            g.def_type = t.def_type;
-            g.is_synth = t.is_synth;
+        s.symbols[sid.i - 1i64] = g;
+    }
+    pass NIL;
+};
+
+// Those that stand for another symbol, once all of these are known. The name is in
+// the same section as its target.
+pub func:define_cli_aliases = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        DefSym:d = s.opts.defsyms[i];
+        if (d.target.i <= 0i64) { continue; }
+        SymId:sid = raw sym_get_or_create(s, d.name);
+        Symbol:g = s.symbols[sid.i - 1i64];
+        Symbol:t = s.symbols[(raw sym_get_or_create(s, d.target)).i - 1i64];
+        if (t.def == DefKind.None || t.def == DefKind.SharedDef) {
+            Place:p = raw no_place();
+            p.symbol = d.name;
+            discard(raw diag_record(s, SYM_UNDEFINED,
+                                    string_concat(raw str_text(s, d.target), " (named by --defsym)"), p));
+            ok = false;
+            continue;
         }
+        drop forget_definition(@g);
+        g.def = t.def;
+        g.def_file = t.def_file;
+        g.def_sec = t.def_sec;
+        g.def_shndx = t.def_shndx;
+        g.def_value = t.def_value +% d.offset;
+        g.def_type = t.def_type;
+        g.is_synth = t.is_synth;
         s.symbols[sid.i - 1i64] = g;
     }
     pass ok;
 };
 
 // After layout: a --defsym name goes where its target went, which may be one of
-// the linker's own symbols.
+// the linker's own symbols, or of its script.
 pub func:assign_cli_values = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.opts.defsyms.count) {
         DefSym:d = s.opts.defsyms[i];
         if (d.target.i <= 0i64) { continue; }
-        uint64:at = s.symbols[(raw sym_find(s, d.target)).i - 1i64].final_vaddr;
-        s.symbols[(raw sym_find(s, d.name)).i - 1i64].final_vaddr = at +% d.offset;
+        int64:from = (raw sym_find(s, d.target)).i - 1i64;
+        int64:to = (raw sym_find(s, d.name)).i - 1i64;
+        s.symbols[to].final_vaddr = s.symbols[from].final_vaddr +% d.offset;
+        if (s.symbols[to].is_synth) { s.symbols[to].def_shndx = s.symbols[from].def_shndx; }
     }
     pass NIL;
 };

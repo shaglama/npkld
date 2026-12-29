@@ -1,0 +1,798 @@
+// Addresses, loads and file offsets as a linker script asks for (plan doc 01
+// sections 3.2 & 3.3, doc 05 WP-25).
+//
+// The script runs from top to bottom, again and again until a round changes nothing
+// any more, because expressions may speak of what stands further down. A last round
+// reports errors, and notes the data and the gaps that go into the file.
+
+mod:script_layout;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/cli_syms.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
+use "../input/script_lexer.npk".*;
+use "./script_expr.npk".*;
+use "./script_group.npk".*;
+use "./sec_group.npk".*;
+use "./segments.npk".*;
+
+fixed int64:NONE = -1i64;
+fixed int64:ROUNDS_MAX = 16i64;
+
+// What placing one output section leaves for the next.
+#[derive(Copy)]
+struct:Walk = {
+    int64:memory;        // the regions of the last section, or -1
+    int64:load_memory;
+    uint64:last_vaddr;   // where it began
+    uint64:load_offset;  // from its address to its load address
+    bool:has_tls;        // thread-local sections without contents came before
+    uint64:tls_at;       // and end here
+};
+
+// --- gaps and data -----------------------------------------------------------
+
+func:fill_value = ScrFill(Session->:s, Eval->:ev, ScrFill:f) never fails {
+    if (f.expr == NONE) { pass f; }
+    pass ScrFill{ bits: (raw eval_expr(s, ev, f.expr)).v & 0FFFFFFFFhexu64, len: 4i64, expr: NONE };
+};
+
+// Nothing stands at [offset, offset + size) of an output section.
+func:leave_gap = NIL(Session->:s, Eval->:ev, OutSecId:id, uint64:offset, uint64:size, ScrFill:f) never fails {
+    if (!ev.report || size == 0u64 || f.len == 0i64) { pass NIL; }
+    drop list_push(@s.gaps, Gap{ out: id, offset: offset, size: size, bits: f.bits, len: f.len });
+    pass NIL;
+};
+
+// --- one output section ------------------------------------------------------
+
+// Move `.` to `to`, which can't be further down.
+func:move_dot = NIL(Session->:s, Eval->:ev, OutSecId:id, uint64:to, ScrFill:fill) never fails {
+    if (to < ev.dot) {
+        string:way = string_concat(string_concat(" from ", raw hex_text(ev.dot)), string_concat(" to ", raw hex_text(to)));
+        drop script_error(s, ev, SCR_BACKWARD_DOT, string_concat(raw str_text(s, s.out_secs[id.i - 1i64].name), way));
+        pass NIL;
+    }
+    drop leave_gap(s, ev, id, ev.dot -% ev.start, to -% ev.dot, fill);
+    ev.dot = to;
+    pass NIL;
+};
+
+// Place the sections that s.members[first ...] lists. `subalign` replaces their
+// alignments if it isn't 0.
+func:place_range = NIL(Session->:s, Eval->:ev, OutSecId:id, int64:first, int64:count,
+                       uint64:subalign, ScrFill:fill) never fails {
+    for (int64:i in first...(first + count)) {
+        int64:si = s.members[i];
+        uint64:align = is (subalign > 0u64) : subalign : s.input_secs[si].sh_addralign;
+        uint64:at = raw align_addr(ev.dot, align);
+        drop leave_gap(s, ev, id, ev.dot -% ev.start, at -% ev.dot, fill);
+        s.input_secs[si].out_offset = at -% ev.start;
+        ev.dot = at +% s.input_secs[si].sh_size;
+    }
+    pass NIL;
+};
+
+// Run the statements in the braces of an output section, which begins at ev.start.
+// `id` is NO_OUT_SEC for one that isn't in the output, and only sets symbols.
+func:run_items = NIL(Session->:s, Eval->:ev, ScrOutSec:o, OutSecId:id) never fails {
+    uint64:subalign = is (o.subalign_expr == NONE) : 0u64 : (raw eval_align(s, ev, o.subalign_expr));
+    ScrFill:fill = raw fill_value(s, ev, o.fill);
+    if (fill.len == 0i64 && id.i > 0i64) {
+        fill = raw default_fill(s, @s.out_secs[id.i - 1i64]);
+    }
+    for (int64:i in o.first_item...(o.first_item + o.item_count)) {
+        ScrItem:it = s.script.items[i];
+        ev.line = it.line;
+        ev.file = it.file;
+        if (it.kind == ScrItemKind.ItemInput) {
+            drop place_range(s, ev, id, it.first_member, it.member_count, subalign, fill);
+            continue;
+        }
+        if (id.i > 0i64) { s.out_secs[id.i - 1i64].size = ev.dot -% ev.start; } // for SIZEOF
+        if (it.kind == ScrItemKind.ItemAssert) { drop check_assertion(s, ev, it); continue; }
+        if (it.kind == ScrItemKind.ItemFill) { fill = raw fill_value(s, ev, it.fill); continue; }
+        if (it.kind == ScrItemKind.ItemAssign) {
+            if (!(raw str_eq_lit(s, it.name, "."))) { drop assign_script_sym(s, ev, it); continue; }
+            if (id.i <= 0i64) { continue; }
+            // A plain number counts from the start of the section.
+            ScrVal:v = raw eval_expr(s, ev, it.expr);
+            uint64:to = is (v.kind == ScrValKind.ValNumber) : (ev.start +% v.v) : v.v;
+            drop move_dot(s, ev, id, to, fill);
+            continue;
+        }
+        if (id.i <= 0i64) { continue; }
+        if (ev.report) {
+            uint64:value = (raw eval_expr(s, ev, it.expr)).v;
+            drop list_push(@s.script.data, ScrData{ out: id, offset: ev.dot -% ev.start, width: it.width, value: value });
+        }
+        ev.dot = ev.dot +% (it.width =>! uint64);
+    }
+    ev.line = o.line;
+    ev.file = o.file;
+    if (id.i > 0i64) { drop place_range(s, ev, id, o.first_tail, o.tail_count, subalign, fill); }
+    pass NIL;
+};
+
+// Where output section `o` goes: at the address it asks for, or behind the last one
+// in its region of MEMORY, or else at `.`.
+func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:align, bool:tls_zeros) never fails {
+    uint64:at = ev.dot;
+    if (tls_zeros) { at = is (w.has_tls) : w.tls_at : ev.dot; }
+    else if (o.memory != NONE) { at = s.script.memories[o.memory].pos; }
+    if (o.addr_expr == NONE) { pass raw align_addr(at, align); }
+    at = (raw eval_expr(s, ev, o.addr_expr)).v;
+    if (o.align_expr != NONE) { pass raw align_addr(at, align); }
+    if ((at & (align - 1u64)) != 0u64 && ev.report) {
+        string:what = string_concat(raw str_text(s, o.name), string_concat(" at ", raw hex_text(at)));
+        discard(raw diag_record(s, SCR_MISALIGNED, raw at_line(o.line, what), raw script_place(o.file)));
+    }
+    pass at;
+};
+
+// The distance from its address to its load address.
+func:load_offset_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:at, uint64:align) never fails {
+    if (o.at_expr != NONE) {
+        uint64:before = ev.dot;
+        ev.dot = at;
+        uint64:lma = (raw eval_expr(s, ev, o.at_expr)).v;
+        ev.dot = before;
+        pass lma -% at;
+    }
+    if (o.load_memory != NONE) { pass (raw align_addr(s.script.memories[o.load_memory].pos, align)) -% at; }
+    // Otherwise as far as the last section, unless that stands somewhere else.
+    if (w.memory != o.memory || w.load_memory != NONE || at < w.last_vaddr) { pass 0u64; }
+    pass w.load_offset;
+};
+
+// Note how far a region is full, and what went over its end first.
+func:use_region = NIL(Session->:s, Eval->:ev, int64:m, StrId:name, uint64:from, uint64:to) never fails {
+    ScrMemory:r = s.script.memories[m];
+    if (from < r.origin) {
+        string:what = string_concat(raw str_text(s, name), string_concat(" begins in front of the region ", raw str_text(s, r.name)));
+        drop script_error(s, ev, SCR_REGION_FULL, what);
+    }
+    if (to > r.pos) { r.pos = to; }
+    if (r.full.i <= 0i64 && (r.pos -% r.origin) > r.length) { r.full = name; }
+    s.script.memories[m] = r;
+    pass NIL;
+};
+
+func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails {
+    ScrOutSec:o = s.script.out_secs[k];
+    if (o.off || o.thrown_out) { pass NIL; }
+    // One that isn't in the output moves nothing, unless it sets symbols.
+    OutSecId:id = o.out;
+    if (id.i <= 0i64 && !o.has_symbols) { pass NIL; }
+    ev.line = o.line;
+    ev.file = o.file;
+    OutSec:os = is (id.i > 0i64) : s.out_secs[id.i - 1i64] : (raw absent_section(o.name));
+    bool:loaded = (os.sh_flags & SHF_ALLOC) != 0u64;
+    bool:tls_zeros = raw is_tls_nobits(@os);
+    uint64:align = raw eval_align(s, ev, o.align_expr);
+    uint64:least = is (o.subalign_expr == NONE) : o.align : (raw eval_align(s, ev, o.subalign_expr));
+    if (least > align) { align = least; }
+
+    uint64:before = ev.dot;
+    uint64:at = is (loaded) : (raw start_of(s, ev, w, @o, align, tls_zeros)) : 0u64;
+    uint64:load_offset = is (loaded) : (raw load_offset_of(s, ev, w, @o, at, align)) : 0u64;
+    if (id.i > 0i64) {
+        s.out_secs[id.i - 1i64].vaddr = at;
+        s.out_secs[id.i - 1i64].lma = at +% load_offset;
+        s.out_secs[id.i - 1i64].align = align;
+        if (loaded) { ev.sec = id; }
+    }
+    s.script.out_secs[k].vaddr = at;
+    s.script.out_secs[k].lma = at +% load_offset;
+
+    ev.start = at;
+    ev.dot = at;
+    ev.inside = true;
+    drop run_items(s, ev, o, id);
+    ev.inside = false;
+    uint64:stop = ev.dot;
+    uint64:size = stop -% at;
+    if (id.i > 0i64) { s.out_secs[id.i - 1i64].size = size; }
+    s.script.out_secs[k].size = size;
+    drop note_value(ev, at);
+    drop note_value(ev, load_offset);
+    drop note_value(ev, size);
+    if (size > IMAGE_MAX) {
+        ev.dot = before;
+        if (ev.report) { discard(raw diag_simple(s, LAY_TOO_BIG, raw str_text(s, o.name))); ev.ok = false; }
+        pass NIL;
+    }
+    if (!loaded) { ev.dot = before; pass NIL; }
+    if (tls_zeros) {
+        // Every thread has its own, so it takes no addresses from what follows.
+        w.has_tls = true;
+        w.tls_at = stop;
+        ev.dot = before;
+        pass NIL;
+    }
+    if (o.memory != NONE) { drop use_region(s, ev, o.memory, o.name, at, stop); }
+    if (o.load_memory != NONE && o.load_memory != o.memory && os.sh_type != SHT_NOBITS) {
+        drop use_region(s, ev, o.load_memory, o.name, at +% load_offset, stop +% load_offset);
+    }
+    w.memory = o.memory;
+    w.load_memory = o.load_memory;
+    w.load_offset = load_offset;
+    w.last_vaddr = at;
+    pass NIL;
+};
+
+// What stands for an output section that isn't there.
+func:absent_section = OutSec(StrId:name) never fails {
+    pass OutSec{
+        id: NO_OUT_SEC, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: SHF_ALLOC,
+        vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64
+    };
+};
+
+// --- one round ---------------------------------------------------------------
+
+func:set_regions = NIL(Session->:s, Eval->:ev) never fails {
+    for (int64:i in 0i64...s.script.memories.count) {
+        uint64:origin = (raw eval_expr(s, ev, s.script.memories[i].origin_expr)).v;
+        uint64:length = (raw eval_expr(s, ev, s.script.memories[i].length_expr)).v;
+        s.script.memories[i].origin = origin;
+        s.script.memories[i].length = length;
+        s.script.memories[i].pos = origin;
+        s.script.memories[i].full = NO_STR;
+    }
+    pass NIL;
+};
+
+// Run every statement of the script. Without SECTIONS there are only assignments.
+func:run_script = NIL(Session->:s, Eval->:ev, uint64:origin) never fails {
+    ev.round = ev.round + 1i64;
+    ev.hash = 0u64;
+    ev.dot = origin;
+    ev.sec = NO_OUT_SEC;
+    ev.data_start = 0u64;
+    ev.relro_end = 0u64;
+    ev.file = NO_STR;
+    ev.line = 0i64;
+    drop set_regions(s, ev);
+    Walk:w = Walk{ memory: NONE, load_memory: NONE, last_vaddr: 0u64, load_offset: 0u64, has_tls: false, tls_at: 0u64 };
+    for (int64:i in 0i64...s.script.stmts.count) {
+        ScrStmt:st = s.script.stmts[i];
+        ev.stmt = i;
+        if (st.out != NONE) { drop place_out_sec(s, ev, @w, st.out); continue; }
+        ScrItem:it = s.script.items[st.item];
+        ev.line = it.line;
+        ev.file = it.file;
+        if (it.kind == ScrItemKind.ItemAssert) { drop check_assertion(s, ev, it); continue; }
+        if (!(raw str_eq_lit(s, it.name, "."))) { drop assign_script_sym(s, ev, it); continue; }
+        uint64:to = (raw eval_expr(s, ev, it.expr)).v;
+        if (to < ev.dot && w.memory == NONE) {
+            string:way = string_concat(string_concat("from ", raw hex_text(ev.dot)), string_concat(" to ", raw hex_text(to)));
+            drop script_error(s, ev, SCR_BACKWARD_DOT, way);
+        }
+        ev.dot = to;
+        drop note_value(ev, to);
+    }
+    pass NIL;
+};
+
+// --- loads -------------------------------------------------------------------
+
+func:flags_of = uint32(OutSec->:os) never fails {
+    uint32:flags = PF_R;
+    if ((os.sh_flags & SHF_WRITE) != 0u64) { flags = flags | PF_W; }
+    if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { flags = flags | PF_X; }
+    pass flags;
+};
+
+// Whether a section needs another load than the one before it, `last`, which ends
+// at `stop` and is in a load with `flags`.
+func:begins_load = bool(Session->:s, OutSec->:last, uint64:stop, uint32:flags, OutSec->:os) never fails {
+    if ((os.lma -% os.vaddr) != (last.lma -% last.vaddr) || os.vaddr < stop) { pass true; }
+    // What shares a page has to share a load.
+    if ((raw align_addr(os.vaddr +% 1u64, raw page_size(s))) == (raw align_addr(stop, raw page_size(s)))) { pass false; }
+    // Whole pages between them would only take room in the file.
+    if (((os.vaddr -% (raw align_addr(stop, s.opts.max_page_size))) >> 63u64) == 0u64) {
+        if ((os.vaddr -% (raw align_addr(stop, s.opts.max_page_size))) >= s.opts.max_page_size) { pass true; }
+    }
+    if ((raw flags_of(os)) != flags) { pass true; }
+    pass last.sh_type == SHT_NOBITS && os.sh_type != SHT_NOBITS;
+};
+
+func:align_load = NIL(Session->:s, Load->:ld) never fails {
+    for (int64:i in ld.first...ld.stop) {
+        if (s.out_secs[i].align > ld.align) { ld.align = s.out_secs[i].align; }
+    }
+    pass NIL;
+};
+
+// Divide the loaded sections among loads. Empty ones go with their neighbours.
+func:divide_loads = List<Load>(Session->:s) never fails {
+    List<Load>:loads = raw list_init::<Load>(8i64);
+    int64:last = NONE;   // the last section with a size
+    uint64:stop = 0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64) { break; }
+        if (os.size > 0u64 && !(raw is_tls_nobits(@os))) {
+            bool:begins = last == NONE;
+            if (last != NONE) {
+                OutSec:before = s.out_secs[last];
+                begins = raw begins_load(s, @before, stop, loads[loads.count - 1i64].flags, @os);
+            }
+            if (begins) {
+                drop list_push(@loads, raw new_load(is (last == NONE) : 0i64 : i, PF_R, raw page_size(s)));
+                loads[loads.count - 1i64].vaddr = os.vaddr;
+                loads[loads.count - 1i64].paddr = os.lma;
+            }
+            last = i;
+            stop = os.vaddr +% os.size;
+            loads[loads.count - 1i64].flags = loads[loads.count - 1i64].flags | (raw flags_of(@os));
+        }
+        if (loads.count > 0i64) { loads[loads.count - 1i64].stop = i + 1i64; }
+    }
+    for (int64:k in 0i64...loads.count) {
+        Load:ld = loads[k];
+        drop align_load(s, @ld);
+        loads[k] = ld;
+    }
+    pass move(loads);
+};
+
+// Give the sections of a load their places in the file, from offset `at` on. Offsets
+// are congruent to addresses modulo the load's alignment, so that the file can be
+// mapped. A section without contents has zeros in the file if there are contents
+// behind it. A load that begins with the headers is at offset 0. Returns the end.
+func:place_load = uint64(Session->:s, Load->:ld, uint64:at) never fails {
+    ld.file_off = is (at == 0u64) : 0u64 : (raw align_vaddr_to_off(at, ld.vaddr, ld.align));
+    uint64:file_stop = ld.file_off;
+    uint64:stop = ld.vaddr;
+    for (int64:i in ld.first...ld.stop) {
+        OutSec->:os = @s.out_secs[i];
+        os.file_off = file_stop;
+        if (os.size == 0u64 || (raw is_tls_nobits(os))) { continue; }
+        stop = os.vaddr +% os.size;
+        if (os.sh_type == SHT_NOBITS) { continue; }
+        os.file_off = ld.file_off +% (os.vaddr -% ld.vaddr);
+        file_stop = os.file_off +% os.size;
+    }
+    ld.file_size = file_stop -% ld.file_off;
+    ld.mem_size = stop -% ld.vaddr;
+    pass file_stop;
+};
+
+// Whether the headers of the file can go in front of the first section, in the page
+// that it begins in. Then the first load has them.
+func:take_headers = bool(Session->:s, List<Load>->:loads) never fails {
+    s.base_vaddr = 0u64;
+    if (loads.count == 0i64) { pass false; }
+    uint64:lowest = (<-loads)[0i64].vaddr;
+    for (int64:k in 1i64...loads.count) {
+        if ((<-loads)[k].vaddr < lowest) { lowest = (<-loads)[k].vaddr; }
+    }
+    s.base_vaddr = lowest;
+    Load:ld = (<-loads)[0i64];
+    uint64:page = raw page_size(s);
+    uint64:skip = lowest & (page - 1u64);
+    if (ld.vaddr != lowest || (raw headers_size(s)) > skip) { pass false; }
+    ld.vaddr = lowest - skip;
+    ld.paddr = ld.paddr -% skip;
+    if ((ld.vaddr & (ld.align - 1u64)) != 0u64) { ld.align = page; }
+    (<-loads)[0i64] = ld;
+    s.base_vaddr = ld.vaddr;
+    pass true;
+};
+
+// What DATA_SEGMENT_RELRO_END protects: the pages up to there.
+func:relro_range = Load(Session->:s, Eval->:ev) never fails {
+    Load:r = raw new_load(0i64, PF_R, 1u64);
+    if (ev.relro_end <= ev.data_start) { pass r; }
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64 || os.size == 0u64) { continue; }
+        if (os.vaddr < ev.data_start || os.vaddr >= ev.relro_end || (raw is_tls_nobits(os))) { continue; }
+        if (r.stop == 0i64) {
+            r.first = i;
+            r.vaddr = os.vaddr;
+            r.paddr = os.lma;
+            r.file_off = os.file_off;
+            r.mem_size = ev.relro_end - os.vaddr;
+        }
+        r.stop = i + 1i64;
+        if (os.sh_type != SHT_NOBITS) { r.file_size = (os.file_off +% os.size) -% r.file_off; }
+    }
+    pass r;
+};
+
+// Lay out the file around the sections. Returns where their contents end.
+func:lay_out_file = uint64(Session->:s, Eval->:ev) never fails {
+    if (s.opts.mode == LinkMode.FlatBinary) { pass 0u64; }
+    if (s.script.phdrs.count > 0i64) { pass raw follow_phdrs(s, ev); }
+    List<Load>:loads = raw divide_loads(s);
+    bool:headers = raw take_headers(s, @loads);
+    uint64:stop = is (headers) : 0u64 : (raw headers_size(s));
+    for (int64:k in 0i64...loads.count) {
+        Load:ld = loads[k];
+        stop = raw place_load(s, @ld, stop);
+        loads[k] = ld;
+    }
+    drop measure_tls(s);
+    drop make_phdrs(s, @loads, raw relro_range(s, ev), headers);
+    pass stop;
+};
+
+// --- PHDRS -------------------------------------------------------------------
+
+func:phdr_named = int64(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.script.phdrs.count) {
+        if (s.script.phdrs[i].name.i == name.i) { pass i; }
+    }
+    pass NONE;
+};
+
+// Where the headers of an output section begin in Script.phdr_names, and how many
+// there are.
+#[derive(Copy)]
+struct:Range = {
+    int64:first;         // -1 for the first PT_LOAD
+    int64:count;
+};
+
+// The headers of every output section. One without any has those of the section
+// before it, and the first ones go to the first PT_LOAD.
+func:headers_of_sections = List<Range>(Session->:s) never fails {
+    List<Range>:out = raw list_init::<Range>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) { drop list_push(@out, Range{ first: NONE, count: 0i64 }); }
+    Range:now = Range{ first: NONE, count: 0i64 };
+    for (int64:i in 0i64...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE) { continue; }
+        ScrOutSec:o = s.script.out_secs[k];
+        if (o.out.i <= 0i64) { continue; }
+        bool:loaded = (s.out_secs[o.out.i - 1i64].sh_flags & SHF_ALLOC) != 0u64;
+        if (o.phdr_count > 0i64) { now = Range{ first: o.first_phdr, count: o.phdr_count }; }
+        if (loaded) { out[o.out.i - 1i64] = now; }
+    }
+    pass move(out);
+};
+
+func:is_in_header = bool(Session->:s, Range:r, int64:h, int64:first_load) never fails {
+    if (r.first == NONE) { pass h == first_load; }
+    for (int64:i in r.first...(r.first + r.count)) {
+        if (s.script.phdr_names[i].i == s.script.phdrs[h].name.i) { pass true; }
+    }
+    pass false;
+};
+
+func:check_phdr_names = NIL(Session->:s, Eval->:ev) never fails {
+    for (int64:i in 0i64...s.script.phdr_names.count) {
+        StrId:name = s.script.phdr_names[i];
+        // :NONE takes a section out of all headers.
+        if ((raw phdr_named(s, name)) != NONE || (raw str_eq_lit(s, name, "NONE"))) { continue; }
+        drop script_error(s, ev, SCR_PHDRS, string_concat("there is no program header ", raw str_text(s, name)));
+    }
+    pass NIL;
+};
+
+// Whether one of the output sections [first, stop) takes room in a load.
+func:takes_room = bool(Session->:s, int64:first, int64:stop) never fails {
+    for (int64:i in first...stop) {
+        OutSec->:os = @s.out_secs[i];
+        if (os.size > 0u64 && !(raw is_tls_nobits(os))) { pass true; }
+    }
+    pass false;
+};
+
+// What the header number `h` covers: from its first section to its last one. With
+// PHDRS and FILEHDR it begins at the start of the image.
+func:covered = Load(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:first_load) never fails {
+    ScrPhdr:p = s.script.phdrs[h];
+    Load:ld = raw new_load(0i64, 0u32, 1u64);
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64) { break; }
+        if (!(raw is_in_header(s, (<-of)[i], h, first_load))) { continue; }
+        if (ld.stop == 0i64) { ld.first = i; ld.stop = i; ld.vaddr = os.vaddr; ld.paddr = os.lma; }
+        if (p.p_type == PT_LOAD && (raw takes_room(s, ld.stop, i))) {
+            string:what = string_concat("other sections stand between those of ", raw str_text(s, p.name));
+            drop script_error(s, ev, SCR_PHDRS, what);
+        }
+        ld.stop = i + 1i64;
+        ld.flags = ld.flags | (raw flags_of(@os));
+        if (os.align > ld.align) { ld.align = os.align; }
+    }
+    if (p.p_type != PT_LOAD) { pass ld; }
+    if (ld.align < (raw page_size(s))) { ld.align = raw page_size(s); }
+    if (ld.stop == 0i64) { ld.vaddr = s.base_vaddr; ld.paddr = s.base_vaddr; }
+    if (p.file_header || p.table) {
+        ld.paddr = ld.paddr -% (ld.vaddr -% s.base_vaddr);
+        ld.vaddr = s.base_vaddr;
+        if ((ld.vaddr & (ld.align - 1u64)) != 0u64) { ld.align = raw page_size(s); }
+    }
+    pass ld;
+};
+
+// The lowest address of a loaded section, or the highest there is without any.
+func:lowest_address = uint64(Session->:s) never fails {
+    uint64:lowest = ~0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64 || os.size == 0u64) { continue; }
+        if (os.vaddr < lowest) { lowest = os.vaddr; }
+    }
+    pass lowest;
+};
+
+// The headers that PHDRS lists, and nothing else.
+func:follow_phdrs = uint64(Session->:s, Eval->:ev) never fails {
+    ev.line = 0i64;
+    drop check_phdr_names(s, ev);
+    int64:first_load = NONE;
+    bool:wanted = false; // the headers of the file in memory
+    for (int64:h in 0i64...s.script.phdrs.count) {
+        ScrPhdr:p = s.script.phdrs[h];
+        if (first_load == NONE && p.p_type == PT_LOAD) { first_load = h; }
+        wanted = wanted || p.file_header || p.table;
+    }
+    uint64:headers = (ELF64_EHDR_SIZE => uint64) + ((s.script.phdrs.count =>! uint64) * (ELF64_PHDR_SIZE => uint64));
+    uint64:lowest = raw lowest_address(s);
+    s.base_vaddr = is (lowest == ~0u64) : 0u64 : lowest;
+    if (wanted) {
+        // They go in front of the first section.
+        if (lowest < headers) { drop script_error(s, ev, SCR_PHDRS, "there is no room for the headers of the file"); }
+        s.base_vaddr = (lowest -% headers) & (~((raw page_size(s)) - 1u64));
+    }
+
+    List<Range>:of = raw headers_of_sections(s);
+    List<Load>:covers = raw list_init::<Load>(8i64);
+    List<bool>:in_load = raw list_init::<bool>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) { drop list_push(@in_load, false); }
+    uint64:at = headers;
+    for (int64:h in 0i64...s.script.phdrs.count) {
+        ScrPhdr:p = s.script.phdrs[h];
+        Load:ld = raw covered(s, ev, @of, h, first_load);
+        if (p.p_type == PT_LOAD) {
+            drop align_load(s, @ld);
+            bool:begins_file = p.file_header || p.table;
+            uint64:stop = raw place_load(s, @ld, is (begins_file) : 0u64 : at);
+            if (begins_file && ld.file_size < headers) { ld.file_size = headers; }
+            if (ld.mem_size < ld.file_size) { ld.mem_size = ld.file_size; }
+            if (stop > at) { at = stop; }
+            for (int64:i in ld.first...ld.stop) {
+                if (in_load[i] && s.out_secs[i].size > 0u64) {
+                    string:what = string_concat(raw str_text(s, s.out_secs[i].name), " is in two loads");
+                    drop script_error(s, ev, SCR_PHDRS, what);
+                }
+                in_load[i] = true;
+            }
+        }
+        drop list_push(@covers, ld);
+    }
+    // What no load has is only in the file.
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64 || in_load[i]) { continue; }
+        os.file_off = raw align_addr(at, os.align);
+        if (os.sh_type != SHT_NOBITS) { at = os.file_off +% os.size; }
+    }
+    drop measure_tls(s);
+    drop list_clear(@s.phdrs);
+    for (int64:h in 0i64...s.script.phdrs.count) { drop add_script_phdr(s, ev, h, covers[h], headers); }
+    pass at;
+};
+
+// Add the header number `h` of PHDRS. `ld` is what it covers, with the addresses and
+// offsets of a PT_LOAD worked out.
+func:add_script_phdr = NIL(Session->:s, Eval->:ev, int64:h, Load:ld, uint64:headers) never fails {
+    ScrPhdr:p = s.script.phdrs[h];
+    uint64:align = 1u64;
+    if (p.p_type == PT_LOAD) {
+        align = ld.align;
+    } else if (ld.first < ld.stop) {
+        uint64:stop = ld.vaddr;
+        ld.file_off = s.out_secs[ld.first].file_off;
+        uint64:file_stop = ld.file_off;
+        align = ld.align;
+        for (int64:i in ld.first...ld.stop) {
+            OutSec->:os = @s.out_secs[i];
+            if (os.size == 0u64) { continue; }
+            stop = os.vaddr +% os.size;
+            if (os.sh_type != SHT_NOBITS) { file_stop = os.file_off +% os.size; }
+        }
+        ld.mem_size = stop -% ld.vaddr;
+        ld.file_size = file_stop -% ld.file_off;
+    } else if (p.table || p.p_type == PT_PHDR) {
+        ld.file_off = ELF64_EHDR_SIZE => uint64;
+        ld.vaddr = s.base_vaddr +% ld.file_off;
+        ld.paddr = ld.vaddr;
+        ld.file_size = headers - ld.file_off;
+        ld.mem_size = ld.file_size;
+        align = 8u64;
+    }
+    if (p.p_type == PT_GNU_STACK) {
+        align = 16u64;
+        ld.mem_size = s.opts.stack_size;
+    }
+    if (p.p_type == PT_TLS) {
+        align = s.dyn_tbls.tls_align;
+        ld.mem_size = s.dyn_tbls.tls_memsz;
+        ld.file_size = s.dyn_tbls.tls_filesz;
+    }
+    uint32:flags = is (ld.flags == 0u32) : PF_R : ld.flags;
+    if (p.p_type == PT_GNU_STACK && ld.flags == 0u32) { flags = is (s.opts.execstack) : (PF_R | PF_W | PF_X) : (PF_R | PF_W); }
+    if (p.flags_expr != NONE) { flags = ((raw eval_expr(s, ev, p.flags_expr)).v & 0FFFFFFFFhexu64) =>! uint32; }
+    if (p.at_expr != NONE) { ld.paddr = (raw eval_expr(s, ev, p.at_expr)).v; }
+    drop add_phdr(s, p.p_type, flags, ld.file_off, ld.vaddr, ld.paddr, ld.file_size, ld.mem_size, align);
+    pass NIL;
+};
+
+// --- flat images -------------------------------------------------------------
+
+// Without headers the load addresses are the places in the file: that of the lowest
+// section with contents is its first byte (doc 01 section 3.3).
+pub func:place_flat = bool(Session->:s) never fails {
+    uint64:lowest = ~0u64;
+    uint64:stop = 0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if (os.sh_type == SHT_NOBITS || os.size == 0u64 || (os.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        if (os.lma < lowest) { lowest = os.lma; }
+        if ((os.lma +% os.size) > stop) { stop = os.lma +% os.size; }
+    }
+    s.contents_size = 0u64;
+    drop list_clear(@s.phdrs);
+    if (stop <= lowest) { pass true; }
+    if ((stop - lowest) > FLAT_MAX) {
+        discard(raw diag_simple(s, LAY_FLAT_TOO_BIG, string_concat("it goes from ", string_concat(raw hex_text(lowest), string_concat(" to ", raw hex_text(stop))))));
+        pass false;
+    }
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        os.file_off = is (os.lma >= lowest && os.lma <= stop) : (os.lma - lowest) : 0u64;
+    }
+    s.contents_size = stop - lowest;
+    pass true;
+};
+
+// --- checks ------------------------------------------------------------------
+
+func:check_regions = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in 0i64...s.script.memories.count) {
+        ScrMemory:m = s.script.memories[i];
+        if (m.full.i <= 0i64) { continue; }
+        uint64:over = (m.pos -% m.origin) -% m.length;
+        string:what = string_concat(raw str_text(s, m.name), string_concat(", by ", int_to_string(over =>! int64)));
+        what = string_concat(what, string_concat(" bytes, beginning with ", raw str_text(s, m.full)));
+        discard(raw diag_simple(s, SCR_REGION_FULL, what));
+        ok = false;
+    }
+    pass ok;
+};
+
+// Whether no two sections have the same address, or load address.
+func:check_overlaps = bool(Session->:s, bool:load) never fails {
+    List<SortItem>:order = raw list_init::<SortItem>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64 || os.size == 0u64 || (raw is_tls_nobits(os))) { continue; }
+        if (load && os.sh_type == SHT_NOBITS) { continue; } // nothing is loaded there
+        drop list_push(@order, SortItem{ key: is (load) : os.lma : os.vaddr, val: i });
+    }
+    drop sort_items(@order);
+    bool:ok = true;
+    for (int64:k in 1i64...order.count) {
+        OutSec:a = s.out_secs[order[k - 1i64].val];
+        OutSec:b = s.out_secs[order[k].val];
+        if ((order[k].key -% order[k - 1i64].key) >= a.size) { continue; }
+        string:both = string_concat(raw str_text(s, a.name), string_concat(" and ", raw str_text(s, b.name)));
+        string:at = string_concat(is (load) : " at the load address " : " at ", raw hex_text(order[k].key));
+        discard(raw diag_simple(s, SCR_OVERLAP, string_concat(both, at)));
+        ok = false;
+    }
+    pass ok;
+};
+
+// A page that is both writable and executable helps attackers, but the script may
+// have its reasons.
+func:warn_write_and_execute = NIL(Session->:s) never fails {
+    uint32:both = PF_W | PF_X;
+    for (int64:i in 0i64...s.phdrs.count) {
+        Phdr:ph = s.phdrs[i];
+        if (ph.p_type != PT_LOAD || (ph.p_flags & both) != both) { continue; }
+        string:what = string_concat("the load at ", raw hex_text(ph.p_vaddr));
+        discard(raw diag_record_as(s, LAY_RWX, DiagSeverity.Warning, what, raw no_place()));
+    }
+    pass NIL;
+};
+
+// --- all of it ---------------------------------------------------------------
+
+// Give the symbols of the script the values of the last round.
+func:finish_symbols = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.script.syms.count) {
+        ScrSym:y = s.script.syms[i];
+        Symbol->:g = @s.symbols[y.sym.i - 1i64];
+        if (!g.is_synth) { continue; } // --defsym has replaced it
+        g.final_vaddr = y.val.v;
+        if (g.def_shndx != SHN_ABS) { g.def_shndx = is (y.val.sec.i > 0i64) : (y.val.sec.i =>! uint32) : 1u32; }
+    }
+    pass NIL;
+};
+
+// Run the script until nothing changes any more, and once again for its errors.
+func:settle = bool(Session->:s, Eval->:ev, uint64:origin) never fails {
+    uint64:hash = 0u64;
+    bool:settled = false;
+    uint64:stop = 0u64;
+    for (int64:round in 0i64...ROUNDS_MAX) {
+        ev.headers = is (s.opts.mode == LinkMode.FlatBinary) : 0u64 : (raw headers_size(s));
+        drop run_script(s, ev, origin);
+        if (s.script.has_sections) { discard(raw lay_out_file(s, ev)); }
+        drop note_value(ev, s.phdrs.count =>! uint64);
+        settled = round > 0i64 && ev.hash == hash;
+        hash = ev.hash;
+        if (settled) { break; }
+    }
+    if (!settled) {
+        discard(raw diag_simple(s, SCR_EXPR, "its addresses change in every round of layout"));
+        pass false;
+    }
+    ev.report = true;
+    drop run_script(s, ev, origin);
+    if (s.script.has_sections) { stop = raw lay_out_file(s, ev); }
+    ev.report = false;
+    drop finish_symbols(s);
+    s.contents_size = is (s.script.has_sections) : stop : s.contents_size;
+    pass ev.ok;
+};
+
+// The assignments of a script that leaves the layout to the linker.
+pub func:evaluate_script = bool(Session->:s) never fails {
+    Eval:ev = raw new_eval();
+    if (!(raw settle(s, @ev, s.base_vaddr))) { pass false; }
+    drop assign_cli_values(s);
+    pass true;
+};
+
+// The layout that a script describes. False after an error.
+pub func:layout_with_script = bool(Session->:s) never fails {
+    if (!(raw group_by_script(s))) { pass false; }
+    if (!(raw check_counts(s))) { pass false; }
+    drop align_tls(s);
+    drop link_tables(s);
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i > 0i64) { s.script.out_secs[k].align = s.out_secs[id.i - 1i64].align; }
+    }
+    Eval:ev = raw new_eval();
+    bool:ok = raw settle(s, @ev, is (s.opts.has_image_base) : s.opts.image_base : 0u64);
+    if (!(raw check_regions(s))) { ok = false; }
+    if (!ok) { pass false; }
+    if (s.opts.check_sections) {
+        ok = raw check_overlaps(s, false);
+        if (ok) { ok = raw check_overlaps(s, true); }
+        if (!ok) { pass false; }
+    }
+    if (s.contents_size > IMAGE_MAX) {
+        discard(raw diag_simple(s, LAY_TOO_BIG, ""));
+        pass false;
+    }
+    if (s.opts.mode == LinkMode.FlatBinary) {
+        drop measure_tls(s);
+        if (!(raw place_flat(s))) { pass false; }
+    } else {
+        if (!(raw check_counts(s))) { pass false; }
+        if (s.opts.warn_rwx) { drop warn_write_and_execute(s); }
+        drop place_unloaded(s, s.contents_size);
+    }
+    drop assign_symbol_values(s);
+    pass true;
+};

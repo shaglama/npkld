@@ -4,7 +4,8 @@
 //   FF 25          jmp  *slot(%rip)      -> E9     jmp sym, and a nop
 //
 // The scan chose the loads and bounded the size of the image, so neither the
-// instruction nor the distance can be wrong here.
+// instruction nor the distance can be wrong here. Only a linker script can put things
+// further apart. Then npkld links again without this.
 
 mod:gotpcrelx;
 
@@ -28,7 +29,9 @@ pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:r
     uint8:mrm = img[dst - 1i64];
     uint64:dist = (target -% place) -% 4u64;
     if (!(raw fits_i32s(dist)) || !(raw fits_i32s(dist +% 1u64))) {
-        pass raw relax_defect(s, sec, ri, "the target is out of range");
+        if (!s.script.given) { pass raw relax_defect(s, sec, ri, "the target is out of range"); }
+        s.out_of_reach = true;
+        pass false;
     }
     uint32:disp = (dist & 0FFFFFFFFhexu64) =>! uint32;
     if (op == 08Bhexu8 && (mrm & 0C7hexu8) == 05hexu8) {

@@ -71,11 +71,10 @@ func:takes_value = bool(string:name) pure never fails {
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
     pass raw one_of("d dc dp g relax demangle no-demangle no-ld-generated-unwind-info", name) ||
-         raw one_of("ld-generated-unwind-info sort-common check-sections no-check-sections no-icf-sections", name) ||
+         raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads no-mmap-output-file no-map-whole-files", name) ||
-         raw one_of("no-warn-mismatch warn-common no-warn-common warn-rwx-segments no-warn-rwx-segments", name) ||
-         raw one_of("warn-execstack no-warn-execstack rosegment no-rosegment secure-plt", name) ||
+         raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
          raw one_of("undefined-version no-undefined-version no-add-needed no-copy-dt-needed-entries", name);
 };
 
@@ -85,10 +84,10 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("r i relocatable q emit-relocs Ttext Tdata Tbss section-start N omagic n nmagic", name) ||
+    pass raw one_of("r i relocatable q emit-relocs Ttext Tdata Tbss section-start N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("compress-debug-sections icf pack-dyn-relocs section-ordering-file symbol-ordering-file", name) ||
-         raw one_of("Ur EB EL no-omagic no-nmagic add-needed copy-dt-needed-entries gdb-index", name);
+         raw one_of("Ur EB EL add-needed copy-dt-needed-entries gdb-index", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -404,6 +403,9 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw one_of("no-pie nopie", name)) { ps.no_pie = true; pass Applied.Yes; }
     if (raw one_of("shared Bshareable", name)) { ps.shared = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
+    // Programs that aren't mapped page by page are for no loader either.
+    if (raw one_of("n nmagic", name)) { s.opts.nmagic = true; ps.state.bstatic = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-nmagic")) { s.opts.nmagic = false; pass Applied.Yes; }
     if (raw str_eq(name, "nostdlib")) { s.opts.nostdlib = true; pass Applied.Yes; }
 
     // What it exports.
@@ -445,6 +447,12 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "fatal-warnings")) { s.opts.fatal_warnings = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-fatal-warnings")) { s.opts.fatal_warnings = false; pass Applied.Yes; }
     if (raw one_of("w no-warnings", name)) { s.opts.no_warnings = true; pass Applied.Yes; }
+    if (raw str_eq(name, "check-sections")) { s.opts.check_sections = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-check-sections")) { s.opts.check_sections = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-rwx-segments")) { s.opts.warn_rwx = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-rwx-segments")) { s.opts.warn_rwx = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-execstack")) { s.opts.warn_execstack = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-execstack")) { s.opts.warn_execstack = false; pass Applied.Yes; }
 
     // What it tells about itself and the link.
     if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
@@ -568,6 +576,7 @@ func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
     else if (ps.is_static) { mode = is (ps.pie) : LinkMode.StaticPie : LinkMode.StaticExec; }
     else if (ps.pie) { mode = LinkMode.PieExec; }
     s.opts.mode = mode;
+    if (s.opts.nmagic) { s.opts.relro = false; } // protection works on whole pages
     bool:loaded = (mode == LinkMode.DynamicExec || mode == LinkMode.PieExec);
     if (loaded && !ps.has_interp && !s.opts.no_dynamic_linker) {
         s.opts.interp = "/lib64/ld-linux-x86-64.so.2";
@@ -611,7 +620,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
         s.cli_failed = true;
         pass false;
     }
-    if (s.opts.inputs.count == 0i64) {
+    if (s.opts.inputs.count == 0i64 && s.opts.script_file.len == 0i64) { // which may name some
         discard(raw diag_simple(s, CLI_NO_INPUTS, ""));
         s.cli_failed = true;
         pass false;

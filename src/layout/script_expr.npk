@@ -1,0 +1,393 @@
+// The values of expressions in linker scripts (plan doc 01 section 3.2).
+//
+// Layout goes over a script again and again until nothing moves any more, so that
+// expressions can speak of what comes further down. What is wrong with one counts in
+// the last round only, when everything has its final value.
+
+mod:script_expr;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../resolve/synth_syms.npk".*;
+use "../resolve/script_syms.npk".*;
+use "../reloc/addresses.npk".*;
+use "../io/diag_json.npk".*;
+use "../input/script_lexer.npk".*;
+
+fixed int64:NONE = -1i64;
+
+// Where layout stands in the script.
+#[derive(Copy)]
+pub struct:Eval = {
+    int64:round;
+    bool:report;         // it's the last round
+    bool:ok;             // nothing was wrong in it
+    uint64:hash;         // of what this round has worked out
+    uint64:dot;
+    OutSecId:sec;        // the output section `.` belongs to, or NO_OUT_SEC before the first
+    bool:inside;         // in the braces of an output section
+    uint64:start;        // and its address
+    int64:stmt;          // in Script.stmts
+    StrId:file;          // for messages
+    int64:line;
+    uint64:headers;      // SIZEOF_HEADERS
+    uint64:data_start;   // what DATA_SEGMENT_ALIGN and DATA_SEGMENT_RELRO_END gave
+    uint64:relro_end;
+};
+
+pub func:new_eval = Eval() never fails {
+    pass Eval{
+        round: 0i64, report: false, ok: true, hash: 0u64, dot: 0u64, sec: NO_OUT_SEC, inside: false,
+        start: 0u64, stmt: 0i64, file: NO_STR, line: 0i64, headers: 0u64, data_start: 0u64, relro_end: 0u64
+    };
+};
+
+// Make `v` count for whether anything has changed since the last round.
+pub func:note_value = NIL(Eval->:ev, uint64:v) never fails {
+    ev.hash = (ev.hash ^ v) *% 01000193hexu64;
+    ev.hash = ev.hash ^ (ev.hash >> 29u64);
+    pass NIL;
+};
+
+// Something is wrong with the statement at hand.
+pub func:script_error = NIL(Session->:s, Eval->:ev, int64:code, string:what) never fails {
+    if (!ev.report) { pass NIL; }
+    ev.ok = false;
+    if (ev.line <= 0i64) { discard(raw diag_record(s, code, what, raw script_place(ev.file))); pass NIL; }
+    discard(raw diag_record(s, code, raw at_line(ev.line, what), raw script_place(ev.file)));
+    pass NIL;
+};
+
+func:number = ScrVal(uint64:v) pure never fails {
+    pass ScrVal{ kind: ScrValKind.ValNumber, v: v, sec: NO_OUT_SEC };
+};
+
+func:address = ScrVal(uint64:v, OutSecId:sec) pure never fails {
+    pass ScrVal{ kind: ScrValKind.ValAddress, v: v, sec: sec };
+};
+
+// The next multiple of `n`, which may be any number here.
+pub func:round_up = uint64(uint64:v, uint64:n) pure never fails {
+    if (n <= 1u64) { pass v; }
+    uint64:over = v % n;
+    pass is (over == 0u64) : v : (v +% (n - over));
+};
+
+// --- symbols -----------------------------------------------------------------
+
+func:is_defined = bool(Symbol->:g) never fails {
+    pass g.def != DefKind.None && (g.def != DefKind.SharedDef || g.needs_copy);
+};
+
+func:undefined = ScrVal(Session->:s, Eval->:ev, StrId:name) never fails {
+    drop script_error(s, ev, SYM_UNDEFINED, string_concat(raw str_text(s, name), " (named by the linker script)"));
+    pass raw number(0u64);
+};
+
+// The address of offset `off` of an input section, in the output section it went to.
+func:input_address = ScrVal(Session->:s, SecId:sec, uint64:off) never fails {
+    uint32:n = raw section_number(s, sec);
+    OutSecId:os = is (n == SHN_ABS) : NO_OUT_SEC : (OutSecId{ i: n => int64 });
+    pass raw address(raw input_vaddr(s, sec, off), os);
+};
+
+func:object_symbol = ScrVal(Session->:s, Eval->:ev, SymId:sid, StrId:name) never fails {
+    if (sid.i <= 0i64) { pass raw undefined(s, ev, name); }
+    Symbol:g = s.symbols[sid.i - 1i64];
+    if (!(raw is_defined(@g))) { pass raw undefined(s, ev, name); }
+    if (g.is_synth) {
+        Spot:p = raw synth_address(s, name);
+        pass raw address(p.vaddr, p.sec);
+    }
+    if (g.def_sec.i <= 0i64) { pass raw number(g.def_value); }
+    if (s.input_secs[g.def_sec.i - 1i64].discarded) { pass raw undefined(s, ev, name); }
+    pass raw input_address(s, g.def_sec, g.def_value);
+};
+
+func:script_symbol = ScrVal(Session->:s, Eval->:ev, int64:at) never fails {
+    ScrSym:y = s.script.syms[at];
+    if (y.round != ev.round && y.has_input) {
+        if (y.input_sec.i <= 0i64) { pass raw number(y.input_value); }
+        pass raw input_address(s, y.input_sec, y.input_value);
+    }
+    // Numbers have no section, wherever they were assigned.
+    pass is (y.val.kind == ScrValKind.ValAddress) : y.val : (raw number(y.val.v));
+};
+
+func:symbol_val = ScrVal(Session->:s, Eval->:ev, StrId:name) never fails {
+    // --defsym=a=b+1, where b may be a symbol of the script.
+    uint64:offset = 0u64;
+    for (int64:hop in 0i64...s.opts.defsyms.count) {
+        if ((raw script_sym(s, raw sym_find(s, name))) != NONE) { break; }
+        bool:found = false;
+        for (int64:i in 0i64...s.opts.defsyms.count) {
+            DefSym:d = s.opts.defsyms[i];
+            if (found || d.name.i != name.i || d.target.i <= 0i64) { continue; }
+            offset = offset +% d.offset;
+            name = d.target;
+            found = true;
+        }
+        if (!found) { break; }
+    }
+    SymId:sid = raw sym_find(s, name);
+    int64:at = raw script_sym(s, sid);
+    ScrVal:v = is (at != NONE) : (raw script_symbol(s, ev, at)) : (raw object_symbol(s, ev, sid, name));
+    v.v = v.v +% offset;
+    pass v;
+};
+
+// DEFINED(name): by an input or an option, or further up in the script.
+func:symbol_is_defined = bool(Session->:s, Eval->:ev, StrId:name) never fails {
+    SymId:sid = raw sym_find(s, name);
+    if (sid.i <= 0i64) { pass false; }
+    int64:at = raw script_sym(s, sid);
+    if (at != NONE) { pass s.script.syms[at].has_input || s.script.syms[at].round == ev.round; }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    pass raw is_defined(g);
+};
+
+// --- output sections and regions ---------------------------------------------
+
+// What an expression can ask about an output section.
+#[derive(Copy)]
+struct:Asked = {
+    bool:found;
+    OutSecId:id;
+    uint64:vaddr;
+    uint64:lma;
+    uint64:size;
+    uint64:align;
+};
+
+func:section_named = Asked(Session->:s, StrId:name) never fails {
+    OutSecId:id = s.strings[name.i].out;
+    if (id.i > 0i64) {
+        OutSec->:os = @s.out_secs[id.i - 1i64];
+        pass Asked{ found: true, id: id, vaddr: os.vaddr, lma: os.lma, size: os.size, align: os.align };
+    }
+    // One that the script describes, and that stayed empty.
+    for (int64:i in 0i64...s.script.out_secs.count) {
+        ScrOutSec->:o = @s.script.out_secs[i];
+        if (o.name.i != name.i || o.off || o.orphan) { continue; }
+        pass Asked{ found: true, id: NO_OUT_SEC, vaddr: o.vaddr, lma: o.lma, size: o.size, align: o.align };
+    }
+    pass Asked{ found: false, id: NO_OUT_SEC, vaddr: 0u64, lma: 0u64, size: 0u64, align: 0u64 };
+};
+
+// ALIGNOF(NEXT_SECTION)
+func:next_alignment = uint64(Session->:s, Eval->:ev) never fails {
+    for (int64:i in (ev.stmt + 1i64)...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE) { continue; }
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i <= 0i64) { continue; }
+        if ((s.out_secs[id.i - 1i64].sh_flags & SHF_ALLOC) != 0u64) { pass s.out_secs[id.i - 1i64].align; }
+    }
+    pass 1u64;
+};
+
+func:section_val = ScrVal(Session->:s, Eval->:ev, ScrExpr:x) never fails {
+    Asked:a = raw section_named(s, x.name);
+    if (x.kind == ScrExprKind.ExprSizeof) { pass raw number(a.size); }
+    if (x.kind == ScrExprKind.ExprAlignof) {
+        if (raw str_eq_lit(s, x.name, "NEXT_SECTION")) { pass raw number(raw next_alignment(s, ev)); }
+        pass raw number(a.align);
+    }
+    if (!a.found) {
+        drop script_error(s, ev, SCR_EXPR, string_concat("there is no output section ", raw str_text(s, x.name)));
+    }
+    if (x.kind == ScrExprKind.ExprAddr) { pass raw address(a.vaddr, a.id); }
+    pass ScrVal{ kind: ScrValKind.ValAbsolute, v: a.lma, sec: NO_OUT_SEC };
+};
+
+// The region of MEMORY with this name, or an alias of it. -1 if there's none.
+pub func:find_region = int64(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.script.aliases.count) {
+        if (s.script.aliases[i].name.i == name.i) { name = s.script.aliases[i].region; break; }
+    }
+    for (int64:i in 0i64...s.script.memories.count) {
+        if (s.script.memories[i].name.i == name.i) { pass i; }
+    }
+    pass NONE;
+};
+
+func:region_val = ScrVal(Session->:s, Eval->:ev, ScrExpr:x) never fails {
+    int64:m = raw find_region(s, x.name);
+    if (m == NONE) {
+        drop script_error(s, ev, SCR_EXPR, string_concat("there is no region ", raw str_text(s, x.name)));
+        pass raw number(0u64);
+    }
+    if (x.kind == ScrExprKind.ExprLength) { pass raw number(s.script.memories[m].length); }
+    pass ScrVal{ kind: ScrValKind.ValAbsolute, v: s.script.memories[m].origin, sec: NO_OUT_SEC };
+};
+
+// --- operators ---------------------------------------------------------------
+
+func:truth = uint64(bool:b) pure never fails {
+    pass is (b) : 1u64 : 0u64;
+};
+
+func:shifted = uint64(uint64:v, uint64:by, bool:left) pure never fails {
+    if (by >= 64u64) { pass 0u64; }
+    pass is (left) : (v << by) : (v >> by);
+};
+
+func:log2_ceil = uint64(uint64:v) pure never fails {
+    uint64:n = 0u64;
+    while (n < 63u64 && (1u64 << n) < v) decreases (63u64 - n) =>! int64 { n = n + 1u64; }
+    if ((1u64 << n) < v) { pass 64u64; }
+    pass n;
+};
+
+func:is_negative = bool(uint64:v) pure never fails {
+    pass (v >> 63u64) != 0u64;
+};
+
+func:magnitude = uint64(uint64:v) pure never fails {
+    pass is (raw is_negative(v)) : (0u64 -% v) : v;
+};
+
+// Division has signs, as in GNU ld, and rounds towards zero.
+func:quotient = uint64(uint64:a, uint64:b) pure requires b != 0u64 never fails {
+    uint64:q = (raw magnitude(a)) / (raw magnitude(b));
+    pass is ((raw is_negative(a)) != (raw is_negative(b))) : (0u64 -% q) : q;
+};
+
+func:remainder = uint64(uint64:a, uint64:b) pure requires b != 0u64 never fails {
+    uint64:r = (raw magnitude(a)) % (raw magnitude(b));
+    pass is (raw is_negative(a)) : (0u64 -% r) : r;
+};
+
+func:operated = uint64(Session->:s, Eval->:ev, ScrExprKind:op, uint64:a, uint64:b) never fails {
+    if ((op == ScrExprKind.ExprDiv || op == ScrExprKind.ExprMod) && b == 0u64) {
+        drop script_error(s, ev, SCR_EXPR, "division by zero");
+        pass 0u64;
+    }
+    pick (op) {
+        (ScrExprKind.ExprAdd)      { pass a +% b; },
+        (ScrExprKind.ExprSub)      { pass a -% b; },
+        (ScrExprKind.ExprMul)      { pass a *% b; },
+        (ScrExprKind.ExprDiv)      { pass raw quotient(a, b); },
+        (ScrExprKind.ExprMod)      { pass raw remainder(a, b); },
+        (ScrExprKind.ExprShl)      { pass raw shifted(a, b, true); },
+        (ScrExprKind.ExprShr)      { pass raw shifted(a, b, false); },
+        (ScrExprKind.ExprBitAnd)   { pass a & b; },
+        (ScrExprKind.ExprBitOr)    { pass a | b; },
+        (ScrExprKind.ExprBitXor)   { pass a ^ b; },
+        (ScrExprKind.ExprLt)       { pass raw truth(a < b); },
+        (ScrExprKind.ExprLe)       { pass raw truth(a <= b); },
+        (ScrExprKind.ExprGt)       { pass raw truth(a > b); },
+        (ScrExprKind.ExprGe)       { pass raw truth(a >= b); },
+        (ScrExprKind.ExprEq)       { pass raw truth(a == b); },
+        (ScrExprKind.ExprNe)       { pass raw truth(a != b); },
+        (ScrExprKind.ExprMax)      { pass is (a > b) : a : b; },
+        (ScrExprKind.ExprMin)      { pass is (a < b) : a : b; },
+        (ScrExprKind.ExprNeg)      { pass 0u64 -% a; },
+        (ScrExprKind.ExprBitNot)   { pass ~a; },
+        (ScrExprKind.ExprLogNot)   { pass raw truth(a == 0u64); },
+        (ScrExprKind.ExprLog2Ceil) { pass raw log2_ceil(a); },
+        (*)                        { }
+    }
+    pass 0u64;
+};
+
+// --- expressions -------------------------------------------------------------
+
+func:eval_at = ScrVal(Session->:s, Eval->:ev, int64:e, int64:depth) decreases depth never fails {
+    if (e == NONE || depth <= 0i64) { pass raw number(0u64); }
+    ScrExpr:x = s.script.exprs[e];
+    pick (x.kind) {
+        (ScrExprKind.ExprNum)      { pass raw number(x.num); },
+        (ScrExprKind.ExprDot)      { pass raw address(ev.dot, ev.sec); },
+        (ScrExprKind.ExprSym)      { pass raw symbol_val(s, ev, x.name); },
+        (ScrExprKind.ExprHeaders)  { pass raw number(ev.headers); },
+        (ScrExprKind.ExprDefined)  { pass raw number(raw truth(raw symbol_is_defined(s, ev, x.name))); },
+        (ScrExprKind.ExprAddr)     { pass raw section_val(s, ev, x); },
+        (ScrExprKind.ExprLoadAddr) { pass raw section_val(s, ev, x); },
+        (ScrExprKind.ExprSizeof)   { pass raw section_val(s, ev, x); },
+        (ScrExprKind.ExprAlignof)  { pass raw section_val(s, ev, x); },
+        (ScrExprKind.ExprOrigin)   { pass raw region_val(s, ev, x); },
+        (ScrExprKind.ExprLength)   { pass raw region_val(s, ev, x); },
+        (*)                        { }
+    }
+    ScrVal:a = raw eval_at(s, ev, x.a, depth - 1i64);
+    pick (x.kind) {
+        (ScrExprKind.ExprTernary) { pass raw eval_at(s, ev, is (a.v != 0u64) : x.b : x.c, depth - 1i64); },
+        (ScrExprKind.ExprLogAnd) {
+            if (a.v == 0u64) { pass raw number(0u64); }
+            pass raw number(raw truth((raw eval_at(s, ev, x.b, depth - 1i64)).v != 0u64));
+        },
+        (ScrExprKind.ExprLogOr) {
+            if (a.v != 0u64) { pass raw number(1u64); }
+            pass raw number(raw truth((raw eval_at(s, ev, x.b, depth - 1i64)).v != 0u64));
+        },
+        (ScrExprKind.ExprAbsolute) { pass ScrVal{ kind: ScrValKind.ValAbsolute, v: a.v, sec: NO_OUT_SEC }; },
+        (ScrExprKind.ExprSegment)  { pass raw address(a.v, ev.sec); },
+        (ScrExprKind.ExprAssert) {
+            if (a.v == 0u64) { drop script_error(s, ev, SCR_ASSERT, raw str_text(s, x.name)); }
+            pass raw address(ev.dot, ev.sec);
+        },
+        (*) { }
+    }
+    ScrVal:b = raw eval_at(s, ev, x.b, depth - 1i64);
+    if (x.kind == ScrExprKind.ExprAlign) {
+        a.v = raw round_up(a.v, b.v);
+        pass a;
+    }
+    if (x.kind == ScrExprKind.ExprDataStart) {
+        ev.data_start = raw round_up(ev.dot, s.opts.max_page_size);
+        pass raw address(ev.data_start, ev.sec);
+    }
+    if (x.kind == ScrExprKind.ExprRelroEnd) {
+        // The page behind it is writable, so what follows starts on a page of its own.
+        if (!s.opts.relro) { pass b; }
+        ev.relro_end = raw round_up(b.v, s.opts.max_page_size);
+        pass raw address(ev.relro_end, ev.sec);
+    }
+    ScrValKind:kind = raw result_kind(x.kind, a.kind, b.kind);
+    OutSecId:sec = NO_OUT_SEC;
+    if (kind == ScrValKind.ValAddress) { sec = is (a.kind == ScrValKind.ValAddress) : a.sec : b.sec; }
+    uint64:v = raw operated(s, ev, x.kind, a.v, b.v);
+    pass ScrVal{ kind: kind, v: v, sec: sec };
+};
+
+pub func:eval_expr = ScrVal(Session->:s, Eval->:ev, int64:e) never fails {
+    if (e == NONE) { pass raw number(0u64); }
+    pass raw eval_at(s, ev, e, s.script.exprs[e].depth + 1i64);
+};
+
+// An alignment that a script gives: a power of two, or 1 for what isn't one.
+pub func:eval_align = uint64(Session->:s, Eval->:ev, int64:e) never fails {
+    if (e == NONE) { pass 1u64; }
+    uint64:v = (raw eval_expr(s, ev, e)).v;
+    if (v == 0u64) { pass 1u64; }
+    if (!(raw is_pow2_u64(v)) || v > SEC_ALIGN_MAX) {
+        drop script_error(s, ev, SCR_EXPR, "an alignment has to be a power of two, and at most 256 MiB");
+        pass 1u64;
+    }
+    pass v;
+};
+
+// --- assignments -------------------------------------------------------------
+
+// Give a symbol its value. A PROVIDE that nobody needs has no symbol.
+pub func:assign_script_sym = NIL(Session->:s, Eval->:ev, ScrItem:it) never fails {
+    if (it.target == NONE) { pass NIL; }
+    ScrVal:v = raw eval_expr(s, ev, it.expr);
+    s.script.syms[it.target].val = v;
+    s.script.syms[it.target].round = ev.round;
+    drop note_value(ev, v.v);
+    pass NIL;
+};
+
+pub func:check_assertion = NIL(Session->:s, Eval->:ev, ScrItem:it) never fails {
+    if (!ev.report) { pass NIL; }
+    if ((raw eval_expr(s, ev, it.expr)).v == 0u64) { drop script_error(s, ev, SCR_ASSERT, raw str_text(s, it.name)); }
+    pass NIL;
+};

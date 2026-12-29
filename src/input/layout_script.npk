@@ -1,0 +1,964 @@
+// The parser for linker scripts given with -T (plan doc 01 section 3.2, doc 05
+// WP-11). It fills the tables of Session.script; what they come to is worked out
+// by resolve/script_syms.npk, layout/script_match.npk and layout/script_layout.npk.
+
+mod:layout_script;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../driver/search_paths.npk".*;
+use "../io/diag_json.npk".*;
+use "./script_lexer.npk".*;
+
+fixed int64:NONE = -1i64;
+fixed int64:NESTED_MAX = 64i64;    // brackets in one expression
+fixed int64:EXPR_MAX = 1000i64;    // operators on the way to one operand
+
+// --- expressions -------------------------------------------------------------
+
+func:depth_of = int64(Session->:s, int64:e) never fails {
+    pass is (e == NONE) : 0i64 : s.script.exprs[e].depth;
+};
+
+func:add_ternary = int64(Session->:s, ScrExprKind:kind, int64:a, int64:b, int64:c) never fails {
+    int64:depth = raw depth_of(s, a);
+    if ((raw depth_of(s, b)) > depth) { depth = raw depth_of(s, b); }
+    if ((raw depth_of(s, c)) > depth) { depth = raw depth_of(s, c); }
+    drop list_push(@s.script.exprs, ScrExpr{
+        kind: kind, num: 0u64, name: NO_STR, a: a, b: b, c: c, depth: depth + 1i64
+    });
+    pass s.script.exprs.count - 1i64;
+};
+
+func:add_expr = int64(Session->:s, ScrExprKind:kind, int64:a, int64:b) never fails {
+    pass raw add_ternary(s, kind, a, b, NONE);
+};
+
+func:add_number = int64(Session->:s, uint64:v) never fails {
+    int64:e = raw add_expr(s, ScrExprKind.ExprNum, NONE, NONE);
+    s.script.exprs[e].num = v;
+    pass e;
+};
+
+func:add_named = int64(Session->:s, ScrExprKind:kind, string:name, int64:a) never fails {
+    StrId:id = raw intern_str(s, name);
+    int64:e = raw add_expr(s, kind, a, NONE);
+    s.script.exprs[e].name = id;
+    pass e;
+};
+
+// How strongly an operator binds, or 0 if `t` is none.
+func:strength = int64(string:t) pure never fails {
+    if (raw str_eq(t, "*") || raw str_eq(t, "/") || raw str_eq(t, "%")) { pass 10i64; }
+    if (raw str_eq(t, "+") || raw str_eq(t, "-")) { pass 9i64; }
+    if (raw str_eq(t, "<<") || raw str_eq(t, ">>")) { pass 8i64; }
+    if (raw str_eq(t, "<") || raw str_eq(t, "<=") || raw str_eq(t, ">") || raw str_eq(t, ">=")) { pass 7i64; }
+    if (raw str_eq(t, "==") || raw str_eq(t, "!=")) { pass 6i64; }
+    if (raw str_eq(t, "&")) { pass 5i64; }
+    if (raw str_eq(t, "^")) { pass 4i64; }
+    if (raw str_eq(t, "|")) { pass 3i64; }
+    if (raw str_eq(t, "&&")) { pass 2i64; }
+    if (raw str_eq(t, "||")) { pass 1i64; }
+    pass 0i64;
+};
+
+func:operator_kind = ScrExprKind(string:t) pure never fails {
+    if (raw str_eq(t, "*"))  { pass ScrExprKind.ExprMul; }
+    if (raw str_eq(t, "/"))  { pass ScrExprKind.ExprDiv; }
+    if (raw str_eq(t, "%"))  { pass ScrExprKind.ExprMod; }
+    if (raw str_eq(t, "+"))  { pass ScrExprKind.ExprAdd; }
+    if (raw str_eq(t, "-"))  { pass ScrExprKind.ExprSub; }
+    if (raw str_eq(t, "<<")) { pass ScrExprKind.ExprShl; }
+    if (raw str_eq(t, ">>")) { pass ScrExprKind.ExprShr; }
+    if (raw str_eq(t, "<"))  { pass ScrExprKind.ExprLt; }
+    if (raw str_eq(t, "<=")) { pass ScrExprKind.ExprLe; }
+    if (raw str_eq(t, ">"))  { pass ScrExprKind.ExprGt; }
+    if (raw str_eq(t, ">=")) { pass ScrExprKind.ExprGe; }
+    if (raw str_eq(t, "==")) { pass ScrExprKind.ExprEq; }
+    if (raw str_eq(t, "!=")) { pass ScrExprKind.ExprNe; }
+    if (raw str_eq(t, "&"))  { pass ScrExprKind.ExprBitAnd; }
+    if (raw str_eq(t, "^"))  { pass ScrExprKind.ExprBitXor; }
+    if (raw str_eq(t, "|"))  { pass ScrExprKind.ExprBitOr; }
+    if (raw str_eq(t, "&&")) { pass ScrExprKind.ExprLogAnd; }
+    pass ScrExprKind.ExprLogOr;
+};
+
+// Functions of a name, not of a value. ExprNum for all others.
+func:name_function = ScrExprKind(string:f) pure never fails {
+    if (raw str_eq(f, "ADDR"))     { pass ScrExprKind.ExprAddr; }
+    if (raw str_eq(f, "LOADADDR")) { pass ScrExprKind.ExprLoadAddr; }
+    if (raw str_eq(f, "SIZEOF"))   { pass ScrExprKind.ExprSizeof; }
+    if (raw str_eq(f, "ALIGNOF"))  { pass ScrExprKind.ExprAlignof; }
+    if (raw str_eq(f, "ORIGIN") || raw str_eq(f, "org") || raw str_eq(f, "o")) { pass ScrExprKind.ExprOrigin; }
+    if (raw str_eq(f, "LENGTH") || raw str_eq(f, "len") || raw str_eq(f, "l")) { pass ScrExprKind.ExprLength; }
+    if (raw str_eq(f, "DEFINED"))  { pass ScrExprKind.ExprDefined; }
+    pass ScrExprKind.ExprNum;
+};
+
+// Functions of two values.
+func:pair_function = ScrExprKind(string:f) pure never fails {
+    if (raw str_eq(f, "MAX")) { pass ScrExprKind.ExprMax; }
+    if (raw str_eq(f, "MIN")) { pass ScrExprKind.ExprMin; }
+    if (raw str_eq(f, "DATA_SEGMENT_ALIGN")) { pass ScrExprKind.ExprDataStart; }
+    if (raw str_eq(f, "DATA_SEGMENT_RELRO_END")) { pass ScrExprKind.ExprRelroEnd; }
+    pass ScrExprKind.ExprNum;
+};
+
+// SEGMENT_START("name", default): an option can move a segment.
+func:segment_start = int64(Session->:s, string:name, int64:otherwise) never fails {
+    int64:from = otherwise;
+    if (s.opts.has_image_base && raw str_eq(name, "text-segment")) { from = raw add_number(s, s.opts.image_base); }
+    pass raw add_expr(s, ScrExprKind.ExprSegment, from, NONE);
+};
+
+// The call of the function `f`, up to its closing bracket.
+func:read_call = int64(Session->:s, string:src, Lex->:lx, string:f, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NONE; }
+    discard(raw accept(src, lx, 40u8));
+    ScrExprKind:named = raw name_function(f);
+    if (named != ScrExprKind.ExprNum) {
+        string:name = raw next_name(src, lx);
+        discard(raw expect(s, src, lx, 41u8, "behind a name"));
+        pass raw add_named(s, named, name, NONE);
+    }
+    if (raw str_eq(f, "CONSTANT")) {
+        string:name = raw next_name(src, lx);
+        discard(raw expect(s, src, lx, 41u8, "behind a name"));
+        if (raw str_eq(name, "MAXPAGESIZE")) { pass raw add_number(s, s.opts.max_page_size); }
+        if (raw str_eq(name, "COMMONPAGESIZE")) { pass raw add_number(s, 4096u64); }
+        drop syntax(s, lx, string_concat("unknown constant ", name));
+        pass NONE;
+    }
+    if (raw str_eq(f, "SEGMENT_START")) {
+        string:name = raw next_name(src, lx);
+        discard(raw expect(s, src, lx, 44u8, "behind the name of a segment"));
+        int64:otherwise = raw read_expr(s, src, lx, depth - 1i64);
+        discard(raw expect(s, src, lx, 41u8, "behind an address"));
+        pass raw segment_start(s, name, otherwise);
+    }
+    int64:a = raw read_expr(s, src, lx, depth - 1i64);
+    if (raw str_eq(f, "ASSERT")) {
+        discard(raw expect(s, src, lx, 44u8, "in ASSERT"));
+        string:text = raw next_name(src, lx);
+        discard(raw expect(s, src, lx, 41u8, "behind the text of ASSERT"));
+        pass raw add_named(s, ScrExprKind.ExprAssert, text, a);
+    }
+    int64:b = NONE;
+    if (raw accept(src, lx, 44u8)) { b = raw read_expr(s, src, lx, depth - 1i64); }
+    discard(raw expect(s, src, lx, 41u8, string_concat("behind the arguments of ", f)));
+    ScrExprKind:pair = raw pair_function(f);
+    if (pair != ScrExprKind.ExprNum && b != NONE) { pass raw add_expr(s, pair, a, b); }
+    if (raw str_eq(f, "ALIGN") && b != NONE) { pass raw add_expr(s, ScrExprKind.ExprAlign, a, b); }
+    if (b == NONE) {
+        // NEXT asks for the next free address, which is the same without MEMORY.
+        if (raw str_eq(f, "ALIGN") || raw str_eq(f, "BLOCK") || raw str_eq(f, "NEXT")) {
+            pass raw add_expr(s, ScrExprKind.ExprAlign, raw add_expr(s, ScrExprKind.ExprDot, NONE, NONE), a);
+        }
+        if (raw str_eq(f, "ABSOLUTE")) { pass raw add_expr(s, ScrExprKind.ExprAbsolute, a, NONE); }
+        if (raw str_eq(f, "LOG2CEIL")) { pass raw add_expr(s, ScrExprKind.ExprLog2Ceil, a, NONE); }
+        if (raw str_eq(f, "DATA_SEGMENT_END")) { pass a; }
+    }
+    drop syntax(s, lx, string_concat("unknown function, or wrong number of arguments: ", f));
+    pass NONE;
+};
+
+func:read_operand = int64(Session->:s, string:src, Lex->:lx, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NONE; }
+    if (raw accept(src, lx, 40u8)) {
+        int64:e = raw read_expr(s, src, lx, depth - 1i64);
+        discard(raw expect(s, src, lx, 41u8, "in an expression"));
+        pass e;
+    }
+    string:t = raw next_term(src, lx);
+    if (lx.quoted) { pass raw add_named(s, ScrExprKind.ExprSym, t, NONE); }
+    if (raw str_eq(t, "+")) { pass raw read_operand(s, src, lx, depth - 1i64); }
+    if (raw str_eq(t, "-")) {
+        pass raw add_expr(s, ScrExprKind.ExprNeg, raw read_operand(s, src, lx, depth - 1i64), NONE);
+    }
+    if (raw str_eq(t, "~")) {
+        pass raw add_expr(s, ScrExprKind.ExprBitNot, raw read_operand(s, src, lx, depth - 1i64), NONE);
+    }
+    if (raw str_eq(t, "!")) {
+        pass raw add_expr(s, ScrExprKind.ExprLogNot, raw read_operand(s, src, lx, depth - 1i64), NONE);
+    }
+    if (raw str_eq(t, ".")) { pass raw add_expr(s, ScrExprKind.ExprDot, NONE, NONE); }
+    if (t.len > 0i64 && t.ptr[0i64] >= 48u8 && t.ptr[0i64] <= 57u8) {
+        uint64:v = 0u64;
+        if (raw script_number(t, @v)) { pass raw add_number(s, v); }
+        drop syntax(s, lx, string_concat("not a number: ", t));
+        pass NONE;
+    }
+    if (raw str_eq(t, "SIZEOF_HEADERS") || raw str_eq(t, "sizeof_headers")) {
+        pass raw add_expr(s, ScrExprKind.ExprHeaders, NONE, NONE);
+    }
+    if (t.len == 0i64 || !(raw is_name_char(t.ptr[0i64]))) {
+        drop syntax(s, lx, "expected a value");
+        pass NONE;
+    }
+    if (raw next_is(src, lx, 40u8)) { pass raw read_call(s, src, lx, t, depth - 1i64); }
+    pass raw add_named(s, ScrExprKind.ExprSym, t, NONE);
+};
+
+// Operands joined by operators that bind at least as strongly as `least`.
+func:read_operators = int64(Session->:s, string:src, Lex->:lx, int64:least, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NONE; }
+    int64:left = raw read_operand(s, src, lx, depth - 1i64);
+    while (!lx.bad) unbounded { // every round takes an operator from the text
+        Lex:before = <-lx;
+        string:t = raw next_term(src, lx);
+        int64:binds = is (lx.quoted) : 0i64 : (raw strength(t));
+        if (binds == 0i64 || binds < least) {
+            (<-lx) = before;
+            break;
+        }
+        int64:right = raw read_operators(s, src, lx, binds + 1i64, depth - 1i64);
+        left = raw add_expr(s, raw operator_kind(t), left, right);
+        if ((raw depth_of(s, left)) > EXPR_MAX) { drop syntax(s, lx, "expression too long"); }
+    }
+    pass left;
+};
+
+func:read_expr = int64(Session->:s, string:src, Lex->:lx, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NONE; }
+    int64:cond = raw read_operators(s, src, lx, 1i64, depth - 1i64);
+    if (!(raw accept(src, lx, 63u8))) { pass cond; }
+    int64:yes = raw read_expr(s, src, lx, depth - 1i64);
+    discard(raw expect(s, src, lx, 58u8, "between the choices behind '?'"));
+    int64:no = raw read_expr(s, src, lx, depth - 1i64);
+    pass raw add_ternary(s, ScrExprKind.ExprTernary, cond, yes, no);
+};
+
+func:expression = int64(Session->:s, string:src, Lex->:lx) never fails {
+    pass raw read_expr(s, src, lx, NESTED_MAX);
+};
+
+// (expression)
+func:bracketed = int64(Session->:s, string:src, Lex->:lx, string:whose) never fails {
+    discard(raw expect(s, src, lx, 40u8, string_concat("behind ", whose)));
+    int64:e = raw expression(s, src, lx);
+    discard(raw expect(s, src, lx, 41u8, string_concat("behind the value of ", whose)));
+    pass e;
+};
+
+// (name)
+func:bracketed_name = string(Session->:s, string:src, Lex->:lx, string:whose) never fails {
+    discard(raw expect(s, src, lx, 40u8, string_concat("behind ", whose)));
+    string:name = raw next_name(src, lx);
+    discard(raw expect(s, src, lx, 41u8, string_concat("behind the argument of ", whose)));
+    pass name;
+};
+
+// 0x and up to 16 digits, without a K or M behind them
+func:is_hexadecimal = bool(string:t) pure never fails {
+    if (t.len <= 2i64 || t.len > 18i64 || t.ptr[0i64] != 48u8 || (t.ptr[1i64] | 32u8) != 120u8) { pass false; }
+    uint8:last = t.ptr[t.len - 1i64] | 32u8;
+    pass last <= 102u8;
+};
+
+// The value that fills gaps. A hexadecimal number stands for just its bytes, however
+// many zeros it begins with, and anything else for four.
+func:read_fill = ScrFill(Session->:s, string:src, Lex->:lx) never fails {
+    Lex:before = <-lx;
+    bool:brackets = raw accept(src, lx, 40u8);
+    string:t = raw next_term(src, lx);
+    bool:plain = raw is_hexadecimal(t);
+    if (brackets) { plain = plain && (raw accept(src, lx, 41u8)); }
+    Lex:after = <-lx;
+    plain = plain && (raw strength(raw next_term(src, lx))) == 0i64;
+    ScrFill:f = raw no_fill();
+    if (plain) {
+        (<-lx) = after;
+        uint64:bits = 0u64;
+        if (raw script_number(t, @bits)) {
+            f.bits = bits;
+            f.len = (t.len - 1i64) / 2i64;
+            pass f;
+        }
+    }
+    (<-lx) = before;
+    f.expr = raw expression(s, src, lx);
+    pass f;
+};
+
+// --- assignments and ASSERT --------------------------------------------------
+
+func:new_item = ScrItem(Lex->:lx, ScrItemKind:kind) never fails {
+    pass ScrItem{
+        kind: kind, file: lx.file, line: lx.line, name: NO_STR, expr: NONE, provide: false,
+        is_hidden: false, target: NONE, width: 0i64, fill: raw no_fill(), first_pat: 0i64,
+        pat_count: 0i64, first_member: 0i64, member_count: 0i64
+    };
+};
+
+func:add_item = int64(Session->:s, ScrItem:it) never fails {
+    drop list_push(@s.script.items, it);
+    pass s.script.items.count - 1i64;
+};
+
+// `name = expression`, or with another operator. The name has been read.
+func:read_assignment = int64(Session->:s, string:src, Lex->:lx, string:name, bool:provide, bool:is_hidden) never fails {
+    ScrItem:it = raw new_item(lx, ScrItemKind.ItemAssign);
+    it.name = raw intern_str(s, name);
+    it.provide = provide;
+    it.is_hidden = is_hidden;
+    if (!(raw next_assigns(src, lx))) {
+        drop syntax(s, lx, string_concat("expected '=' behind ", name));
+        pass NONE;
+    }
+    string:op = raw next_word(src, lx, false);
+    it.expr = raw expression(s, src, lx);
+    if (op.len > 1i64) {
+        int64:was = is (raw str_eq(name, ".")) : (raw add_expr(s, ScrExprKind.ExprDot, NONE, NONE))
+                                               : (raw add_named(s, ScrExprKind.ExprSym, name, NONE));
+        ScrExprKind:kind = raw operator_kind(raw str_slice_safe(op, 0i64, op.len - 1i64));
+        it.expr = raw add_expr(s, kind, was, it.expr);
+    }
+    pass raw add_item(s, it);
+};
+
+// The end of a statement. The last one before a closing brace needs no semicolon.
+func:end_statement = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    if ((raw accept(src, lx, 59u8)) || (raw accept(src, lx, 44u8)) || (raw next_is(src, lx, 125u8))) { pass NIL; }
+    drop syntax(s, lx, "expected ';' behind an assignment");
+    pass NIL;
+};
+
+// The statements that may stand anywhere: ASSERT, PROVIDE, HIDDEN and assignments.
+// Returns the item, or -1 if `word` begins something else.
+func:read_common = int64(Session->:s, string:src, Lex->:lx, string:word) never fails {
+    if (raw next_assigns(src, lx)) {
+        int64:made = raw read_assignment(s, src, lx, word, false, false);
+        drop end_statement(s, src, lx);
+        pass made;
+    }
+    if (raw str_eq(word, "ASSERT")) {
+        ScrItem:it = raw new_item(lx, ScrItemKind.ItemAssert);
+        discard(raw expect(s, src, lx, 40u8, "behind ASSERT"));
+        it.expr = raw expression(s, src, lx);
+        discard(raw expect(s, src, lx, 44u8, "in ASSERT"));
+        it.name = raw intern_str(s, raw next_name(src, lx));
+        discard(raw expect(s, src, lx, 41u8, "behind the text of ASSERT"));
+        pass raw add_item(s, it);
+    }
+    bool:provide = raw str_eq(word, "PROVIDE") || raw str_eq(word, "PROVIDE_HIDDEN");
+    bool:is_hidden = raw str_eq(word, "HIDDEN") || raw str_eq(word, "PROVIDE_HIDDEN");
+    if (!provide && !is_hidden) { pass NONE; }
+    discard(raw expect(s, src, lx, 40u8, string_concat("behind ", word)));
+    int64:item = raw read_assignment(s, src, lx, raw next_word(src, lx, false), provide, is_hidden);
+    discard(raw expect(s, src, lx, 41u8, "behind an assignment"));
+    pass item;
+};
+
+// --- input sections ----------------------------------------------------------
+
+func:glob_of = ScrGlob(Session->:s, string:text, bool:quoted) never fails {
+    bool:exact = true;
+    for (int64:i in 0i64...text.len) {
+        uint8:c = text.ptr[i];
+        if (c == 42u8 || c == 63u8 || c == 91u8) { exact = quoted; }
+    }
+    if (!quoted && raw str_eq(text, "*")) { pass ScrGlob{ text: NO_STR, exact: false }; }
+    pass ScrGlob{ text: raw intern_str(s, text), exact: exact };
+};
+
+// EXCLUDE_FILE(pattern ...), whose first word has been read.
+func:read_excluded = NIL(Session->:s, string:src, Lex->:lx, ScrPat->:pat) never fails {
+    pat.first_excluded = s.script.excluded.count;
+    discard(raw expect(s, src, lx, 40u8, "behind EXCLUDE_FILE"));
+    while (!lx.bad) unbounded {
+        string:t = raw next_name(src, lx);
+        if (raw str_eq(t, ")") && !lx.quoted) { break; }
+        if (raw str_eq(t, ",") && !lx.quoted) { continue; }
+        if (t.len == 0i64) { drop syntax(s, lx, "expected ')' behind EXCLUDE_FILE"); break; }
+        drop list_push(@s.script.excluded, raw glob_of(s, t, lx.quoted));
+    }
+    pat.excluded_count = s.script.excluded.count - pat.first_excluded;
+    pass NIL;
+};
+
+// Whether `t` is SORT or one of its kind, and which.
+func:sort_word = bool(string:t, ScrSort->:kind) never fails {
+    if (raw str_eq(t, "SORT") || raw str_eq(t, "SORT_BY_NAME")) { (<-kind) = ScrSort.SortName; pass true; }
+    if (raw str_eq(t, "SORT_BY_ALIGNMENT")) { (<-kind) = ScrSort.SortAlignment; pass true; }
+    if (raw str_eq(t, "SORT_BY_INIT_PRIORITY")) { (<-kind) = ScrSort.SortPriority; pass true; }
+    if (raw str_eq(t, "SORT_NONE")) { (<-kind) = ScrSort.SortNone; pass true; }
+    pass false;
+};
+
+// Read the patterns up to the closing bracket. `pat` has what all of them share:
+// the files, and how an enclosing SORT sorts. Sections that patterns without a SORT
+// take stand in the order of the inputs, whichever pattern takes them.
+func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64:sorts) decreases 3i64 - sorts never fails {
+    int64:run = NONE; // where the patterns without a SORT before this one begin
+    ScrPat:pat = shared;
+    while (!lx.bad) unbounded {
+        string:t = raw next_name(src, lx);
+        if (lx.quoted) { }
+        else if (t.len == 0i64) { drop syntax(s, lx, "expected ')' behind section names"); break; }
+        else if (raw str_eq(t, ")")) { break; }
+        else if (raw str_eq(t, ",")) { continue; }
+        else if (raw is_brace(t)) { drop syntax(s, lx, "expected ')' behind section names"); break; }
+        else if (raw str_eq(t, "EXCLUDE_FILE")) { drop read_excluded(s, src, lx, @pat); continue; }
+        else if (raw next_is(src, lx, 40u8)) {
+            ScrSort:kind = ScrSort.SortNone;
+            if (sorts >= 2i64 || !(raw sort_word(t, @kind))) {
+                drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, t);
+                break;
+            }
+            discard(raw accept(src, lx, 40u8));
+            if (sorts == 0i64) { pat.sort = kind; } else { pat.tie_sort = kind; }
+            drop read_patterns(s, src, lx, pat, sorts + 1i64);
+            pat = shared;
+            run = NONE;
+            continue;
+        }
+        int64:at = s.script.pats.count;
+        pat.name = raw glob_of(s, t, lx.quoted);
+        if (run == NONE || sorts > 0i64) { run = at; }
+        pat.block = run;
+        drop list_push(@s.script.pats, pat);
+        pat = shared;
+    }
+    pass NIL;
+};
+
+func:is_brace = bool(string:t) pure never fails {
+    pass t.len == 1i64 && (t.ptr[0i64] == 123u8 || t.ptr[0i64] == 125u8 || t.ptr[0i64] == 59u8 || t.ptr[0i64] == 40u8);
+};
+
+// file(pattern ...), possibly with EXCLUDE_FILE in front. `word` has been read.
+func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted, bool:keep, int64:out) never fails {
+    ScrGlob:every = ScrGlob{ text: NO_STR, exact: false };
+    ScrPat:pat = ScrPat{
+        name: every, file: every, first_excluded: 0i64, excluded_count: 0i64, sort: ScrSort.SortNone,
+        tie_sort: ScrSort.SortNone, block: 0i64, keep: keep, item: s.script.items.count, out: out
+    };
+    ScrItem:it = raw new_item(lx, ScrItemKind.ItemInput);
+    it.first_pat = s.script.pats.count;
+    if (!quoted && raw str_eq(word, "EXCLUDE_FILE")) {
+        drop read_excluded(s, src, lx, @pat);
+        string:file = raw next_word(src, lx, true);
+        pat.file = raw glob_of(s, file, lx.quoted);
+    } else {
+        pat.file = raw glob_of(s, word, quoted);
+    }
+    if (raw accept(src, lx, 40u8)) {
+        drop read_patterns(s, src, lx, pat, 0i64);
+    } else {
+        pat.block = s.script.pats.count; // all sections of the file
+        drop list_push(@s.script.pats, pat);
+    }
+    it.pat_count = s.script.pats.count - it.first_pat;
+    discard(raw add_item(s, it));
+    pass NIL;
+};
+
+// --- inside an output section ------------------------------------------------
+
+func:data_width = int64(string:word) pure never fails {
+    if (raw str_eq(word, "BYTE")) { pass 1i64; }
+    if (raw str_eq(word, "SHORT")) { pass 2i64; }
+    if (raw str_eq(word, "LONG")) { pass 4i64; }
+    if (raw str_eq(word, "QUAD") || raw str_eq(word, "SQUAD")) { pass 8i64; }
+    pass 0i64;
+};
+
+// One statement in the braces of output section `out`.
+func:read_item = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted, int64:out) never fails {
+    if (!quoted) {
+        if ((raw read_common(s, src, lx, word)) != NONE || lx.bad) { pass NIL; }
+        int64:width = raw data_width(word);
+        if (width > 0i64) {
+            ScrItem:it = raw new_item(lx, ScrItemKind.ItemData);
+            it.width = width;
+            it.expr = raw bracketed(s, src, lx, word);
+            discard(raw add_item(s, it));
+            pass NIL;
+        }
+        if (raw str_eq(word, "FILL")) {
+            ScrItem:it = raw new_item(lx, ScrItemKind.ItemFill);
+            discard(raw expect(s, src, lx, 40u8, "behind FILL"));
+            it.fill = raw read_fill(s, src, lx);
+            discard(raw expect(s, src, lx, 41u8, "behind the value of FILL"));
+            discard(raw add_item(s, it));
+            pass NIL;
+        }
+        // Old object formats had constructors, and only GNU ld names itself in .comment.
+        if (raw str_eq(word, "CONSTRUCTORS") || raw str_eq(word, "LINKER_VERSION") ||
+            raw str_eq(word, "CREATE_OBJECT_SYMBOLS")) {
+            pass NIL;
+        }
+        if (raw str_eq(word, "KEEP")) {
+            discard(raw expect(s, src, lx, 40u8, "behind KEEP"));
+            string:file = raw next_word(src, lx, true);
+            drop read_input(s, src, lx, file, lx.quoted, true, out);
+            discard(raw expect(s, src, lx, 41u8, "behind KEEP"));
+            pass NIL;
+        }
+        ScrSort:kind = ScrSort.SortNone;
+        if (raw sort_word(word, @kind)) {
+            string:what = raw bracketed_name(s, src, lx, word);
+            if (raw str_eq(what, "CONSTRUCTORS")) { pass NIL; }
+            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, string_concat(word, " for files"));
+            pass NIL;
+        }
+        if (raw str_eq(word, "INPUT_SECTION_FLAGS") || raw str_eq(word, "ASCIZ") || raw str_eq(word, "ASCII") ||
+            raw str_eq(word, "REVERSE") || raw str_eq(word, "OVERLAY")) {
+            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
+            pass NIL;
+        }
+        if (raw is_brace(word) || raw str_eq(word, ")") || raw str_eq(word, ">")) {
+            drop syntax(s, lx, string_concat("unexpected ", word));
+            pass NIL;
+        }
+    }
+    drop read_input(s, src, lx, word, quoted, false, out);
+    pass NIL;
+};
+
+// --- output sections ---------------------------------------------------------
+
+func:new_out_sec = ScrOutSec(StrId:name, StrId:file, int64:line) never fails {
+    pass ScrOutSec{
+        name: name, file: file, line: line, orphan: false, thrown_out: false,
+        only_if: ScrOnlyIf.Always, off: false, no_contents: false, unloaded: false, read_only: false,
+        sh_type: 0u32, addr_expr: NONE, at_expr: NONE, align_expr: NONE, subalign_expr: NONE,
+        region: NO_STR, load_region: NO_STR, first_phdr: 0i64, phdr_count: 0i64, fill: raw no_fill(),
+        first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, memory: NONE,
+        load_memory: NONE, first_tail: 0i64, tail_count: 0i64, vaddr: 0u64,
+        lma: 0u64, size: 0u64, align: 1u64
+    };
+};
+
+// One that the script doesn't have, for the sections named `name` that no pattern takes.
+pub func:add_orphan = int64(Session->:s, StrId:name) never fails {
+    ScrOutSec:o = raw new_out_sec(name, NO_STR, 0i64);
+    o.orphan = true;
+    o.first_item = s.script.items.count;
+    drop list_push(@s.script.out_secs, o);
+    pass s.script.out_secs.count - 1i64;
+};
+
+func:section_type = uint32(string:name) pure never fails {
+    if (raw str_eq(name, "SHT_PROGBITS")) { pass SHT_PROGBITS; }
+    if (raw str_eq(name, "SHT_NOTE")) { pass SHT_NOTE; }
+    if (raw str_eq(name, "SHT_NOBITS")) { pass SHT_NOBITS; }
+    if (raw str_eq(name, "SHT_INIT_ARRAY")) { pass SHT_INIT_ARRAY; }
+    if (raw str_eq(name, "SHT_FINI_ARRAY")) { pass SHT_FINI_ARRAY; }
+    if (raw str_eq(name, "SHT_PREINIT_ARRAY")) { pass SHT_PREINIT_ARRAY; }
+    pass 0u32;
+};
+
+// (NOLOAD) and its like. False if the bracket that comes next holds an address.
+func:read_type = bool(Session->:s, string:src, Lex->:lx, ScrOutSec->:o) never fails {
+    Lex:before = <-lx;
+    if (!(raw accept(src, lx, 40u8))) { pass false; }
+    string:t = raw next_word(src, lx, false);
+    if (raw str_eq(t, "NOLOAD")) { o.no_contents = true; }
+    else if (raw str_eq(t, "INFO") || raw str_eq(t, "COPY") || raw str_eq(t, "DSECT") || raw str_eq(t, "OVERLAY")) {
+        o.unloaded = true;
+    }
+    else if (raw str_eq(t, "READONLY")) {
+        o.read_only = true;
+        if (raw next_is(src, lx, 40u8)) { discard(raw read_type_value(s, src, lx, o)); }
+    }
+    else if (raw str_eq(t, "TYPE")) {
+        (<-lx) = before;
+        pass raw read_type_value(s, src, lx, o);
+    }
+    else {
+        (<-lx) = before;
+        pass false;
+    }
+    discard(raw expect(s, src, lx, 41u8, "behind a section type"));
+    pass true;
+};
+
+// (TYPE = SHT_NOTE), or a number
+func:read_type_value = bool(Session->:s, string:src, Lex->:lx, ScrOutSec->:o) never fails {
+    discard(raw expect(s, src, lx, 40u8, "before a section type"));
+    if (!(raw accept_word(src, lx, "TYPE"))) { drop syntax(s, lx, "expected TYPE"); }
+    discard(raw expect(s, src, lx, 61u8, "behind TYPE"));
+    string:t = raw next_name(src, lx);
+    uint64:number = 0u64;
+    o.sh_type = raw section_type(t);
+    if (raw script_number(t, @number)) { o.sh_type = (number & 0FFFFFFFFhexu64) =>! uint32; }
+    if (o.sh_type == 0u32) { drop syntax(s, lx, string_concat("unknown section type ", t)); }
+    discard(raw expect(s, src, lx, 41u8, "behind a section type"));
+    pass true;
+};
+
+// What stands between the colon and the opening brace.
+func:read_constraints = NIL(Session->:s, string:src, Lex->:lx, ScrOutSec->:o) never fails {
+    while (!lx.bad && !(raw accept(src, lx, 123u8))) unbounded {
+        string:t = raw next_word(src, lx, false);
+        if (raw str_eq(t, "AT")) { o.at_expr = raw bracketed(s, src, lx, t); }
+        else if (raw str_eq(t, "ALIGN")) { o.align_expr = raw bracketed(s, src, lx, t); }
+        else if (raw str_eq(t, "SUBALIGN")) { o.subalign_expr = raw bracketed(s, src, lx, t); }
+        else if (raw str_eq(t, "ALIGN_WITH_INPUT")) { } // load addresses are always aligned like addresses
+        else if (raw str_eq(t, "ONLY_IF_RO")) { o.only_if = ScrOnlyIf.OnlyReadOnly; }
+        else if (raw str_eq(t, "ONLY_IF_RW")) { o.only_if = ScrOnlyIf.OnlyWritable; }
+        else if (raw str_eq(t, "SPECIAL")) { drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, t); }
+        else { drop syntax(s, lx, string_concat("expected '{' before ", t)); }
+    }
+    pass NIL;
+};
+
+// What stands behind the closing brace: >region AT>region :header =fill
+func:read_destination = NIL(Session->:s, string:src, Lex->:lx, ScrOutSec->:o) never fails {
+    o.first_phdr = s.script.phdr_names.count;
+    while (!lx.bad) unbounded {
+        if (raw accept(src, lx, 62u8)) {
+            o.region = raw intern_str(s, raw next_word(src, lx, false));
+        } else if (raw accept(src, lx, 58u8)) {
+            drop list_push(@s.script.phdr_names, raw intern_str(s, raw next_word(src, lx, false)));
+        } else if (raw accept(src, lx, 61u8)) {
+            o.fill = raw read_fill(s, src, lx);
+        } else {
+            Lex:before = <-lx;
+            if (!(raw accept_word(src, lx, "AT")) || !(raw accept(src, lx, 62u8))) {
+                (<-lx) = before;
+                break;
+            }
+            o.load_region = raw intern_str(s, raw next_word(src, lx, false));
+        }
+    }
+    o.phdr_count = s.script.phdr_names.count - o.first_phdr;
+    discard(raw accept(src, lx, 44u8));
+    pass NIL;
+};
+
+// name [address] [(type)] : [AT(..)] [ALIGN(..)] ... { ... } [>region] [AT>region] [:header] [=fill]
+func:read_out_sec = NIL(Session->:s, string:src, Lex->:lx, string:name, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, name); pass NIL; }
+    ScrOutSec:o = raw new_out_sec(raw intern_str(s, name), lx.file, lx.line);
+    o.thrown_out = raw str_eq(name, "/DISCARD/");
+    if (!(raw next_is(src, lx, 58u8)) && !(raw read_type(s, src, lx, @o))) {
+        o.addr_expr = raw expression(s, src, lx);
+        discard(raw read_type(s, src, lx, @o));
+    }
+    discard(raw expect(s, src, lx, 58u8, string_concat("behind the output section ", name)));
+    drop read_constraints(s, src, lx, @o);
+    o.first_item = s.script.items.count;
+    int64:number = s.script.out_secs.count;
+    drop list_push(@s.script.out_secs, o);
+    drop read_statements(s, src, lx, Level.InSection, number, true, depth - 1i64);
+    o.item_count = s.script.items.count - o.first_item;
+    drop read_destination(s, src, lx, @o);
+    if (o.at_expr != NONE && o.load_region.i > 0i64) { drop syntax(s, lx, "both AT(...) and AT>region"); }
+    s.script.out_secs[number] = o;
+    drop list_push(@s.script.stmts, ScrStmt{ out: number, item: NONE });
+    pass NIL;
+};
+
+// --- MEMORY and PHDRS --------------------------------------------------------
+
+// Which sections a region is for: (rwx), and after a ! which it isn't for.
+func:read_attributes = NIL(Session->:s, string:src, Lex->:lx, ScrMemory->:m) never fails {
+    string:t = raw next_name(src, lx);
+    bool:refuse = false;
+    for (int64:i in 0i64...t.len) {
+        uint8:c = t.ptr[i] | 32u8;
+        uint64:set = 0u64;
+        uint64:clear = 0u64;
+        if (t.ptr[i] == 33u8) { refuse = !refuse; continue; }
+        else if (c == 119u8) { set = SHF_WRITE; }              // w
+        else if (c == 120u8) { set = SHF_EXECINSTR; }          // x
+        else if (c == 97u8) { set = SHF_ALLOC; }               // a
+        else if (c == 114u8) { clear = SHF_WRITE; }            // r
+        else if (c == 105u8 || c == 108u8) { set = SHF_ALLOC; } // i and l: initialised
+        else { drop syntax(s, lx, string_concat("unknown attributes of a region: ", t)); pass NIL; }
+        if (refuse) {
+            m.refuses_set = m.refuses_set | set;
+            m.refuses_clear = m.refuses_clear | clear;
+        } else {
+            m.takes_set = m.takes_set | set;
+            m.takes_clear = m.takes_clear | clear;
+        }
+    }
+    discard(raw expect(s, src, lx, 41u8, "behind the attributes of a region"));
+    pass NIL;
+};
+
+// name (attributes) : ORIGIN = expression, LENGTH = expression
+func:read_region = NIL(Session->:s, string:src, Lex->:lx, string:name) never fails {
+    ScrMemory:m = ScrMemory{
+        name: raw intern_str(s, name), takes_set: 0u64, takes_clear: 0u64, refuses_set: 0u64,
+        refuses_clear: 0u64, origin_expr: NONE, length_expr: NONE, origin: 0u64, length: 0u64,
+        pos: 0u64, full: NO_STR
+    };
+    if (raw accept(src, lx, 40u8)) { drop read_attributes(s, src, lx, @m); }
+    discard(raw expect(s, src, lx, 58u8, string_concat("behind the region ", name)));
+    while (!lx.bad && (m.origin_expr == NONE || m.length_expr == NONE)) unbounded {
+        string:t = raw next_word(src, lx, false);
+        bool:origin = raw str_eq(t, "ORIGIN") || raw str_eq(t, "org") || raw str_eq(t, "o");
+        bool:length = raw str_eq(t, "LENGTH") || raw str_eq(t, "len") || raw str_eq(t, "l");
+        if (!origin && !length) { drop syntax(s, lx, "expected ORIGIN and LENGTH"); break; }
+        discard(raw expect(s, src, lx, 61u8, string_concat("behind ", t)));
+        int64:e = raw expression(s, src, lx);
+        if (origin) { m.origin_expr = e; } else { m.length_expr = e; }
+        discard(raw accept(src, lx, 44u8));
+    }
+    drop list_push(@s.script.memories, m);
+    pass NIL;
+};
+
+func:header_type = uint32(string:name) pure never fails {
+    if (raw str_eq(name, "PT_NULL")) { pass 0u32; }
+    if (raw str_eq(name, "PT_LOAD")) { pass PT_LOAD; }
+    if (raw str_eq(name, "PT_DYNAMIC")) { pass PT_DYNAMIC; }
+    if (raw str_eq(name, "PT_INTERP")) { pass PT_INTERP; }
+    if (raw str_eq(name, "PT_NOTE")) { pass PT_NOTE; }
+    if (raw str_eq(name, "PT_SHLIB")) { pass 5u32; }
+    if (raw str_eq(name, "PT_PHDR")) { pass PT_PHDR; }
+    if (raw str_eq(name, "PT_TLS")) { pass PT_TLS; }
+    if (raw str_eq(name, "PT_GNU_EH_FRAME")) { pass PT_GNU_EH_FRAME; }
+    if (raw str_eq(name, "PT_GNU_STACK")) { pass PT_GNU_STACK; }
+    if (raw str_eq(name, "PT_GNU_RELRO")) { pass PT_GNU_RELRO; }
+    if (raw str_eq(name, "PT_GNU_PROPERTY")) { pass PT_GNU_PROPERTY; }
+    pass 0FFFFFFFFhexu32;
+};
+
+// name type [FILEHDR] [PHDRS] [AT(address)] [FLAGS(flags)] ;
+func:read_header = NIL(Session->:s, string:src, Lex->:lx, string:name) never fails {
+    string:t = raw next_word(src, lx, false);
+    ScrPhdr:h = ScrPhdr{
+        name: raw intern_str(s, name), p_type: raw header_type(t), file_header: false, table: false,
+        at_expr: NONE, flags_expr: NONE
+    };
+    uint64:number = 0u64;
+    if (raw script_number(t, @number)) { h.p_type = (number & 0FFFFFFFFhexu64) =>! uint32; }
+    else if (h.p_type == 0FFFFFFFFhexu32) { drop syntax(s, lx, string_concat("unknown type of program header: ", t)); }
+    while (!lx.bad && !(raw accept(src, lx, 59u8))) unbounded {
+        t = raw next_word(src, lx, false);
+        if (raw str_eq(t, "FILEHDR")) { h.file_header = true; }
+        else if (raw str_eq(t, "PHDRS")) { h.table = true; }
+        else if (raw str_eq(t, "AT")) { h.at_expr = raw bracketed(s, src, lx, t); }
+        else if (raw str_eq(t, "FLAGS")) { h.flags_expr = raw bracketed(s, src, lx, t); }
+        else { drop syntax(s, lx, string_concat("expected ';' behind the program header ", name)); }
+    }
+    drop list_push(@s.script.phdrs, h);
+    pass NIL;
+};
+
+// --- commands ----------------------------------------------------------------
+
+// Where a statement stands, which decides what it may be.
+#[derive(Copy)]
+enum:Level = {
+    Top;
+    InSections;
+    InSection;           // in one output section
+    InMemory;
+    InPhdrs;
+};
+
+// OUTPUT_FORMAT(name), or with three names for the byte orders.
+func:read_format = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    discard(raw expect(s, src, lx, 40u8, "behind OUTPUT_FORMAT"));
+    string:name = raw next_name(src, lx);
+    if (raw str_eq(name, "binary")) {
+        s.opts.oformat_binary = true;
+        s.opts.mode = LinkMode.FlatBinary;
+    } else if (!(raw str_eq(name, "elf64-x86-64"))) {
+        drop lex_fail(s, lx, SCR_BAD_FORMAT, name);
+    }
+    while (raw accept(src, lx, 44u8)) unbounded { discard(raw next_name(src, lx)); }
+    discard(raw expect(s, src, lx, 41u8, "behind OUTPUT_FORMAT"));
+    pass NIL;
+};
+
+// INPUT(...) and GROUP(...): files that are read after those of the command line.
+func:read_inputs = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_needed, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NIL; }
+    discard(raw expect(s, src, lx, 40u8, string_concat("behind ", whose)));
+    while (!lx.bad) unbounded {
+        string:t = raw next_name(src, lx);
+        if (t.len == 0i64) { drop syntax(s, lx, string_concat("expected ')' behind ", whose)); break; }
+        if (raw str_eq(t, ")")) { break; }
+        if (raw str_eq(t, ",")) { continue; }
+        if (raw str_eq(t, "AS_NEEDED")) { drop read_inputs(s, src, lx, t, true, depth - 1i64); continue; }
+        InputArg:arg = InputArg{
+            kind: InputArgKind.ArgPath, value: NO_STR, as_needed: as_needed, whole_archive: false,
+            bstatic: false, pos: s.opts.inputs.count + 1i64
+        };
+        if (raw str_starts(t, "-l:")) {
+            arg.kind = InputArgKind.ArgLibFile;
+            arg.value = raw intern_str(s, raw str_slice_safe(t, 3i64, t.len));
+        } else if (raw str_starts(t, "-l")) {
+            arg.kind = InputArgKind.ArgLib;
+            arg.value = raw intern_str(s, raw str_slice_safe(t, 2i64, t.len));
+        } else {
+            // What isn't there is reported when the inputs are read.
+            string:path = raw resolve_script_file(s, raw str_text(s, lx.file), t);
+            arg.value = raw intern_str(s, t);
+            if (path.len > 0i64) { arg.value = raw intern_str(s, path); }
+        }
+        drop list_push(@s.opts.inputs, arg);
+    }
+    pass NIL;
+};
+
+// A command at the top of the script. False if `word` isn't one.
+func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, word); pass true; }
+    if (raw str_eq(word, "SECTIONS")) {
+        s.script.has_sections = true;
+        discard(raw expect(s, src, lx, 123u8, "behind SECTIONS"));
+        drop read_statements(s, src, lx, Level.InSections, NONE, true, depth - 1i64);
+        pass true;
+    }
+    if (raw str_eq(word, "MEMORY")) {
+        discard(raw expect(s, src, lx, 123u8, "behind MEMORY"));
+        drop read_statements(s, src, lx, Level.InMemory, NONE, true, depth - 1i64);
+        pass true;
+    }
+    if (raw str_eq(word, "PHDRS")) {
+        discard(raw expect(s, src, lx, 123u8, "behind PHDRS"));
+        drop read_statements(s, src, lx, Level.InPhdrs, NONE, true, depth - 1i64);
+        pass true;
+    }
+    if (raw str_eq(word, "REGION_ALIAS")) {
+        discard(raw expect(s, src, lx, 40u8, "behind REGION_ALIAS"));
+        StrId:name = raw intern_str(s, raw next_name(src, lx));
+        discard(raw expect(s, src, lx, 44u8, "in REGION_ALIAS"));
+        StrId:region = raw intern_str(s, raw next_name(src, lx));
+        discard(raw expect(s, src, lx, 41u8, "behind REGION_ALIAS"));
+        drop list_push(@s.script.aliases, ScrAlias{ name: name, region: region });
+        pass true;
+    }
+    if (raw str_eq(word, "OUTPUT_FORMAT")) { drop read_format(s, src, lx); pass true; }
+    if (raw str_eq(word, "OUTPUT_ARCH")) {
+        string:arch = raw bracketed_name(s, src, lx, word);
+        if (!lx.bad && !(raw str_starts(arch, "i386")) && !(raw str_starts(arch, "x86"))) {
+            drop lex_fail(s, lx, SCR_BAD_FORMAT, arch);
+        }
+        pass true;
+    }
+    if (raw str_eq(word, "OUTPUT")) {
+        string:name = raw bracketed_name(s, src, lx, word);
+        if (raw str_eq(s.opts.output, "a.out")) { s.opts.output = raw str_copy(name); }
+        pass true;
+    }
+    if (raw str_eq(word, "SEARCH_DIR")) {
+        string:dir = raw str_copy(raw bracketed_name(s, src, lx, word));
+        drop list_push(@s.opts.lib_paths, move(dir));
+        pass true;
+    }
+    if (raw str_eq(word, "INPUT") || raw str_eq(word, "GROUP")) {
+        drop read_inputs(s, src, lx, word, false, 8i64);
+        pass true;
+    }
+    if (raw str_eq(word, "EXTERN")) {
+        discard(raw expect(s, src, lx, 40u8, "behind EXTERN"));
+        while (!lx.bad && !(raw accept(src, lx, 41u8))) unbounded {
+            string:name = raw next_name(src, lx);
+            if (name.len == 0i64) { drop syntax(s, lx, "expected ')' behind EXTERN"); }
+            else if (!(raw str_eq(name, ","))) { drop list_push(@s.opts.undef_syms, raw intern_str(s, name)); }
+        }
+        pass true;
+    }
+    if (raw str_eq(word, "LD_FEATURE")) { discard(raw bracketed_name(s, src, lx, word)); pass true; }
+    pass raw str_eq(word, "FORCE_COMMON_ALLOCATION");
+};
+
+// INCLUDE file: its statements count as part of this list.
+func:read_include = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64:out, int64:depth) decreases depth never fails {
+    string:name = raw next_name(src, lx);
+    if (lx.bad) { pass NIL; }
+    if (depth <= 0i64 || s.script_stack.count >= 16i64) { drop lex_fail(s, lx, SCR_DEPTH, name); pass NIL; }
+    string:path = raw resolve_script_file(s, raw str_text(s, lx.file), name);
+    string:text = "";
+    if (path.len == 0i64 || !(raw read_text_file(path, @text))) {
+        drop lex_fail(s, lx, CLI_INPUT_READ, name);
+        pass NIL;
+    }
+    StrId:id = raw intern_str(s, path);
+    for (int64:i in 0i64...s.script_stack.count) {
+        if (s.script_stack[i].i == id.i) { drop lex_fail(s, lx, SCR_CYCLE, name); pass NIL; }
+    }
+    drop list_push(@s.script_stack, id);
+    Lex:inner = raw lex_new(id, text.len);
+    drop read_statements(s, text, @inner, level, out, false, depth - 1i64);
+    discard(raw list_pop(@s.script_stack));
+    if (inner.bad) { lx.bad = true; }
+    pass NIL;
+};
+
+// ENTRY, assignments and ASSERT, which may stand inside SECTIONS and beside it. False
+// if `word` begins something else.
+func:read_shared = bool(Session->:s, string:src, Lex->:lx, string:word) never fails {
+    if (raw str_eq(word, "ENTRY")) {
+        s.script.entry = raw intern_str(s, raw bracketed_name(s, src, lx, word));
+        pass true;
+    }
+    int64:item = raw read_common(s, src, lx, word);
+    if (item != NONE) { drop list_push(@s.script.stmts, ScrStmt{ out: NONE, item: item }); }
+    pass item != NONE || lx.bad;
+};
+
+// One statement outside of all braces, whose first word has been read. False if there
+// is no such statement.
+pub func:read_outer_statement = bool(Session->:s, string:src, Lex->:lx, string:word, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, word); pass true; }
+    if (raw str_eq(word, "INCLUDE")) {
+        drop read_include(s, src, lx, Level.Top, NONE, depth - 1i64);
+        pass true;
+    }
+    pass (raw read_shared(s, src, lx, word)) || (raw read_command(s, src, lx, word, depth - 1i64));
+};
+
+// Read statements up to the closing brace, or to the end of the text if `braces` is
+// false. `out` is the output section that they stand in.
+func:read_statements = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64:out, bool:braces, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, "INCLUDE"); pass NIL; }
+    while (!lx.bad) unbounded { // every round takes a token from the text
+        string:word = raw next_word(src, lx, level == Level.InSection);
+        bool:quoted = lx.quoted;
+        if (word.len == 0i64 && !quoted) {
+            if (braces || lx.unclosed > 0i64) { drop syntax(s, lx, "expected '}'"); }
+            pass NIL;
+        }
+        if (!quoted && raw str_eq(word, "}")) {
+            if (!braces) { drop syntax(s, lx, "unexpected '}'"); }
+            pass NIL;
+        }
+        if (!quoted && raw str_eq(word, ";")) { continue; }
+        if (level == Level.Top) {
+            if (!(raw read_outer_statement(s, src, lx, word, depth - 1i64))) {
+                drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
+            }
+            continue;
+        }
+        if (!quoted && raw str_eq(word, "INCLUDE")) {
+            drop read_include(s, src, lx, level, out, depth - 1i64);
+            continue;
+        }
+        if (level == Level.InSection) { drop read_item(s, src, lx, word, quoted, out); continue; }
+        if (level == Level.InMemory) { drop read_region(s, src, lx, word); continue; }
+        if (level == Level.InPhdrs) { drop read_header(s, src, lx, word); continue; }
+        if (!quoted && raw read_shared(s, src, lx, word)) { continue; }
+        if (raw str_eq(word, "OVERLAY") || raw str_eq(word, "INSERT")) {
+            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
+            continue;
+        }
+        drop read_out_sec(s, src, lx, word, depth - 1i64);
+    }
+    pass NIL;
+};
+
+// Read the script into Session.script. False after an error.
+pub func:parse_layout_script = bool(Session->:s, string:path, string:text) never fails {
+    StrId:id = raw intern_str(s, path);
+    Lex:lx = raw lex_new(id, text.len);
+    drop list_push(@s.script_stack, id);
+    drop read_statements(s, text, @lx, Level.Top, NONE, false, 48i64);
+    discard(raw list_pop(@s.script_stack));
+    s.script.given = true;
+    pass !lx.bad;
+};

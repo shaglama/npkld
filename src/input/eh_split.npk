@@ -361,7 +361,7 @@ pub func:is_eh_frame = bool(Session->:s, InputSec->:sec) never fails {
 // True if .eh_frame is written record by record. Otherwise its input sections
 // are copied like any others.
 func:eh_is_compact = bool(Session->:s) never fails {
-    pass !s.eh_fallback_raw && !s.has_script && s.eh_fdes.count > 0i64;
+    pass !s.eh_fallback_raw && s.eh_fdes.count > 0i64;
 };
 
 // Split all kept .eh_frame input sections across all loaded object files.

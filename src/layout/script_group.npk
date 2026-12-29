@@ -1,0 +1,495 @@
+// What stands in every output section of a linker script, and where those go that
+// it doesn't mention (plan doc 01 section 3.2). Addresses come after this
+// (layout/script_layout.npk).
+
+mod:script_group;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/str_merge.npk".*;
+use "../input/layout_script.npk".*;
+use "../input/script_lexer.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
+use "./script_expr.npk".*;
+use "./script_match.npk".*;
+use "./sec_group.npk".*;
+
+fixed int64:NONE = -1i64;
+
+// --- the order inside a block of patterns ------------------------------------
+
+func:text_before = bool(string:a, string:b) pure never fails {
+    int64:n = is (a.len < b.len) : a.len : b.len;
+    for (int64:i in 0i64...n) {
+        if (a.ptr[i] != b.ptr[i]) { pass a.ptr[i] < b.ptr[i]; }
+    }
+    pass a.len < b.len;
+};
+
+// Constructors in .ctors run from the last one to the first.
+func:priority_of = uint64(string:name) pure never fails {
+    uint64:n = raw array_priority(name);
+    if (n < 65536u64 && (raw str_starts(name, ".ctors.") || raw str_starts(name, ".dtors."))) { pass 65535u64 - n; }
+    pass n;
+};
+
+// Whether section `a` has to stand before section `b`.
+func:sorts_before = bool(Session->:s, ScrSort:how, int64:a, int64:b) never fails {
+    if (how == ScrSort.SortAlignment) { pass s.input_secs[a].sh_addralign > s.input_secs[b].sh_addralign; }
+    if (s.input_secs[a].name.i == s.input_secs[b].name.i) { pass false; }
+    string:x = raw str_text(s, s.input_secs[a].name);
+    string:y = raw str_text(s, s.input_secs[b].name);
+    if (how == ScrSort.SortName) { pass raw text_before(x, y); }
+    if (how == ScrSort.SortPriority) { pass (raw priority_of(x)) < (raw priority_of(y)); }
+    pass false;
+};
+
+func:pattern_before = bool(Session->:s, ScrPat->:p, int64:a, int64:b) never fails {
+    if (raw sorts_before(s, p.sort, a, b)) { pass true; }
+    if (raw sorts_before(s, p.sort, b, a)) { pass false; }
+    pass raw sorts_before(s, p.tie_sort, a, b);
+};
+
+// Merge the sorted runs [lo, mid) and [mid, hi).
+func:merge_runs = NIL(Session->:s, List<SortItem>->:items, List<SortItem>->:spare, ScrPat->:p,
+                      int64:lo, int64:mid, int64:hi) never fails {
+    for (int64:i in lo...hi) { (<-spare)[i] = (<-items)[i]; }
+    int64:a = lo;
+    int64:b = mid;
+    for (int64:i in lo...hi) {
+        bool:from_b = a >= mid;
+        if (a < mid && b < hi) { from_b = raw pattern_before(s, p, (<-spare)[b].val, (<-spare)[a].val); }
+        if (from_b) { (<-items)[i] = (<-spare)[b]; b = b + 1i64; }
+        else { (<-items)[i] = (<-spare)[a]; a = a + 1i64; }
+    }
+    pass NIL;
+};
+
+// Sort the sections items[first...stop) as their pattern says. Equal ones keep
+// their order.
+func:sort_block = NIL(Session->:s, List<SortItem>->:items, List<SortItem>->:spare, ScrPat:p,
+                      int64:first, int64:stop) never fails {
+    int64:width = 1i64;
+    while (width < (stop - first)) unbounded { // doubles every round
+        int64:lo = first;
+        while ((lo + width) < stop) decreases stop - lo {
+            int64:hi = lo + (width * 2i64);
+            if (hi > stop) { hi = stop; }
+            drop merge_runs(s, items, spare, @p, lo, lo + width, hi);
+            lo = hi;
+        }
+        width = width * 2i64;
+    }
+    pass NIL;
+};
+
+// The sections that the script has a place for, in the order in which they stand.
+func:placed_sections = List<SortItem>(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(s.input_secs.count + 1i64);
+    List<SortItem>:spare = raw list_init::<SortItem>(1i64);
+    for (int64:i in 0i64...s.input_secs.count) {
+        int64:home = s.script.homes[i];
+        if (home < 0i64 || !(raw goes_out(s, @s.input_secs[i]))) { continue; }
+        drop list_push(@items, SortItem{ key: s.script.pats[home].block =>! uint64, val: i });
+    }
+    drop sort_items(@items);
+    int64:first = 0i64;
+    while (first < items.count) decreases items.count - first {
+        int64:stop = first + 1i64;
+        while (stop < items.count && items[stop].key == items[first].key) decreases items.count - stop { stop = stop + 1i64; }
+        ScrPat:p = s.script.pats[s.script.homes[items[first].val]];
+        if (p.sort != ScrSort.SortNone && (stop - first) > 1i64) {
+            while (spare.count < items.count) decreases items.count - spare.count { drop list_push(@spare, items[0i64]); }
+            drop sort_block(s, @items, @spare, p, first, stop);
+        }
+        first = stop;
+    }
+    pass items;
+};
+
+// --- orphans: sections that the script has no place for ----------------------
+
+func:is_orphan = bool(Session->:s, int64:si) never fails {
+    if (s.script.homes[si] != HOME_NONE) { pass false; }
+    if (s.input_secs[si].body == SecBody.Records) { pass s.input_secs[si].live && !s.input_secs[si].discarded; }
+    pass raw goes_out(s, @s.input_secs[si]);
+};
+
+func:report_orphans = NIL(Session->:s) never fails {
+    if (s.opts.orphan_handling != OrphanMode.OrphanWarn && s.opts.orphan_handling != OrphanMode.OrphanError) { pass NIL; }
+    DiagSeverity:severity = is (s.opts.orphan_handling == OrphanMode.OrphanError) : DiagSeverity.Error : DiagSeverity.Warning;
+    for (int64:i in 0i64...s.script.homes.count) {
+        InputSec:sec = s.input_secs[i];
+        if (sec.file.i <= 0i64 || !(raw is_orphan(s, i))) { continue; }
+        Place:p = raw no_place();
+        p.file = s.files[sec.file.i - 1i64].path;
+        p.member = s.files[sec.file.i - 1i64].member;
+        p.section = sec.name;
+        discard(raw diag_record_as(s, SCR_ORPHAN, severity, raw str_text(s, sec.name), p));
+    }
+    pass NIL;
+};
+
+// Find an output section for every orphan: the one of the script that has its name,
+// or a new one. Returned by output section.
+func:orphan_sections = List<SortItem>(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(16i64);
+    StrId:bss = raw intern_str(s, ".bss");
+    StrId:common = raw intern_str(s, "COMMON");
+    List<int64>:named = raw list_init::<int64>(s.strings.count + 1i64); // by name: in Script.out_secs, or -1
+    for (int64:i in 0i64...s.strings.count) { drop list_push(@named, NONE); }
+    int64:k = s.script.out_secs.count;
+    while (k > 0i64) decreases k { // the first one of a name counts
+        k = k - 1i64;
+        ScrOutSec:o = s.script.out_secs[k];
+        if (!o.off && !o.thrown_out && !o.unloaded) { named[o.name.i] = k; }
+    }
+    for (int64:i in 0i64...s.input_secs.count) {
+        if (!(raw is_orphan(s, i)) || s.input_secs[i].body == SecBody.Records) { continue; }
+        StrId:name = s.input_secs[i].name;
+        if (name.i == common.i) { name = bss; }
+        if (named[name.i] == NONE) {
+            int64:made = raw add_orphan(s, name);
+            named[name.i] = made;
+        }
+        drop list_push(@items, SortItem{ key: named[name.i] =>! uint64, val: i });
+    }
+    drop sort_items(@items);
+    pass items;
+};
+
+// --- members -----------------------------------------------------------------
+
+// Put section number `si` at the end of what Script.out_secs[k] has so far.
+func:put_in = NIL(Session->:s, int64:si, int64:k) never fails {
+    OutSecId:id = s.script.out_secs[k].out;
+    if (id.i <= 0i64) {
+        id = raw add_out_sec(s, s.script.out_secs[k].name);
+        s.script.out_secs[k].out = id;
+    }
+    drop join_out_sec(s, si, id);
+    if (s.input_secs[si].body != SecBody.Pieces) { drop list_push(@s.members, si); pass NIL; }
+    if (raw choose_pool(s, si)) {
+        // The pool stands where the first section stood that it has pieces of.
+        int64:home = s.script.homes[si];
+        drop list_push(@s.script.homes, home);
+        drop list_push(@s.members, s.input_secs.count - 1i64);
+    }
+    pass NIL;
+};
+
+// List the sections of every output section, statement by statement, with its
+// orphans at the end.
+func:fill_out_secs = NIL(Session->:s) never fails {
+    List<SortItem>:placed = raw placed_sections(s);
+    List<SortItem>:orphans = raw orphan_sections(s);
+    int64:p = 0i64;
+    int64:q = 0i64;
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        int64:begun = s.members.count;
+        int64:item = NONE;
+        while (p < placed.count) decreases placed.count - p {
+            ScrPat:pat = s.script.pats[s.script.homes[placed[p].val]];
+            if (pat.out != k) { break; }
+            if (pat.item != item) {
+                item = pat.item;
+                s.script.items[item].first_member = s.members.count;
+            }
+            drop put_in(s, placed[p].val, k);
+            s.script.items[item].member_count = s.members.count - s.script.items[item].first_member;
+            p = p + 1i64;
+        }
+        int64:tail = s.members.count;
+        while (q < orphans.count && orphans[q].key == (k =>! uint64)) decreases orphans.count - q {
+            drop put_in(s, orphans[q].val, k);
+            q = q + 1i64;
+        }
+        s.script.out_secs[k].first_tail = tail;
+        s.script.out_secs[k].tail_count = s.members.count - tail;
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i <= 0i64) { continue; }
+        s.out_secs[id.i - 1i64].first_member = begun;
+        s.out_secs[id.i - 1i64].member_count = s.members.count - begun;
+    }
+    pass NIL;
+};
+
+// --- output sections ---------------------------------------------------------
+
+// What the statements of an output section do besides placing input sections.
+#[derive(Copy)]
+struct:Inside = {
+    bool:data;           // BYTE and the like
+    bool:moves;          // it assigns to `.`
+    bool:symbols;        // or to symbols
+};
+
+func:look_inside = Inside(Session->:s, ScrOutSec->:o) never fails {
+    Inside:found = Inside{ data: false, moves: false, symbols: false };
+    for (int64:i in o.first_item...(o.first_item + o.item_count)) {
+        ScrItem->:it = @s.script.items[i];
+        if (it.kind == ScrItemKind.ItemData) { found.data = true; }
+        if (it.kind != ScrItemKind.ItemAssign) { continue; }
+        if (it.target != NONE) { found.symbols = true; }
+        else if (raw str_eq_lit(s, it.name, ".")) { found.moves = true; }
+    }
+    pass found;
+};
+
+// Settle which output sections there are, and their types and flags. One without
+// input sections exists if the script puts something else into it, and gets flags
+// that let it share a load with the one before it.
+func:settle_out_secs = NIL(Session->:s) never fails {
+    uint64:flags = SHF_ALLOC;
+    for (int64:i in 0i64...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE) { continue; }
+        ScrOutSec:o = s.script.out_secs[k];
+        if (o.off || o.thrown_out) { continue; }
+        Inside:has = raw look_inside(s, @s.script.out_secs[k]);
+        s.script.out_secs[k].has_symbols = has.symbols;
+        OutSecId:id = o.out;
+        if (id.i <= 0i64) {
+            if (!has.data && !has.moves) { continue; }
+            id = raw add_out_sec(s, o.name);
+            s.script.out_secs[k].out = id;
+            s.out_secs[id.i - 1i64].sh_type = SHT_NOBITS;
+            s.out_secs[id.i - 1i64].sh_flags = is (o.unloaded) : 0u64 : flags;
+        }
+        OutSec->:os = @s.out_secs[id.i - 1i64];
+        if (has.data && os.sh_type == SHT_NOBITS) { os.sh_type = SHT_PROGBITS; }
+        if (o.no_contents) { os.sh_type = SHT_NOBITS; }
+        if (o.sh_type != 0u32) { os.sh_type = o.sh_type; }
+        if (o.read_only) { os.sh_flags = os.sh_flags & (~SHF_WRITE); }
+        if ((os.sh_flags & SHF_ALLOC) != 0u64) { flags = os.sh_flags & (SHF_ALLOC | SHF_WRITE); }
+    }
+    pass NIL;
+};
+
+// What the linker writes itself needs room in the file.
+func:check_contents = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in s.first_made...s.input_secs.count) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.discarded || sec.out_sec.i <= 0i64 || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { continue; }
+        if (s.out_secs[sec.out_sec.i - 1i64].sh_type != SHT_NOBITS) { continue; }
+        string:what = string_concat(raw str_text(s, sec.name), ", in an output section without contents");
+        discard(raw diag_simple(s, SCR_DISCARD, what));
+        ok = false;
+    }
+    pass ok;
+};
+
+// --- the place of an orphan --------------------------------------------------
+
+#[derive(Copy)]
+enum:Class = { ReadOnly; Code; TlsData; TlsZeros; Data; Zeros; Unloaded; };
+
+func:class_of = Class(OutSec->:os) never fails {
+    bool:zeros = os.sh_type == SHT_NOBITS;
+    if ((os.sh_flags & SHF_ALLOC) == 0u64) { pass Class.Unloaded; }
+    if ((os.sh_flags & SHF_TLS) != 0u64) { pass is (zeros) : Class.TlsZeros : Class.TlsData; }
+    if (zeros) { pass Class.Zeros; }
+    if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { pass Class.Code; }
+    pass is ((os.sh_flags & SHF_WRITE) != 0u64) : Class.Data : Class.ReadOnly;
+};
+
+// The last statements with a section of each class, or -1.
+#[derive(Copy)]
+struct:Anchors = {
+    int64:read_only;
+    int64:code;
+    int64:tls_data;
+    int64:first_tls_zeros;
+    int64:tls_zeros;
+    int64:data;
+    int64:zeros;
+    int64:contents;      // of any class with contents
+    int64:loaded;
+    int64:output;        // any output section at all
+};
+
+func:find_anchors = Anchors(Session->:s) never fails {
+    Anchors:a = Anchors{ read_only: NONE, code: NONE, tls_data: NONE, first_tls_zeros: NONE, tls_zeros: NONE,
+                         data: NONE, zeros: NONE, contents: NONE, loaded: NONE, output: NONE };
+    for (int64:i in 0i64...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE) { continue; }
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i <= 0i64) { continue; }
+        a.output = i;
+        Class:c = raw class_of(@s.out_secs[id.i - 1i64]);
+        if (c == Class.Unloaded) { continue; }
+        a.loaded = i;
+        if (c == Class.ReadOnly) { a.read_only = i; }
+        else if (c == Class.Code) { a.code = i; }
+        else if (c == Class.TlsData) { a.tls_data = i; }
+        else if (c == Class.Data) { a.data = i; }
+        else if (c == Class.Zeros) { a.zeros = i; }
+        else {
+            a.tls_zeros = i;
+            if (a.first_tls_zeros == NONE) { a.first_tls_zeros = i; }
+        }
+        if (c != Class.Zeros && c != Class.TlsZeros) { a.contents = i; }
+    }
+    pass a;
+};
+
+func:first_of = int64(int64:a, int64:b) pure never fails {
+    pass is (a != NONE) : a : b;
+};
+
+// The statement in front of which an orphan goes.
+func:orphan_position = int64(Session->:s, Anchors->:a, Class:c) never fails {
+    int64:n = s.script.stmts.count;
+    if (c == Class.Unloaded) { pass n; }
+    if (c == Class.TlsData && a.tls_data == NONE && a.first_tls_zeros != NONE) { pass a.first_tls_zeros; }
+    int64:after = a.loaded;
+    if (c == Class.ReadOnly) { after = raw first_of(a.read_only, raw first_of(a.code, a.loaded)); }
+    else if (c == Class.Code) { after = raw first_of(a.code, raw first_of(a.read_only, a.loaded)); }
+    else if (c == Class.TlsData) { after = raw first_of(a.tls_data, raw first_of(a.data, a.contents)); }
+    else if (c == Class.TlsZeros) {
+        after = raw first_of(a.tls_zeros, raw first_of(a.tls_data, raw first_of(a.data, a.contents)));
+    }
+    else if (c == Class.Data) { after = raw first_of(a.data, a.contents); }
+    else if (c == Class.Zeros) { after = raw first_of(a.zeros, a.loaded); }
+    if (after == NONE || after == a.output) { pass n; } // nothing but assignments behind it
+    int64:at = after + 1i64;
+    while (at < n) decreases n - at {
+        // Symbols that mark the end of the section stay with it.
+        int64:item = s.script.stmts[at].item;
+        if (item == NONE) { break; }
+        if (raw str_eq_lit(s, s.script.items[item].name, ".")) { break; }
+        at = at + 1i64;
+    }
+    pass at;
+};
+
+// Make statements for the orphans, each where it fits best, in the order that the
+// standard layout has.
+func:insert_orphans = NIL(Session->:s) never fails {
+    Anchors:a = raw find_anchors(s);
+    List<SortItem>:order = raw list_init::<SortItem>(16i64);
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        ScrOutSec:o = s.script.out_secs[k];
+        if (!o.orphan || o.out.i <= 0i64) { continue; }
+        OutSec:os = s.out_secs[o.out.i - 1i64];
+        int64:at = raw orphan_position(s, @a, raw class_of(@os));
+        int64:rank = raw rank_of(s, @os);
+        drop list_push(@order, SortItem{ key: ((at * 1024i64) + rank) =>! uint64, val: k });
+    }
+    if (order.count == 0i64) { pass NIL; }
+    drop sort_items(@order);
+    List<ScrStmt>:stmts = raw list_init::<ScrStmt>(s.script.stmts.count + order.count);
+    int64:next = 0i64;
+    for (int64:i in 0i64...(s.script.stmts.count + 1i64)) {
+        while (next < order.count && (order[next].key / 1024u64) == (i =>! uint64)) decreases order.count - next {
+            drop list_push(@stmts, ScrStmt{ out: order[next].val, item: NONE });
+            next = next + 1i64;
+        }
+        if (i < s.script.stmts.count) { drop list_push(@stmts, s.script.stmts[i]); }
+    }
+    s.script.stmts = move(stmts);
+    pass NIL;
+};
+
+// Number the output sections as they stand in the script, and those that aren't
+// loaded behind all others.
+func:number_out_secs = NIL(Session->:s) never fails {
+    List<int64>:order = raw list_init::<int64>(s.out_secs.count + 1i64);
+    for (int64:unloaded in 0i64...2i64) {
+        for (int64:i in 0i64...s.script.stmts.count) {
+            int64:k = s.script.stmts[i].out;
+            if (k == NONE) { continue; }
+            OutSecId:id = s.script.out_secs[k].out;
+            if (id.i <= 0i64) { continue; }
+            bool:loaded = (s.out_secs[id.i - 1i64].sh_flags & SHF_ALLOC) != 0u64;
+            if (loaded == (unloaded == 0i64)) { drop list_push(@order, id.i - 1i64); }
+        }
+    }
+    List<OutSecId>:new_id = raw renumber_out_secs(s, @order);
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        OutSecId:was = s.script.out_secs[k].out;
+        if (was.i > 0i64) { s.script.out_secs[k].out = new_id[was.i]; }
+    }
+    pass NIL;
+};
+
+// --- regions of MEMORY -------------------------------------------------------
+
+func:takes_flags = bool(ScrMemory->:m, uint64:flags) never fails {
+    if ((flags & m.refuses_set) != 0u64 || ((~flags) & m.refuses_clear) != 0u64) { pass false; }
+    pass (flags & m.takes_set) != 0u64 || ((~flags) & m.takes_clear) != 0u64;
+};
+
+func:region_error = NIL(Session->:s, ScrOutSec->:o, string:what) never fails {
+    string:text = string_concat(raw str_text(s, o.name), what);
+    if (o.line > 0i64) { text = raw at_line(o.line, text); }
+    discard(raw diag_record(s, SCR_NO_REGION, text, raw script_place(o.file)));
+    pass NIL;
+};
+
+// Find the regions of every output section: those it names, or else the first one
+// that is for sections like it. An orphan stays in the region of the one before it.
+func:choose_regions = bool(Session->:s) never fails {
+    if (s.script.memories.count == 0i64) { pass true; }
+    bool:ok = true;
+    int64:before = NONE;
+    for (int64:i in 0i64...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE) { continue; }
+        ScrOutSec:o = s.script.out_secs[k];
+        if (o.off || o.thrown_out || (o.out.i <= 0i64 && !o.has_symbols)) { continue; }
+        uint64:flags = is (o.out.i > 0i64) : s.out_secs[o.out.i - 1i64].sh_flags : SHF_ALLOC;
+        if ((flags & SHF_ALLOC) == 0u64) { continue; }
+        if (o.region.i > 0i64) {
+            o.memory = raw find_region(s, o.region);
+            if (o.memory == NONE) {
+                drop region_error(s, @o, string_concat(" names the unknown region ", raw str_text(s, o.region)));
+                ok = false;
+            }
+            before = o.memory;
+        } else if (o.orphan && before != NONE) {
+            o.memory = before;
+        } else if (o.addr_expr == NONE) {
+            before = NONE;
+            for (int64:m in 0i64...s.script.memories.count) {
+                if (o.memory == NONE && raw takes_flags(@s.script.memories[m], flags)) { o.memory = m; }
+            }
+            if (o.memory == NONE && o.out.i > 0i64) {
+                drop region_error(s, @o, " names none, and no region is for sections like it");
+                ok = false;
+            }
+        }
+        if (o.load_region.i > 0i64) {
+            o.load_memory = raw find_region(s, o.load_region);
+            if (o.load_memory == NONE) {
+                drop region_error(s, @o, string_concat(" names the unknown region ", raw str_text(s, o.load_region)));
+                ok = false;
+            }
+        }
+        s.script.out_secs[k].memory = o.memory;
+        s.script.out_secs[k].load_memory = o.load_memory;
+    }
+    pass ok;
+};
+
+// Work out all of it. False after an error.
+pub func:group_by_script = bool(Session->:s) never fails {
+    if (!(raw check_needed_sections(s))) { pass false; }
+    drop report_orphans(s);
+    drop list_clear(@s.members);
+    drop fill_out_secs(s);
+    drop fill_pools(s);
+    drop settle_out_secs(s);
+    if (!(raw check_contents(s))) { pass false; }
+    drop insert_orphans(s);
+    drop number_out_secs(s);
+    pass (raw choose_regions(s)) && s.error_count == 0i64;
+};

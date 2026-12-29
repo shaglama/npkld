@@ -1,0 +1,276 @@
+// Reading linker scripts token by token: those of libraries
+// (input/linker_script.npk) and those given with -T (input/layout_script.npk).
+//
+// Where a token ends depends on where it stands: `-` is part of a section name,
+// but an operator in an expression. So there are several functions for the next
+// token. All of them skip blanks and comments first, and return "" at the end.
+
+mod:script_lexer;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+
+#[derive(Copy)]
+pub struct:Lex = {
+    StrId:file;
+    int64:pos;
+    int64:len;
+    int64:line;
+    bool:quoted;         // the last token stood in quotation marks
+    int64:unclosed;      // the line with a comment or quotation that doesn't end, or 0
+    bool:bad;            // something was wrong, and has been reported
+};
+
+pub func:lex_new = Lex(StrId:file, int64:len) never fails {
+    pass Lex{ file: file, pos: 0i64, len: len, line: 1i64, quoted: false, unclosed: 0i64, bad: false };
+};
+
+// --- messages ----------------------------------------------------------------
+
+pub func:at_line = string(int64:line, string:what) never fails {
+    pass string_concat(string_concat("line ", int_to_string(line)), string_concat(": ", what));
+};
+
+pub func:script_place = Place(StrId:file) never fails {
+    Place:p = raw no_place();
+    p.file = file;
+    pass p;
+};
+
+// Report what is wrong at this point of a script. Only the first message counts,
+// since the rest of the text makes no sense after it.
+pub func:lex_fail = NIL(Session->:s, Lex->:lx, int64:code, string:what) never fails {
+    if (lx.bad) { pass NIL; }
+    lx.bad = true;
+    if (lx.unclosed > 0i64) {
+        string:text = raw at_line(lx.unclosed, "comment or quotation without an end");
+        discard(raw diag_record(s, SCR_SYNTAX, text, raw script_place(lx.file)));
+        pass NIL;
+    }
+    discard(raw diag_record(s, code, raw at_line(lx.line, what), raw script_place(lx.file)));
+    pass NIL;
+};
+
+pub func:syntax = NIL(Session->:s, Lex->:lx, string:what) never fails {
+    drop lex_fail(s, lx, SCR_SYNTAX, what);
+    pass NIL;
+};
+
+// --- characters --------------------------------------------------------------
+
+// ( ) { } ; , which end every token but a quoted one
+func:is_mark = bool(uint8:c) pure never fails {
+    pass c == 40u8 || c == 41u8 || c == 123u8 || c == 125u8 || c == 59u8 || c == 44u8;
+};
+
+func:is_digit = bool(uint8:c) pure never fails {
+    pass c >= 48u8 && c <= 57u8;
+};
+
+// What names may have in an expression: letters, digits, _ . $
+pub func:is_name_char = bool(uint8:c) pure never fails {
+    pass (raw is_digit(c)) || ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) ||
+         c == 95u8 || c == 46u8 || c == 36u8 || c >= 128u8;
+};
+
+// Skip a comment. The first two characters of it are at `pos`.
+func:skip_comment = NIL(string:src, Lex->:lx) never fails {
+    int64:begun = lx.line;
+    lx.pos = lx.pos + 2i64;
+    while ((lx.pos + 1i64) < lx.len) decreases lx.len - lx.pos {
+        uint8:c = src.ptr[lx.pos];
+        if (c == 42u8 && src.ptr[lx.pos + 1i64] == 47u8) {
+            lx.pos = lx.pos + 2i64;
+            pass NIL;
+        }
+        if (c == 10u8) { lx.line = lx.line + 1i64; }
+        lx.pos = lx.pos + 1i64;
+    }
+    lx.pos = lx.len;
+    lx.unclosed = begun;
+    pass NIL;
+};
+
+// Skip blanks and comments. False at the end of the text.
+func:at_token = bool(string:src, Lex->:lx) never fails {
+    lx.quoted = false;
+    if (lx.bad) { pass false; }
+    while (lx.pos < lx.len) decreases lx.len - lx.pos {
+        uint8:c = src.ptr[lx.pos];
+        if (c <= 32u8) {
+            if (c == 10u8) { lx.line = lx.line + 1i64; }
+            lx.pos = lx.pos + 1i64;
+        } else if (c == 35u8) { // '#', up to the end of the line
+            while (lx.pos < lx.len && src.ptr[lx.pos] != 10u8) decreases lx.len - lx.pos { lx.pos = lx.pos + 1i64; }
+        } else if (c == 47u8 && (lx.pos + 1i64) < lx.len && src.ptr[lx.pos + 1i64] == 42u8) {
+            drop skip_comment(src, lx);
+        } else {
+            pass true;
+        }
+    }
+    pass false;
+};
+
+// --- tokens ------------------------------------------------------------------
+
+func:take = string(string:src, Lex->:lx, int64:n) never fails {
+    int64:from = lx.pos;
+    lx.pos = from + n;
+    pass raw str_slice_safe(src, from, from + n);
+};
+
+func:take_quoted = string(string:src, Lex->:lx) never fails {
+    int64:begun = lx.line;
+    int64:from = lx.pos + 1i64;
+    int64:p = from;
+    while (p < lx.len && src.ptr[p] != 34u8) decreases lx.len - p {
+        if (src.ptr[p] == 10u8) { lx.line = lx.line + 1i64; }
+        p = p + 1i64;
+    }
+    if (p >= lx.len) { lx.unclosed = begun; lx.pos = lx.len; pass ""; }
+    lx.pos = p + 1i64;
+    lx.quoted = true;
+    pass raw str_slice_safe(src, from, p);
+};
+
+// The length of the assignment operator at `p`, or 0: = += -= *= /= &= |= ^= <<= >>=
+func:assignment_at = int64(string:src, int64:p) never fails {
+    uint8:c = src.ptr[p];
+    if (c == 61u8) { pass 1i64; }
+    if ((p + 1i64) >= src.len) { pass 0i64; }
+    uint8:d = src.ptr[p + 1i64];
+    if (d == 61u8 && (c == 43u8 || c == 45u8 || c == 42u8 || c == 47u8 || c == 38u8 || c == 124u8 || c == 94u8)) {
+        pass 2i64;
+    }
+    if ((c == 60u8 || c == 62u8) && d == c && (p + 2i64) < src.len && src.ptr[p + 2i64] == 61u8) { pass 3i64; }
+    pass 0i64;
+};
+
+// The next token where statements begin: a mark, `>`, an assignment operator, or a
+// word that ends before those. A colon ends it too, unless `colon` says that it's
+// part of a name as in libx.a:member.o.
+pub func:next_word = string(string:src, Lex->:lx, bool:colon) never fails {
+    if (!(raw at_token(src, lx))) { pass ""; }
+    uint8:c = src.ptr[lx.pos];
+    if (c == 34u8) { pass raw take_quoted(src, lx); }
+    int64:op = raw assignment_at(src, lx.pos);
+    if (op > 0i64) { pass raw take(src, lx, op); }
+    if ((raw is_mark(c)) || c == 62u8 || (c == 58u8 && !colon)) { pass raw take(src, lx, 1i64); }
+    int64:p = lx.pos + 1i64;
+    while (p < lx.len) decreases lx.len - p {
+        c = src.ptr[p];
+        if (c <= 32u8 || (raw is_mark(c)) || c == 34u8 || c == 62u8 || (c == 58u8 && !colon)) { break; }
+        if ((raw assignment_at(src, p)) > 0i64) { break; }
+        p = p + 1i64;
+    }
+    pass raw take(src, lx, p - lx.pos);
+};
+
+// The next token inside brackets: a mark, or a name with whatever characters.
+pub func:next_name = string(string:src, Lex->:lx) never fails {
+    if (!(raw at_token(src, lx))) { pass ""; }
+    uint8:c = src.ptr[lx.pos];
+    if (c == 34u8) { pass raw take_quoted(src, lx); }
+    if (raw is_mark(c)) { pass raw take(src, lx, 1i64); }
+    int64:p = lx.pos + 1i64;
+    while (p < lx.len && src.ptr[p] > 32u8 && !(raw is_mark(src.ptr[p])) && src.ptr[p] != 34u8) decreases lx.len - p {
+        p = p + 1i64;
+    }
+    pass raw take(src, lx, p - lx.pos);
+};
+
+// The next token of an expression: a name, a number, or an operator.
+pub func:next_term = string(string:src, Lex->:lx) never fails {
+    if (!(raw at_token(src, lx))) { pass ""; }
+    uint8:c = src.ptr[lx.pos];
+    if (c == 34u8) { pass raw take_quoted(src, lx); }
+    if (raw is_name_char(c)) {
+        int64:p = lx.pos + 1i64;
+        while (p < lx.len && (raw is_name_char(src.ptr[p]))) decreases lx.len - p { p = p + 1i64; }
+        pass raw take(src, lx, p - lx.pos);
+    }
+    if ((lx.pos + 1i64) < lx.len) {
+        uint8:d = src.ptr[lx.pos + 1i64];
+        bool:compares = d == 61u8 && (c == 60u8 || c == 62u8 || c == 61u8 || c == 33u8); // <= >= == !=
+        bool:twice = d == c && (c == 60u8 || c == 62u8 || c == 38u8 || c == 124u8);      // << >> && ||
+        if (compares || twice) { pass raw take(src, lx, 2i64); }
+    }
+    pass raw take(src, lx, 1i64);
+};
+
+// --- looking ahead -----------------------------------------------------------
+
+// True if the next token begins with the character `c`.
+pub func:next_is = bool(string:src, Lex->:lx, uint8:c) never fails {
+    pass (raw at_token(src, lx)) && src.ptr[lx.pos] == c;
+};
+
+// The same, and skip it then.
+pub func:accept = bool(string:src, Lex->:lx, uint8:c) never fails {
+    if (!(raw next_is(src, lx, c))) { pass false; }
+    lx.pos = lx.pos + 1i64;
+    pass true;
+};
+
+// Skip the character `c`, which has to be there. `spot` ends the message if not.
+pub func:expect = bool(Session->:s, string:src, Lex->:lx, uint8:c, string:spot) never fails {
+    if (raw accept(src, lx, c)) { pass true; }
+    string:marks = "(){};:=,>";
+    string:mark = "";
+    for (int64:i in 0i64...marks.len) {
+        if (marks.ptr[i] == c) { mark = raw str_slice_safe(marks, i, i + 1i64); }
+    }
+    drop syntax(s, lx, string_concat(string_concat("expected '", mark), string_concat("' ", spot)));
+    pass false;
+};
+
+// True if an assignment operator comes next.
+pub func:next_assigns = bool(string:src, Lex->:lx) never fails {
+    pass (raw at_token(src, lx)) && (raw assignment_at(src, lx.pos)) > 0i64;
+};
+
+// Skip the next word if it's `word`.
+pub func:accept_word = bool(string:src, Lex->:lx, string:word) never fails {
+    Lex:before = <-lx;
+    string:t = raw next_word(src, lx, false);
+    if (!lx.quoted && raw str_eq(t, word)) { pass true; }
+    (<-lx) = before;
+    pass false;
+};
+
+// --- numbers -----------------------------------------------------------------
+
+// Read a number: decimal, hexadecimal after 0x, octal after 0, and with K, M or G
+// for 1024 and its powers.
+pub func:script_number = bool(string:t, uint64->:out) never fails {
+    int64:stop = t.len;
+    if (stop == 0i64 || !(raw is_digit(t.ptr[0i64]))) { pass false; }
+    uint64:scale = 1u64;
+    int64:i = 0i64;
+    uint64:base = 10u64;
+    if (stop > 2i64 && t.ptr[0i64] == 48u8 && (t.ptr[1i64] | 32u8) == 120u8) { base = 16u64; i = 2i64; }
+    else if (stop > 1i64 && t.ptr[0i64] == 48u8) { base = 8u64; }
+    uint8:last = t.ptr[stop - 1i64] | 32u8;
+    if (last == 107u8) { scale = 1024u64; }
+    else if (last == 109u8) { scale = 1048576u64; }
+    else if (last == 103u8) { scale = 1073741824u64; }
+    if (scale > 1u64) { stop = stop - 1i64; }
+    if (i >= stop) { pass false; }
+    uint64:v = 0u64;
+    while (i < stop) decreases stop - i {
+        uint8:c = t.ptr[i];
+        uint64:d = 99u64;
+        if (raw is_digit(c)) { d = (c - 48u8) => uint64; }
+        else if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { d = ((c | 32u8) - 87u8) => uint64; }
+        if (d >= base) { pass false; }
+        if (v > ((~0u64 - d) / base)) { pass false; }
+        v = (v * base) + d;
+        i = i + 1i64;
+    }
+    if (v > (~0u64 / scale)) { pass false; }
+    (<-out) = v * scale;
+    pass true;
+};

@@ -13,6 +13,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
+use "../resolve/synth_syms.npk".*;
 use "../reloc/addresses.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
@@ -96,15 +97,23 @@ func:dt_function = NIL(Session->:s, uint64:tag, string:name) never fails {
     pass NIL;
 };
 
-func:dt_array = NIL(Session->:s, uint64:tag, uint64:size_tag, string:name) never fails {
-    bool:found = false;
+// Whether the output will have a section `name`, one of those for functions to call.
+func:has_array = bool(Session->:s, string:name) never fails {
     for (int64:i in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_size == 0u64) { continue; }
+        if (s.script.has_sections) {
+            if (raw str_eq_lit(s, raw output_name(s, i), name)) { pass true; }
+            continue;
+        }
         if (!(raw str_starts_lit(s, sec.name, name))) { continue; }
-        if (raw str_eq(raw family_of(raw str_text(s, sec.name)), name)) { found = true; break; }
+        if (raw str_eq(raw family_of(raw str_text(s, sec.name)), name)) { pass true; }
     }
-    if (!found) { pass NIL; }
+    pass false;
+};
+
+func:dt_array = NIL(Session->:s, uint64:tag, uint64:size_tag, string:name) never fails {
+    if (!(raw has_array(s, name))) { pass NIL; }
     drop dt_named(s, tag, DynValue.NamedAddress, name);
     drop dt_named(s, size_tag, DynValue.NamedSize, name);
     pass NIL;
@@ -347,7 +356,7 @@ func:size_slots = NIL(Session->:s) never fails {
     drop set_made_size(s, Made.Got, (sp.got_count =>! uint64) * 8u64);
     // PLT0 and the three reserved words of .got.plt serve all stubs.
     if (plts > 0u64) { drop set_made_size(s, Made.Plt, 16u64 + (plts * 16u64)); }
-    if (plts > 0u64 || s.dyn_tbls.active || (raw refers_to_got(s))) {
+    if (plts > 0u64 || (raw refers_to_got(s))) {
         drop set_made_size(s, Made.GotPlt, 24u64 + (plts * 8u64));
     }
     drop set_copy_section(s, Made.CopyRelro, sp.copy_relro_size, sp.copy_relro_align);
@@ -491,8 +500,8 @@ pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
     if (raw has_made(s, Made.Interp)) {
         drop bytes_put_string(img, raw made_pos(s, Made.Interp), s.opts.interp);
     }
-    drop bytes_put_list(img, raw made_pos(s, Made.DynStr), @s.dynstr_bytes);
-    drop emit_dynsym(s, img);
+    if (raw has_made(s, Made.DynStr)) { drop bytes_put_list(img, raw made_pos(s, Made.DynStr), @s.dynstr_bytes); }
+    if (raw has_made(s, Made.DynSym)) { drop emit_dynsym(s, img); }
     drop emit_gnu_hash(s, img);
     if (raw has_made(s, Made.VerSym)) {
         int64:base = raw made_pos(s, Made.VerSym);
@@ -502,6 +511,7 @@ pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
     }
     if (raw has_made(s, Made.VerDef)) { drop emit_verdefs(s, img); }
     if (raw has_made(s, Made.VerNeed)) { drop emit_verneeds(s, img); }
+    if (!(raw has_made(s, Made.Dynamic))) { pass NIL; }
     int64:table = raw made_pos(s, Made.Dynamic);
     for (int64:i in 0i64...s.dyn_entries.count) {
         drop patch_u64(img, table + (i * 16i64), s.dyn_entries[i].tag);

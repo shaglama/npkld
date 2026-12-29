@@ -20,7 +20,6 @@ use "../target/plt_stubs.npk".*;
 use "../layout/dyn_eh.npk".*;
 use "../layout/eh_frame_hdr.npk".*;
 use "../layout/property_note.npk".*;
-use "../layout/script_eval.npk".*;
 use "../reloc/apply_x64.npk".*;
 use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
@@ -30,10 +29,29 @@ use "./symtab_out.npk".*;
 
 // --- contents ----------------------------------------------------------------
 
+// Fill the room that nothing takes, as far as it isn't to be zeros. The pattern
+// begins anew in every gap.
+func:fill_gaps = NIL(Session->:s, uint8[]:img) never fails {
+    for (int64:i in 0i64...s.gaps.count) {
+        Gap:g = s.gaps[i];
+        OutSec:os = s.out_secs[g.out.i - 1i64];
+        if (os.sh_type == SHT_NOBITS) { continue; }
+        int64:at = (os.file_off + g.offset) =>! int64;
+        int64:n = 0i64;
+        for (int64:k in 0i64...(g.size =>! int64)) {
+            uint64:place = ((g.len - 1i64) - n) =>! uint64;
+            img[at + k] = ((g.bits >> (place * 8u64)) & 0FFhexu64) =>! uint8;
+            n = is ((n + 1i64) == g.len) : 0i64 : (n + 1i64);
+        }
+    }
+    pass NIL;
+};
+
 // Of equal pieces the pool has one, where fill_pools has put it.
 func:copy_pieces = NIL(Session->:s, uint8[]:img, InputSec->:sec) never fails {
     if (sec.pool.i <= 0i64) { pass NIL; }
     InputSec:pool = s.input_secs[sec.pool.i - 1i64];
+    if (s.out_secs[pool.out_sec.i - 1i64].sh_type == SHT_NOBITS) { pass NIL; }
     int64:base = (s.out_secs[pool.out_sec.i - 1i64].file_off + pool.out_offset) =>! int64;
     for (int64:i in sec.first_piece...(sec.first_piece + sec.piece_count)) {
         Piece:p = s.pieces[i];
@@ -58,11 +76,10 @@ func:copy_sections = NIL(Session->:s, uint8[]:img) never fails {
 };
 
 // What BYTE, SHORT, LONG and QUAD in a linker script put between the sections.
-func:put_script_data = NIL(Session->:s, uint8[]:img, List<ScriptDataPatch>->:patches) never fails {
-    for (int64:i in 0i64...patches.count) {
-        ScriptDataPatch:p = (<-patches)[i];
-        if (p.out_sec.i <= 0i64) { continue; }
-        OutSec:os = s.out_secs[p.out_sec.i - 1i64];
+func:put_script_data = NIL(Session->:s, uint8[]:img) never fails {
+    for (int64:i in 0i64...s.script.data.count) {
+        ScrData:p = s.script.data[i];
+        OutSec:os = s.out_secs[p.out.i - 1i64];
         if (os.sh_type == SHT_NOBITS) { continue; }
         int64:at = (os.file_off + p.offset) =>! int64;
         pick (p.width) {
@@ -76,14 +93,15 @@ func:put_script_data = NIL(Session->:s, uint8[]:img, List<ScriptDataPatch>->:pat
 };
 
 // Fill in everything that layout gave a place in the file. False after an error.
-func:put_contents = bool(Session->:s, List<ScriptDataPatch>->:patches) never fails {
+func:put_contents = bool(Session->:s) never fails {
     if (!(raw region_grow(@s.img_map, s.contents_size =>! int64))) {
         discard(raw diag_simple(s, LAY_TOO_BIG, "not enough memory"));
         pass false;
     }
     uint8[]:img = raw region_view(s.img_map);
+    drop fill_gaps(s, img);
     drop copy_sections(s, img);
-    drop put_script_data(s, img, patches);
+    drop put_script_data(s, img);
     if (!(raw apply_x64_relocs(s, img))) { pass false; }
     if (!(raw apply_debug_relocs(s, img))) { pass false; }
     drop emit_plt_and_got(s, img);
@@ -255,8 +273,8 @@ func:put_program_headers = NIL(Session->:s, uint8[]:img) never fails {
 };
 
 // Make the output and write it, and the map if there's to be one.
-pub func:emit_output = bool(Session->:s, List<ScriptDataPatch>->:patches) never fails {
-    if (!(raw put_contents(s, patches))) { pass false; }
+pub func:emit_output = bool(Session->:s) never fails {
+    if (!(raw put_contents(s))) { pass false; }
     if (s.opts.mode != LinkMode.FlatBinary) {
         int64:sections = raw append_tables(s);
         uint8[]:img = raw region_view(s.img_map);

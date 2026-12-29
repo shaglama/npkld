@@ -168,6 +168,10 @@ pub struct:Options = {
     BuildIdKind:build_id;
     string:build_id_hex;
     OrphanMode:orphan_handling;
+    bool:nmagic;                // -n
+    bool:check_sections;        // --[no-]check-sections
+    bool:warn_rwx;              // --[no-]warn-rwx-segments
+    bool:warn_execstack;        // --[no-]warn-execstack
     List<string>:lib_paths;     // -L
     List<string>:rpaths;        // -rpath
     List<StrId>:undef_syms;     // -u / --undefined
@@ -191,6 +195,50 @@ pub struct:StrEntry = {
     int64:cand;          // the first archive member that defines it (index in
                          // Session.archive_members), or -1
     OutSecId:out;        // the first output section of this name, or NO_OUT_SEC
+};
+
+// The linker script given with -T.
+pub struct:Script = {
+    bool:given;
+    bool:has_sections;         // it has SECTIONS, and so lays out the image
+    StrId:entry;               // ENTRY, or NO_STR
+    List<ScrExpr>:exprs;
+    List<ScrMemory>:memories;
+    List<ScrAlias>:aliases;
+    List<ScrPhdr>:phdrs;
+    List<StrId>:phdr_names;
+    List<ScrStmt>:stmts;
+    List<ScrOutSec>:out_secs;
+    List<ScrItem>:items;
+    List<ScrPat>:pats;
+    List<ScrGlob>:excluded;
+    // For this link:
+    List<int64>:homes;         // by input section: its pattern, or HOME_NONE, or HOME_DISCARD
+    List<ScrSym>:syms;
+    List<int64>:sym_of;        // by symbol: its place in `syms`, or -1. It may be shorter
+    List<ScrData>:data;
+};
+
+func:script_empty = Script() never fails {
+    pass Script{
+        given: false,
+        has_sections: false,
+        entry: NO_STR,
+        exprs: raw list_init::<ScrExpr>(32i64),
+        memories: raw list_init::<ScrMemory>(4i64),
+        aliases: raw list_init::<ScrAlias>(4i64),
+        phdrs: raw list_init::<ScrPhdr>(8i64),
+        phdr_names: raw list_init::<StrId>(8i64),
+        stmts: raw list_init::<ScrStmt>(32i64),
+        out_secs: raw list_init::<ScrOutSec>(32i64),
+        items: raw list_init::<ScrItem>(64i64),
+        pats: raw list_init::<ScrPat>(64i64),
+        excluded: raw list_init::<ScrGlob>(8i64),
+        homes: raw list_init::<int64>(64i64),
+        syms: raw list_init::<ScrSym>(16i64),
+        sym_of: raw list_init::<int64>(16i64),
+        data: raw list_init::<ScrData>(16i64)
+    };
 };
 
 // The single mutable linker state created in `main` and passed by pointer.
@@ -221,6 +269,7 @@ pub struct:Session = {
     List<SymId>:synth_syms;    // the linker's own symbols
     List<OutSec>:out_secs;
     List<int64>:members;       // indexes in input_secs, by output section
+    List<Gap>:gaps;
     List<Phdr>:phdrs;
     List<GotSlot>:got_slots;
     List<PltSlot>:plt_slots;
@@ -237,17 +286,12 @@ pub struct:Session = {
     List<VerNode>:ver_nodes;
     List<VerRule>:ver_rules;
     List<VerRule>:export_rules; // names of --dynamic-list and --export-dynamic-symbol
-    bool:has_script;
-    StrId:script_entry;
-    List<ScrExpr>:scr_exprs;
-    List<ScrMemory>:scr_memories;
-    List<ScrItem>:scr_items;
-    List<ScrOutSec>:scr_out_secs;
-    List<ScrTopStmt>:scr_stmts;
+    Script:script;
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
     SlotPlan:slot_plan;
+    bool:out_of_reach;         // a linker script puts code too far from what it loads from the GOT
     DynTables:dyn_tbls;
     List<DynSymItem>:dynsym_items;
     List<uint8>:dynstr_bytes;
@@ -327,6 +371,10 @@ pub func:options_default = Options() never fails {
         build_id: BuildIdKind.BuildIdNone,
         build_id_hex: "",
         orphan_handling: OrphanMode.OrphanPlace,
+        nmagic: false,
+        check_sections: true,
+        warn_rwx: true,
+        warn_execstack: true,
         lib_paths: raw list_init::<string>(8i64),
         rpaths: raw list_init::<string>(4i64),
         undef_syms: raw list_init::<StrId>(4i64),
@@ -401,6 +449,7 @@ pub func:session_init = Session() never fails {
         synth_syms: raw list_init::<SymId>(16i64),
         out_secs: raw list_init::<OutSec>(32i64),
         members: raw list_init::<int64>(64i64),
+        gaps: raw list_init::<Gap>(16i64),
         phdrs: raw list_init::<Phdr>(16i64),
         got_slots: raw list_init::<GotSlot>(16i64),
         plt_slots: raw list_init::<PltSlot>(16i64),
@@ -416,17 +465,12 @@ pub func:session_init = Session() never fails {
         ver_nodes: raw list_init::<VerNode>(8i64),
         ver_rules: raw list_init::<VerRule>(16i64),
         export_rules: raw list_init::<VerRule>(8i64),
-        has_script: false,
-        script_entry: NO_STR,
-        scr_exprs: raw list_init::<ScrExpr>(32i64),
-        scr_memories: raw list_init::<ScrMemory>(8i64),
-        scr_items: raw list_init::<ScrItem>(32i64),
-        scr_out_secs: raw list_init::<ScrOutSec>(16i64),
-        scr_stmts: raw list_init::<ScrTopStmt>(16i64),
+        script: raw script_empty(),
         script_stack: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         input_pos: 0i64,
         slot_plan: raw slot_plan_empty(),
+        out_of_reach: false,
         dyn_tbls: raw dyn_tables_empty(),
         dynsym_items: raw list_init::<DynSymItem>(32i64),
         dynstr_bytes: raw list_init::<uint8>(256i64),

@@ -1,0 +1,275 @@
+// The symbols that a linker script assigns to, and those that its expressions
+// speak of (plan doc 01 section 3.2 & doc 02 section 1.6). Which there are is
+// settled before the scan. layout/script_layout.npk works out their values.
+
+mod:script_syms;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../resolve/cli_syms.npk".*;
+use "../resolve/synth_syms.npk".*;
+use "../input/archive.npk".*;
+
+fixed int64:NONE = -1i64;
+
+// --- what a script refers to -------------------------------------------------
+
+// List the symbols in an expression. DEFINED(name) only asks about one.
+func:names_in = NIL(Session->:s, int64:e, List<StrId>->:out, int64:depth) decreases depth never fails {
+    if (e == NONE || depth <= 0i64) { pass NIL; }
+    ScrExpr:x = s.script.exprs[e];
+    if (x.kind == ScrExprKind.ExprSym) { drop list_push(out, x.name); }
+    drop names_in(s, x.a, out, depth - 1i64);
+    drop names_in(s, x.b, out, depth - 1i64);
+    drop names_in(s, x.c, out, depth - 1i64);
+    pass NIL;
+};
+
+func:names_of = NIL(Session->:s, int64:e, List<StrId>->:out) never fails {
+    if (e != NONE) { drop names_in(s, e, out, s.script.exprs[e].depth + 1i64); }
+    pass NIL;
+};
+
+func:is_dot = bool(Session->:s, ScrItem->:it) never fails {
+    pass raw str_eq_lit(s, it.name, ".");
+};
+
+// Before the inputs are read: what the script needs is taken from archives, except
+// for its own symbols, and what a PROVIDE needs that may not count.
+pub func:seed_script_refs = NIL(Session->:s) never fails {
+    if (!s.script.given) { pass NIL; }
+    List<StrId>:names = raw list_init::<StrId>(16i64);
+    List<bool>:own = raw list_init::<bool>(s.strings.count + 1i64);
+    for (int64:i in 0i64...s.strings.count) { drop list_push(@own, false); }
+    for (int64:i in 0i64...s.script.items.count) {
+        ScrItem:it = s.script.items[i];
+        if (it.kind == ScrItemKind.ItemAssign && !it.provide) { own[it.name.i] = true; }
+        if (!it.provide) { drop names_of(s, it.expr, @names); }
+        drop names_of(s, it.fill.expr, @names);
+    }
+    for (int64:i in 0i64...s.script.out_secs.count) {
+        ScrOutSec:o = s.script.out_secs[i];
+        drop names_of(s, o.addr_expr, @names);
+        drop names_of(s, o.at_expr, @names);
+        drop names_of(s, o.align_expr, @names);
+        drop names_of(s, o.subalign_expr, @names);
+        drop names_of(s, o.fill.expr, @names);
+    }
+    for (int64:i in 0i64...s.script.memories.count) {
+        ScrMemory:m = s.script.memories[i];
+        drop names_of(s, m.origin_expr, @names);
+        drop names_of(s, m.length_expr, @names);
+    }
+    for (int64:i in 0i64...s.script.phdrs.count) {
+        ScrPhdr:h = s.script.phdrs[i];
+        drop names_of(s, h.at_expr, @names);
+        drop names_of(s, h.flags_expr, @names);
+    }
+    for (int64:i in 0i64...names.count) {
+        if (!own[names[i].i]) { drop refer_to(s, names[i]); }
+    }
+    pass NIL;
+};
+
+// After the inputs are read: a PROVIDE that counts needs the symbols in its
+// expression, which may be in archives, or in a PROVIDE again.
+pub func:refer_to_provided = bool(Session->:s) never fails {
+    List<int64>:waiting = raw list_init::<int64>(8i64);
+    for (int64:i in 0i64...s.script.items.count) {
+        if (s.script.items[i].provide) { drop list_push(@waiting, i); }
+    }
+    bool:more = true;
+    while (more) unbounded { // every round but the last takes something from `waiting`
+        more = false;
+        for (int64:k in 0i64...waiting.count) {
+            if (waiting[k] == NONE) { continue; }
+            ScrItem:it = s.script.items[waiting[k]];
+            if (!(raw is_missing(s, raw sym_find(s, it.name)))) { continue; }
+            waiting[k] = NONE;
+            more = true;
+            List<StrId>:names = raw list_init::<StrId>(4i64);
+            drop names_of(s, it.expr, @names);
+            for (int64:n in 0i64...names.count) { drop refer_to(s, names[n]); }
+        }
+        if (more && !(raw take_wanted_members(s))) { pass false; }
+    }
+    pass true;
+};
+
+// --- the symbols it assigns to -----------------------------------------------
+
+// The place of a symbol in Script.syms, or -1.
+pub func:script_sym = int64(Session->:s, SymId:sid) never fails {
+    if (sid.i <= 0i64 || sid.i > s.script.sym_of.count) { pass NONE; }
+    pass s.script.sym_of[sid.i - 1i64];
+};
+
+func:add_script_sym = int64(Session->:s, SymId:sid) never fails {
+    while (s.script.sym_of.count < sid.i) decreases sid.i - s.script.sym_of.count {
+        drop list_push(@s.script.sym_of, NONE);
+    }
+    int64:at = s.script.syms.count;
+    Symbol:g = s.symbols[sid.i - 1i64];
+    drop list_push(@s.script.syms, ScrSym{
+        sym: sid, round: 0i64,
+        val: ScrVal{ kind: ScrValKind.ValNumber, v: 0u64, sec: NO_OUT_SEC },
+        has_input: g.def != DefKind.None && g.def != DefKind.SharedDef,
+        input_sec: g.def_sec, input_value: g.def_value
+    });
+    s.script.sym_of[sid.i - 1i64] = at;
+    pass at;
+};
+
+// The items of the script in the order in which they take effect.
+func:items_in_order = List<int64>(Session->:s) never fails {
+    List<int64>:out = raw list_init::<int64>(s.script.items.count + 1i64);
+    for (int64:i in 0i64...s.script.stmts.count) {
+        ScrStmt:st = s.script.stmts[i];
+        if (st.item != NONE) { drop list_push(@out, st.item); continue; }
+        ScrOutSec:o = s.script.out_secs[st.out];
+        if (o.off || o.thrown_out) { continue; }
+        for (int64:k in o.first_item...(o.first_item + o.item_count)) { drop list_push(@out, k); }
+    }
+    pass out;
+};
+
+// Whether two values are plain numbers, or at least one belongs to no section.
+func:joined = ScrValKind(ScrValKind:a, ScrValKind:b) pure never fails {
+    if (a == ScrValKind.ValNumber && b == ScrValKind.ValNumber) { pass ScrValKind.ValNumber; }
+    pass ScrValKind.ValAbsolute;
+};
+
+// The kind of `a op b`, or of `op a`. An address with something added is still one,
+// and the distance of two is a number.
+pub func:result_kind = ScrValKind(ScrExprKind:op, ScrValKind:a, ScrValKind:b) pure never fails {
+    ScrValKind:address = ScrValKind.ValAddress;
+    pick (op) {
+        (ScrExprKind.ExprAdd)    { pass is (a == address || b == address) : address : (raw joined(a, b)); },
+        (ScrExprKind.ExprBitAnd) { pass is (a == address || b == address) : address : (raw joined(a, b)); },
+        (ScrExprKind.ExprBitOr)  { pass is (a == address || b == address) : address : (raw joined(a, b)); },
+        (ScrExprKind.ExprBitXor) { pass is (a == address || b == address) : address : (raw joined(a, b)); },
+        (ScrExprKind.ExprSub)    {
+            if (a == address) { pass is (b == address) : ScrValKind.ValNumber : address; }
+            pass raw joined(a, b);
+        },
+        (ScrExprKind.ExprMul)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprDiv)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprMod)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprShl)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprShr)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprNeg)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprBitNot) { pass raw joined(a, b); },
+        (ScrExprKind.ExprMax)    { pass raw joined(a, b); },
+        (ScrExprKind.ExprMin)    { pass raw joined(a, b); },
+        (*)                      { }
+    }
+    pass ScrValKind.ValNumber; // comparisons and sizes
+};
+
+func:symbol_kind = ScrValKind(Session->:s, StrId:name) never fails {
+    SymId:sid = raw sym_find(s, name);
+    int64:at = raw script_sym(s, sid);
+    if (at != NONE) { pass s.script.syms[at].val.kind; }
+    if (sid.i <= 0i64) { pass ScrValKind.ValAbsolute; }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    pass is (g.def_sec.i > 0i64 || g.is_synth) : ScrValKind.ValAddress : ScrValKind.ValAbsolute;
+};
+
+// What kind of value an expression has, as far as the text shows it. It has to be
+// known before any address is, because only addresses need relocations.
+func:kind_of = ScrValKind(Session->:s, int64:e, int64:depth) decreases depth never fails {
+    if (e == NONE || depth <= 0i64) { pass ScrValKind.ValNumber; }
+    ScrExpr:x = s.script.exprs[e];
+    pick (x.kind) {
+        (ScrExprKind.ExprSym)       { pass raw symbol_kind(s, x.name); },
+        (ScrExprKind.ExprDot)       { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprAddr)      { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprSegment)   { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprDataStart) { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprRelroEnd)  { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprAssert)    { pass ScrValKind.ValAddress; },
+        (ScrExprKind.ExprAbsolute)  { pass ScrValKind.ValAbsolute; },
+        (ScrExprKind.ExprLoadAddr)  { pass ScrValKind.ValAbsolute; },
+        (ScrExprKind.ExprOrigin)    { pass ScrValKind.ValAbsolute; },
+        (ScrExprKind.ExprAlign)     { pass raw kind_of(s, x.a, depth - 1i64); },
+        (*)                         { }
+    }
+    ScrValKind:b = raw kind_of(s, x.b, depth - 1i64);
+    if (x.kind == ScrExprKind.ExprTernary) {
+        ScrValKind:c = raw kind_of(s, x.c, depth - 1i64);
+        if (b == ScrValKind.ValAddress || c == ScrValKind.ValAddress) { pass ScrValKind.ValAddress; }
+        pass raw joined(b, c);
+    }
+    pass raw result_kind(x.kind, raw kind_of(s, x.a, depth - 1i64), b);
+};
+
+func:is_cli_name = bool(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        if (s.opts.defsyms[i].name.i == name.i) { pass true; }
+    }
+    pass false;
+};
+
+// Find the assignments that count, and note where their values are to go: those of
+// a PROVIDE only if something refers to the symbol, and no object defines it.
+func:find_targets = List<int64>(Session->:s) never fails {
+    List<int64>:out = raw list_init::<int64>(16i64);
+    List<int64>:items = raw items_in_order(s);
+    for (int64:i in 0i64...items.count) {
+        ScrItem:it = s.script.items[items[i]];
+        if (it.kind != ScrItemKind.ItemAssign || (raw is_dot(s, @it))) { continue; }
+        SymId:sid = is (it.provide) : (raw sym_find(s, it.name)) : (raw sym_get_or_create(s, it.name));
+        int64:at = raw script_sym(s, sid);
+        if (it.provide && (at != NONE || !(raw is_missing(s, sid)) || (raw is_cli_name(s, it.name)))) { continue; }
+        if (at == NONE) { at = raw add_script_sym(s, sid); }
+        s.script.items[items[i]].target = at;
+        drop list_push(@out, items[i]);
+    }
+    pass out;
+};
+
+fixed int64:SWEEPS_MAX = 8i64; // symbols that stand for others assigned further down
+
+// Define the symbols, before anything asks what is defined. They replace what
+// objects say about them.
+pub func:register_script_symbols = NIL(Session->:s) never fails {
+    if (!s.script.given) { pass NIL; }
+    List<int64>:items = raw find_targets(s);
+    for (int64:sweep in 0i64...SWEEPS_MAX) {
+        bool:changed = false;
+        for (int64:i in 0i64...items.count) {
+            ScrItem:it = s.script.items[items[i]];
+            ScrValKind:kind = raw kind_of(s, it.expr, s.script.exprs[it.expr].depth + 1i64);
+            if (s.script.syms[it.target].val.kind != kind) {
+                s.script.syms[it.target].val.kind = kind;
+                changed = true;
+            }
+        }
+        if (!changed) { break; }
+    }
+    for (int64:i in 0i64...items.count) {
+        ScrItem:it = s.script.items[items[i]];
+        ScrSym:y = s.script.syms[it.target];
+        ScrExpr:x = s.script.exprs[it.expr];
+        uint8:sym_type = STT_NOTYPE;
+        if (x.kind == ScrExprKind.ExprSym) {
+            // It's another name for the same thing.
+            SymId:other = raw sym_find(s, x.name);
+            if (other.i > 0i64) { sym_type = s.symbols[other.i - 1i64].def_type; }
+        }
+        Symbol:g = s.symbols[y.sym.i - 1i64];
+        drop forget_definition(@g);
+        g.def = DefKind.StrongDef;
+        g.def_shndx = is (y.val.kind == ScrValKind.ValAddress) : 1u32 : SHN_ABS;
+        g.def_type = sym_type;
+        g.is_synth = true;
+        if (it.is_hidden) { g.visibility = raw strictest_visibility(g.visibility, STV_HIDDEN); }
+        s.symbols[y.sym.i - 1i64] = g;
+    }
+    pass NIL;
+};

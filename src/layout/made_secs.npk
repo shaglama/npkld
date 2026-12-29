@@ -98,6 +98,7 @@ pub func:has_made = bool(Session->:s, Made:which) never fails {
 
 pub func:set_made_size = NIL(Session->:s, Made:which, uint64:size) never fails {
     InputSec->:sec = @s.input_secs[(raw made_id(s, which)).i - 1i64];
+    if (!sec.live) { pass NIL; } // a linker script leaves it out
     sec.sh_size = size;
     sec.discarded = (size == 0u64);
     pass NIL;

@@ -74,6 +74,7 @@ pub struct:InputArg = {
     bool:whole_archive;
     bool:bstatic;
     bool:in_lib;         // stands between --start-lib and --end-lib
+    bool:is_data;        // any file, taken as data: -b binary
     int64:pos;           // its number, the same for all of a --start-group or --start-lib
 };
 

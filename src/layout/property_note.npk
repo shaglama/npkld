@@ -25,6 +25,7 @@ fixed uint32:STACK_SIZE             = 1u32;
 fixed uint32:NO_COPY_ON_PROTECTED   = 2u32;
 fixed uint32:X86_FEATURE_1_AND      = 0C0000002hexu32;
 fixed uint32:X86_ISA_1_NEEDED       = 0C0008002hexu32;
+fixed uint32:FEATURE_IBT            = 1u32;
 fixed uint32:FEATURE_SHSTK          = 2u32;
 fixed uint32:GNU_NAME               = 000554E47hexu32; // "GNU\0"
 
@@ -148,7 +149,7 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
     int64:objects = 0i64;
     for (int64:fi in 0i64...s.files.count) {
         InputFile:f = s.files[fi];
-        if (f.kind != InputFileKind.ObjFile) { continue; }
+        if (f.kind != InputFileKind.ObjFile || f.is_data) { continue; }
         objects = objects + 1i64;
         for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
             InputSec:sec = s.input_secs[i];
@@ -172,6 +173,10 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
         if (s.opts.mode != LinkMode.Relocatable) { p.value = raw value_for_image(p); }
         if (p.value != 0u64) { drop list_push(@s.properties, p); }
         first = stop;
+    }
+    if (objects == 0i64 && s.opts.mode == LinkMode.Relocatable) {
+        // It's all data (-b binary), which is in the way of none of these.
+        drop list_push(@s.properties, Property{ kind: X86_FEATURE_1_AND, value: (FEATURE_IBT | FEATURE_SHSTK) => uint64 });
     }
     if (s.opts.shstk) { drop claim_shadow_stack(s); }
     pass NIL;

@@ -1,0 +1,79 @@
+// Any file as data, for -b binary (plan doc 01 section 1.6): the object that an assembler would
+// make of .incbin, with symbols that say where the bytes begin and end, and how many there are.
+
+mod:binary_file;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/region.npk".*;
+use "../resolve/intern.npk".*;
+
+fixed uint64:DATA_ALIGN = 8u64;
+
+// What the names of its symbols begin with: _binary_ and the path as it was given, with a '_'
+// in the place of everything but letters and digits.
+func:symbol_stem = string(string:path) never fails {
+    string:stem = "_binary_";
+    int64:done = 0i64;
+    for (int64:i in 0i64...path.len) {
+        uint8:c = path.ptr[i];
+        bool:is_digit = c >= 48u8 && c <= 57u8;
+        bool:is_letter = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8);
+        if (is_digit || is_letter) { continue; }
+        stem = string_concat(stem, string_concat(raw str_slice_safe(path, done, i), "_"));
+        done = i + 1i64;
+    }
+    pass string_concat(stem, raw str_slice_safe(path, done, path.len));
+};
+
+func:add_section = SecId(Session->:s, FileId:file, int64:shndx) never fails {
+    InputSec:sec = raw no_input_sec();
+    sec.id = SecId{ i: s.input_secs.len + 1i64 };
+    sec.file = file;
+    sec.shndx = shndx;
+    sec.discarded = shndx == 0i64;
+    if (shndx > 0i64) {
+        sec.name = raw intern_str(s, ".data");
+        sec.sh_type = SHT_PROGBITS;
+        sec.sh_flags = SHF_ALLOC | SHF_WRITE;
+        sec.sh_size = s.files[file.i - 1i64].data_len =>! uint64;
+        sec.sh_addralign = DATA_ALIGN;
+    }
+    s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
+    pass sec.id;
+};
+
+func:add_symbol = NIL(Session->:s, StrId:name, uint8:bind, uint32:shndx, SecId:sec, uint64:value) never fails {
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
+        name: name, version: NO_STR, ver_default: true, bind: bind,
+        typ: is (bind == STB_LOCAL) : STT_NOTYPE : STT_OBJECT, vis: STV_DEFAULT,
+        shndx: shndx, sec: sec, value: value, size: 0u64, global_sym: NO_SYM
+    });
+    pass NIL;
+};
+
+// Enter the bytes at `off` as an object.
+pub func:read_binary_file = FileId(Session->:s, StrId:path, int64:off, int64:len, int64:order) never fails {
+    FileId:id = FileId{ i: s.files.count + 1i64 };
+    drop list_push(@s.files, InputFile{
+        id: id, kind: InputFileKind.ObjFile, is_data: true, path: path, member: NO_STR, soname: NO_STR,
+        data_off: off, data_len: len, order: order, pos: s.input_pos,
+        first_sec: s.input_secs.len, sec_count: 2i64,
+        first_sym: s.input_syms.len, sym_count: 4i64, local_sym_end: 1i64,
+        as_needed: false, needed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        split_stack: false, no_split_stack: false, archive: 0i64 - 1i64,
+        relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count, need_count: 0i64
+    });
+    discard(raw add_section(s, id, 0i64)); // the first entry of each table stands for nothing
+    SecId:data = raw add_section(s, id, 1i64);
+    string:stem = raw symbol_stem(raw str_text(s, path));
+    uint64:size = len =>! uint64;
+    drop add_symbol(s, NO_STR, STB_LOCAL, SHN_UNDEF, NO_SEC, 0u64);
+    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_start")), STB_GLOBAL, 1u32, data, 0u64);
+    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_end")), STB_GLOBAL, 1u32, data, size);
+    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_size")), STB_GLOBAL, SEC_ABS, NO_SEC, size);
+    pass id;
+};

@@ -56,6 +56,12 @@ A symbol of a dropped section may still be referred to: by debug and unwind sect
 
 `SHF_COMPRESSED` with an `Elf64_Chdr` (type 1 is zlib, 2 is Zstandard), and the older `.zdebug_*`: `ZLIB`, the size as 8 bytes with the highest first, then a zlib stream. The section is unpacked when it's read and is an ordinary one from then on, with the size and alignment that the header names; `.zdebug_info` becomes `.debug_info`. A stream that ends early, has another size, or whose Adler-32 or XXH64 checksum doesn't fit is `NPKLD-ELF-007`. Debug sections that `-s` or `-S` drops aren't unpacked. How the output's are packed is in doc 03 §8.
 
+### 1.6 Any file as data (`src/input/binary_file.npk`)
+
+What `-b binary` precedes is an object with one section, `.data`, writable and aligned to 8, that holds the bytes of the file. It has the global symbols `_binary_PATH_start`, `_binary_PATH_end` and `_binary_PATH_size`, of which the last is absolute. PATH is the path as it was opened, with `_` for what is neither letter nor digit. They are `STT_OBJECT` without a size. All this is as `ld.lld` does it. No byte of the file is looked at, so archives and shared libraries are data too.
+
+Such a file has no code, so it says nothing about stacks and processor features, and a missing note of it takes nothing away from the others (doc 03 §1, §7).
+
 ## 2. Archives (`src/input/archive.npk`)
 
 ### 2.1 Reading

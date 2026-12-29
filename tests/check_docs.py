@@ -264,7 +264,7 @@ VALUES = {
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
     "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd",
-    "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
+    "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),

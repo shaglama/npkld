@@ -200,6 +200,7 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/elf_reader.npk` | objects and shared libraries |
 | `src/input/elf_validate.npk` | the ELF header and the bounds of the section table |
 | `src/input/unpack.npk` | compressed sections |
+| `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |

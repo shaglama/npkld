@@ -72,6 +72,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - Damaged inputs are refused in more cases than by the others: ld.lld doesn't check section groups, short version tables, or whether two files agree that a symbol is thread-local; GNU ld doesn't check section indices of symbols, and copies damaged unwind tables as they are.
 - A name that an object calls local and doesn't define is an undefined symbol, as with ld.lld, and still is after `-r`. GNU ld puts it at address 0.
 - `--start-lib` without `--end-lib` is refused. ld.lld accepts it, and then leaves out what the compiler puts at the end, such as `crtn.o`. GNU ld has neither option.
+- With `-b binary`, an archive is data like any other file, as with ld.lld. GNU ld takes members out of it all the same. It also leaves no room to align the data to 8 bytes, as the two others do.
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.
@@ -123,7 +124,8 @@ With `-r`, linking the object that comes out gives what linking its parts gives.
 - `--gc-sections` needs a symbol to start from, as with GNU ld. ld.lld takes the option without one, and leaves out everything.
 - Sections that have to be kept (`__attribute__((retain))`) aren't joined with others of their name, as with GNU ld. With ld.lld the others then have to be kept too.
 - When a group is dropped because another file has it as well, its unwind records go with it. ld.lld leaves records without a function, and GNU ld leaves an empty relocation.
-- An object that says nothing about its stack stays silent. ld.lld adds a note that no executable stack is needed, so that nobody can warn about the object any more.
+- An object made of nothing but data with `-b binary` says that it needs no executable stack and doesn't mind a shadow stack. With GNU ld's, which says nothing, programs lose their shadow stack.
+- Another object that says nothing about its stack stays silent. ld.lld adds a note that no executable stack is needed, so that nobody can warn about the object any more.
 - The object has at most one build ID, its own. GNU ld keeps those of the parts too.
 - The property note keeps all that the last link can use. ld.lld forgets which level of the instruction set the code needs.
 - Equal strings are merged, in debug information too. GNU ld doesn't merge those.

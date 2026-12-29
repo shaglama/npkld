@@ -28,7 +28,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-06` | `Stage 1 / Track A` | `src/io/cursor.npk`, `src/io/region.npk`, `src/io/paths.npk`, `src/io/sort.npk`, `src/io/text_buf.npk` | `PORT-01, PORT-02 -> PORT-03` | Bounds-checked `BinCursor`; tables that grow in place; file names, sorting, text (`AT-04`) |
 | `WP-07` | `Stage 1 / Track A` | `src/io/diag_json.npk` | `PORT-02 -> NONE` | `NPKLD-*` diagnostics as text and with `--json-diag` (`AT-03`, `AT-28`) |
 | `WP-08` | `Stage 1 / Track B` | `src/input/elf_validate.npk` | `PORT-03 -> NONE` | ELF64 header, `SHN_XINDEX`, and section bounds (`AT-04`) |
-| `WP-09` | `Stage 1 / Track B` | `src/input/elf_reader.npk`, `src/input/reloc_view.npk`, `src/input/unpack.npk`, `src/io/inflate.npk`, `src/io/zstd.npk` | `PORT-02, PORT-03 -> PORT-04` | Objects and libraries: groups, of which the first one counts, `.dynsym`, `.gnu.version*`, compressed sections (`AT-04`, `AT-05`, `AT-29`) |
+| `WP-09` | `Stage 1 / Track B` | `src/input/elf_reader.npk`, `src/input/reloc_view.npk`, `src/input/unpack.npk`, `src/input/binary_file.npk`, `src/io/inflate.npk`, `src/io/zstd.npk` | `PORT-02, PORT-03 -> PORT-04` | Objects and libraries: groups, of which the first one counts, `.dynsym`, `.gnu.version*`, compressed sections, any file as data (`AT-04`, `AT-05`, `AT-29`) |
 | `WP-10` | `Stage 1 / Track B` | `src/input/eh_split.npk` | `PORT-04 -> NONE` | `.eh_frame` as records (`AT-05`) |
 | `WP-11` | `Stage 1 / Track B` | `src/input/script_lexer.npk`, `src/input/linker_script.npk`, `src/input/layout_script.npk`, `src/input/default_script.npk` | `PORT-03 -> NONE` | Scripts among the inputs, scripts of `-T`, and the one for `-Ttext` and its like (`AT-06`) |
 | `WP-12` | `Stage 1 / Track B` | `src/input/archive.npk` | `PORT-03, PORT-04 -> PORT-05` | Archives with an index of 32 or 64 bits, thin ones, and what kind of file an input is (`AT-06`, `AT-07`) |
@@ -111,7 +111,7 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 | What | Who would use it |
 | :--- | :--- |
 | Link-time optimization | builds with `-flto` |
-| `--icf`, `--gdb-index`, `--cref`, `--emit-relocs`, `-b binary` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
+| `--icf`, `--gdb-index`, `--cref`, `--emit-relocs` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
 | Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |
 
 Two notes on what the gates can't show:

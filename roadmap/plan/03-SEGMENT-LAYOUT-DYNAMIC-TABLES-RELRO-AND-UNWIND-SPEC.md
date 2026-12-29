@@ -233,6 +233,7 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 
 - `.note.gnu.property` has all properties whose rule is known, by the ranges of their numbers: bits that count only if every object has them, bits of which one object is enough, the largest stack size. §1 says what an image keeps of that.
 - `.note.GNU-stack` is there if an input has it, and executable if one of them is, as with GNU `ld`. `-z execstack` and `-z noexecstack` decide by themselves. If no input has the note, the output has none, and goes on counting as an object that might need such a stack.
+- An object that holds nothing but files as data (doc 01 §1.6) has both notes: it needs no executable stack, and has no code that a shadow stack or branch tracking could break.
 - `.note.GNU-split-stack` and its like say of a whole file that its functions check their stack. A file with it can't be joined with one that has code and lacks it (`NPKLD-REL-011`).
 - `--build-id` and `--package-metadata` work as in §6. The build IDs of the inputs are left out as always.
 

@@ -139,18 +139,20 @@ func:read_option_files = bool(Session->:s) never fails {
 };
 
 func:load_input = bool(Session->:s, InputArg:ia) never fails {
-    string:name = raw str_text(s, ia.value);
+    string:path = raw str_copy(raw str_text(s, ia.value));
     s.input_pos = ia.pos;
     s.input_in_lib = ia.in_lib;
-    if (ia.kind == InputArgKind.ArgPath) {
-        pass raw load_input_path(s, name, false, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
+    bool:is_library = ia.kind != InputArgKind.ArgPath;
+    if (is_library) {
+        string:found = raw resolve_library(s, path, ia.kind == InputArgKind.ArgLibFile, ia.bstatic);
+        if (found.len == 0i64) {
+            discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, path));
+            pass false;
+        }
+        path = move(found);
     }
-    string:path = raw resolve_library(s, name, ia.kind == InputArgKind.ArgLibFile, ia.bstatic);
-    if (path.len == 0i64) {
-        discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, name));
-        pass false;
-    }
-    pass raw load_input_path(s, path, true, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
+    if (ia.is_data) { pass raw load_data(s, path); }
+    pass raw load_input_path(s, path, is_library, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
 };
 
 func:has_shared_library = bool(Session->:s) never fails {

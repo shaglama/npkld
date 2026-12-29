@@ -584,6 +584,34 @@ def where_libraries_are_found(t):
 
 
 @case
+def any_file_as_data(t):
+    """-b binary: the bytes of a file, with symbols for their start, their end and their number."""
+    text = t.file("sub/some-file.v1", "hello\n")
+    empty = t.file("empty", "")
+    main = t.obj("m.c", """
+        #include <stdio.h>
+        extern const char _binary_sub_some_file_v1_start[], _binary_sub_some_file_v1_end[], _binary_sub_some_file_v1_size[];
+        extern const char _binary_empty_start[], _binary_empty_end[];
+        int main(void){
+            printf("%.*s", (int)(_binary_sub_some_file_v1_end - _binary_sub_some_file_v1_start), _binary_sub_some_file_v1_start);
+            printf("%ld %ld\\n", (long)_binary_sub_some_file_v1_size, (long)(_binary_empty_end - _binary_empty_start));
+            return 0; }""", "-fno-pie")
+    for name in ("-b", "--format"):
+        for default in ("default", "elf64-x86-64") if t.linker != "lld" else ("default", "elf"):
+            t.prints(t.link("p", "-no-pie", main, f"-Wl,{name},binary", text, empty, f"-Wl,{name},{default}"), "hello\n6 0")
+    expect(t.elf("p").home("_binary_sub_some_file_v1_start"), ".data", "section")
+    a = t.obj("a.s", RET)
+    if t.linker != "bfd":  # for which an archive always is one
+        names = t.elf(t.ld("p", a, "-b", "binary", t.ar("libm.a", main), "-b", "default")).sym_names()
+        expect(names, ["_binary_libm_a_end", "_binary_libm_a_size", "_binary_libm_a_start", "_start"], "symbols")
+    t.file("place.ld", "SECTIONS { .text : { *(.text) } .blob : { *some-file*(.data) } .data : { *(.data) } }")
+    t.ld("p", a, "--oformat=elf64-x86-64" if t.linker != "lld" else "-nostdlib", "-T", "place.ld", "-b", "binary", text)
+    elf = t.elf("p")
+    expect(elf.section_bytes(elf.section(".blob")), b"hello\n", "what a script finds by the name of the file")
+    t.refused(t.ld_try("-o", "p", a, "-b", "srec", "nowhere"), "NPKLD-CLI-003", "--format=srec")
+
+
+@case
 def state_of_the_command_line(t):
     """-static, --as-needed and --whole-archive count for what follows, and can be saved."""
     t.link("libs.so", t.obj("s.c", "int s(void){ return 1; }", "-fPIC"), "-shared", "-nostdlib")

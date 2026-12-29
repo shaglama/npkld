@@ -22,6 +22,7 @@ use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/paths.npk".*;
 use "../io/region.npk".*;
+use "./binary_file.npk".*;
 use "./elf_reader.npk".*;
 use "./elf_validate.npk".*;
 use "./linker_script.npk".*;
@@ -394,6 +395,18 @@ func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fa
         if (!(raw offer_member(s, raw offered_name(s, names[i]), member))) { pass false; }
     }
     pass true;
+};
+
+// Load a file as data, whatever is in it (-b binary).
+pub func:load_data = bool(Session->:s, string:path) never fails {
+    int64:off = 0i64;
+    int64:len = 0i64;
+    if (!(raw load_file_bytes(s, path, @off, @len))) { pass false; }
+    s.next_file_order = s.next_file_order + 1i64;
+    FileId:fid = raw read_binary_file(s, raw intern_str(s, path), off, len, s.next_file_order);
+    drop trace_file(s, fid);
+    drop resolve_object_symbols(s, fid);
+    pass raw take_wanted_members(s);
 };
 
 // Unified input loader: dispatches ELF, archive, thin archive, or implicit script

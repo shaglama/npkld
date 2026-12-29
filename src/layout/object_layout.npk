@@ -257,11 +257,18 @@ pub func:check_pieces = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+func:has_only_data = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.files.count) {
+        if (!s.files[i].is_data) { pass false; }
+    }
+    pass true;
+};
+
 // Say whether the code needs an executable stack, if an option or one of the inputs does. An
-// object that says nothing counts as an old one, which might need it.
+// object that says nothing counts as an old one, which might need it, unless it's all data.
 pub func:add_stack_note = NIL(Session->:s) never fails {
     StrId:name = raw intern_str(s, ".note.GNU-stack");
-    bool:known = s.opts.stack_given;
+    bool:known = s.opts.stack_given || raw has_only_data(s);
     bool:executable = s.opts.execstack;
     int64:n = is (known) : 0i64 : s.input_secs.len;
     for (int64:i in 0i64...n) {

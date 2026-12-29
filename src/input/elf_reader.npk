@@ -665,7 +665,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     }
     drop list_push(@s.files, InputFile{
         id: fs.fid,
-        kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile,
+        kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile, is_data: false,
         path: path_id,
         member: is (fs.is_dso) : NO_STR : member_id,
         soname: fs.soname, data_off: data_off, data_len: data_len, order: order, pos: s.input_pos,

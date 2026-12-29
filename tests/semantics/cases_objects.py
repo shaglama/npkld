@@ -452,6 +452,20 @@ def notes_about_the_stack(t):
 
 
 @case
+def joined_data_is_in_nobodys_way(t):
+    """An object made of -b binary alone says that it needs no executable stack and minds no shadow stack."""
+    t.ld("d.o", "-m", "elf_x86_64", "-r", "-b", "binary", t.file("data", "some bytes"))
+    elf = t.elf("d.o")
+    expect(elf.section_bytes(elf.section(".data")), b"some bytes", "contents")
+    expect(elf.sym("_binary_data_end")["value"], 10, "end")
+    a = t.obj("a.c", "extern char _binary_data_start[]; int main(void){ return _binary_data_start[5] - 'b'; }", "-fcf-protection")
+    expect(t.run(t.link("p", a, "d.o")).rc, 0, "exit code")
+    if t.npkld:
+        expect(elf.section(".note.GNU-stack")["sh_flags"], 0, "flags of the note about the stack")
+        expect(properties(elf), {0xC0000002: 3}, "properties")
+
+
+@case
 def ids_and_maps_of_joined_objects(t):
     """--build-id and -Map work for them as for programs."""
     a, b = t.obj("a.s", ".globl f\nf: ret\n.comm shared, 8, 4\n"), t.obj("b.s", ".data\n.globl d\nd: .quad 1\n")

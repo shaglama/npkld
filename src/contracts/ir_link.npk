@@ -20,6 +20,7 @@ pub enum:InputFileKind = {
 pub struct:InputFile = {
     FileId:id;
     InputFileKind:kind;
+    bool:is_data;        // of the kind ObjFile, but it's just any file, for -b binary
     StrId:path;          // path as written or resolved
     StrId:member;        // archive member name, or NO_STR
     StrId:soname;        // DT_SONAME or derived needed name for SharedFile

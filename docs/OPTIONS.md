@@ -87,8 +87,27 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `--end-group`, `-)` | The end of a group. |
 | `--start-lib` | From here on take an object only if something needs it, like a member of an archive. Libraries and scripts are read as usual. |
 | `--end-lib` | Take that back. It can't be left out. |
+| `-b FORMAT`, `--format=FORMAT` | `binary`: from here on take [files as data](#files-as-data), whatever is in them. `default`, `elf` or `elf64-x86-64`: take that back. |
 
 `-l` searches the `-L` directories in their order, then those that Debian's GNU ld uses: `/usr/local/lib/x86_64-linux-gnu`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/usr/local/lib64`, `/lib64`, `/usr/lib64`, `/usr/local/lib`, `/lib` and `/usr/lib`. Within a directory, the shared library comes first.
+
+### Files as data
+
+`-b binary` puts the bytes of any file into `.data`, for programs that carry a picture or a font along. Three symbols say where they are. For `images/logo.png`:
+
+| Symbol | What it is |
+|---|---|
+| `_binary_images_logo_png_start` | The first byte. Its address is a multiple of 8. |
+| `_binary_images_logo_png_end` | What stands behind the last byte. |
+| `_binary_images_logo_png_size` | The address of this one is the number of bytes. Position-independent code can't use it and takes the difference of the two others. |
+
+The name is the path as it was given, with a `_` for everything but letters and digits. Compilers add inputs of their own at the end, so go back to other files before that:
+
+```bash
+gcc -B$HOME/npkld main.o -Wl,-b,binary images/logo.png -Wl,-b,default
+```
+
+`npkld -r -b binary -o logo.o images/logo.png` makes an object of the file, which any linker takes.
 
 ## Symbols
 
@@ -317,7 +336,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 |---|---|
 | `-q`, `--emit-relocs` | Keep the relocations in the output. |
 | `-N`, `--omagic` | Make the code writable. |
-| `-b FORMAT`, `--format=FORMAT` | Read inputs in another format, for instance any file as data. |
 | `-dT FILE`, `--default-script=FILE` | Use a linker script unless there's another one. |
 | `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |
 | `--just-symbols=FILE` | Take only the addresses of another file. |

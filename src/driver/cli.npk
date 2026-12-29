@@ -65,6 +65,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
          raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols", name) ||
+         raw one_of("pack-dyn-relocs icf compress-debug-sections", name) ||
          raw one_of("O plugin plugin-opt error-limit", name);
 };
 
@@ -89,7 +90,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 func:is_unsupported = bool(string:name) pure never fails {
     pass raw one_of("r i relocatable q emit-relocs N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
-         raw one_of("compress-debug-sections icf section-ordering-file symbol-ordering-file", name) ||
+         raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name);
 };
 
@@ -324,6 +325,16 @@ func:apply_unresolved = Applied(Session->:s, string:v) never fails {
     pass Applied.Yes;
 };
 
+func:apply_packing = Applied(Session->:s, string:v) never fails {
+    // Android's own packing is for its loader only.
+    if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--pack-dyn-relocs=", v));
+    }
+    s.opts.pack_relative = raw str_eq(v, "relr");
+    if (s.opts.pack_relative || raw str_eq(v, "none")) { pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("--pack-dyn-relocs=", v));
+};
+
 // Add the names of a list like "a:b,c".
 func:add_excluded_libs = NIL(Session->:s, string:v) never fails {
     int64:start = 0i64;
@@ -433,6 +444,11 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "fini")) { s.opts.fini_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "orphan-handling")) { pass raw apply_orphans(s, v); }
     if (raw str_eq(name, "unresolved-symbols")) { pass raw apply_unresolved(s, v); }
+    if (raw str_eq(name, "pack-dyn-relocs")) { pass raw apply_packing(s, v); }
+    if (raw one_of("icf compress-debug-sections", name)) {
+        if (raw str_eq(v, "none")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--", string_concat(name, string_concat("=", v))));
+    }
     if (raw str_eq(name, "oformat")) {
         s.opts.oformat_binary = raw str_eq(v, "binary");
         if (s.opts.oformat_binary || raw str_eq(v, "elf64-x86-64")) { pass Applied.Yes; }
@@ -587,16 +603,6 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
         pass Applied.Yes;
     }
     if (raw one_of("threads color-diagnostics demangle sort-common", name)) { pass Applied.Yes; }
-    if (raw str_eq(name, "pack-dyn-relocs")) {
-        // Android's own packing is for its loader only.
-        if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
-            pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--pack-dyn-relocs=", v));
-        }
-        s.opts.pack_relative = raw str_eq(v, "relr");
-        if (s.opts.pack_relative || raw str_eq(v, "none")) { pass Applied.Yes; }
-        pass raw refuse(s, CLI_OPTION, string_concat("--pack-dyn-relocs=", v));
-    }
-    if (raw one_of("icf compress-debug-sections", name) && raw str_eq(v, "none")) { pass Applied.Yes; }
     pass Applied.No;
 };
 
@@ -657,9 +663,7 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
     if (is_long || body.len == 1i64) {
         int64:eq = is (is_long) : (raw index_of(body, 61u8)) : (0i64 - 1i64);
         string:name = is (eq > 0i64) : (raw str_slice_safe(body, 0i64, eq)) : (raw str_copy(body));
-        if (raw is_unsupported(name) && !(eq > 0i64 && raw str_eq(raw str_slice_safe(body, eq + 1i64, body.len), "none"))) {
-            pass raw refuse(s, CLI_UNSUPPORTED_OPT, a);
-        }
+        if (raw is_unsupported(name)) { pass raw refuse(s, CLI_UNSUPPORTED_OPT, a); }
         if (raw takes_value(name)) {
             if (eq <= 0i64 && !has_next) { pass raw refuse(s, CLI_USAGE, string_concat(a, " needs a value")); }
             if (eq <= 0i64) { (<-used) = true; }

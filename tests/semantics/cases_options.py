@@ -597,6 +597,26 @@ def program_with_one_library_linked_statically(t):
 
 
 @case
+def ways_to_write_an_option(t):
+    """One dash or two, and a value behind a '=' or as the next argument. Only -output means -o utput."""
+    a = t.obj("a.s", RET)
+
+    def outputs(options, *ways):
+        for way in ways:
+            t.ld("p", a, *options, *way)
+            yield (t.dir / "p").read_bytes()
+    names = outputs(["-shared"], ["-soname=x.so"], ["-soname", "x.so"], ["--soname=x.so"], ["--soname", "x.so"],
+                    ["-h", "x.so"], ["-hx.so"])
+    expect(len(set(names)), 1, "outputs of six ways to name a library")
+    nothing = outputs([], [], ["--compress-debug-sections=none"], ["--compress-debug-sections", "none"])
+    expect(len(set(nothing)), 1, "outputs with and without an option that asks for nothing")
+    pages = outputs([], ["-z", "max-page-size=65536"], ["-zmax-page-size=65536"])
+    expect(len(set(pages)), 1, "outputs of two ways to write -z")
+    t.must([t.ld_path, a, "-output"])
+    expect(t.elf("utput").e_type, 2, "type of the file")
+
+
+@case
 def response_files(t):
     """@FILE stands for the arguments in it, quoted like in a shell, and may name another one."""
     t.obj("with space.s", RET)

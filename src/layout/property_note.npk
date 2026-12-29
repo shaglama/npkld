@@ -2,7 +2,8 @@
 // 03 section 1).
 //
 // Two properties go out. Shadow stack support holds for the output only if every
-// object has it. The instruction sets that some object needs, the output needs.
+// object has it, or if -z shstk says so. The instruction sets that some object
+// needs, the output needs.
 // Indirect branch tracking is never claimed, because the stubs of the PLT don't
 // begin with ENDBR64.
 
@@ -79,7 +80,7 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
         features = features & own.features;
         isa_needed = isa_needed | own.isa_needed;
     }
-    s.x86_features = is (objects) : features : 0u32;
+    s.x86_features = is (s.opts.shstk) : FEATURE_SHSTK : (is (objects) : features : 0u32);
     s.isa_needed = isa_needed;
     pass NIL;
 };

@@ -289,6 +289,8 @@ def property_notes_are_merged(t):
         elf = t.elf(t.ld("x", a, b, other))
         if ".note.gnu.property" in elf.section_names():
             expect(properties(elf).get(0xC0000002), None, f"features with {other}")
+        elf = t.elf(t.ld("y", "-z", "shstk", a, other))
+        expect(properties(elf)[0xC0000002] & 2, 2, f"shadow stack with {other} and -z shstk")
 
 
 @case(differs={"lld": "doesn't know the old form, .zdebug_info"})

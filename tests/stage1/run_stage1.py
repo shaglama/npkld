@@ -220,7 +220,7 @@ def test_at03(td: Path):
         ["-z"],
         ["-z", "notext", "a.o"],
         ["-z", "ibt", "a.o"],
-        ["-z", "shstk", "a.o"],
+        ["-z", "keep-text-section-prefix", "a.o"],
         ["-z", "bogus-z", "a.o"],
         ["-z", "max-page-size=3000", "a.o"],
         ["-soname"],

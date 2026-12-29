@@ -166,6 +166,7 @@ pub struct:Options = {
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
+    bool:shstk;                 // -z shstk: claim shadow stack support, whatever the objects say
     uint64:stack_size;          // -z stack-size
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
@@ -397,6 +398,7 @@ pub func:options_default = Options() never fails {
         relro: true,
         bind_now: true,
         execstack: false,
+        shstk: false,
         stack_size: 0u64,
         z_muldefs: false,
         z_nocopyreloc: false,

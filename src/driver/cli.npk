@@ -137,6 +137,7 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
     if (raw str_eq(a, "execstack")) { s.opts.execstack = true; pass Applied.Yes; }
     if (raw str_eq(a, "noexecstack")) { s.opts.execstack = false; pass Applied.Yes; }
+    if (raw str_eq(a, "shstk")) { s.opts.shstk = true; pass Applied.Yes; }
     if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
     if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
     if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
@@ -171,7 +172,7 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {
         pass Applied.Yes;
     }
-    if (raw one_of("notext textoff ibt shstk keep-text-section-prefix", a)) {
+    if (raw one_of("notext textoff ibt keep-text-section-prefix", a)) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
     }
     int64:eq = raw index_of(a, 61u8);

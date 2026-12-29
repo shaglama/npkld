@@ -377,7 +377,7 @@ pub struct:DynTables = {
     bool:has_tls;
     int64:verdef_num;
     int64:verneed_num;
-    int64:eh_live_fdes;
+    int64:eh_listed;     // entries of .eh_frame_hdr
 };
 
 // Parsed .eh_frame CIE & FDE records (WP-10, WP-28).
@@ -411,6 +411,7 @@ pub struct:EhFde = {
     SecId:target_sec;    // section of initial_location relocation
     uint64:target_off;
     SecId:lsda_sec;
+    bool:empty;          // the code it describes has no bytes
     bool:live;
     uint64:out_offset;
 };

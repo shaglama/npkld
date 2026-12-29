@@ -471,7 +471,7 @@ pub func:dyn_tables_empty = DynTables() pure never fails {
         active: false, dynsym_count: 0i64, symoffset: 1i64, nbuckets: 1i64,
         bloom_words: 1i64,
         tls_vaddr: 0u64, tls_filesz: 0u64, tls_memsz: 0u64, tls_align: 1u64, has_tls: false,
-        verdef_num: 0i64, verneed_num: 0i64, eh_live_fdes: 0i64
+        verdef_num: 0i64, verneed_num: 0i64, eh_listed: 0i64
     };
 };
 

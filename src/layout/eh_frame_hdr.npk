@@ -98,7 +98,7 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
         drop set_made_size(s, Made.EhFrameHdr, is (header) : HDR_WITHOUT_TABLE : 0u64);
         pass NIL;
     }
-    int64:live_fdes = 0i64;
+    int64:listed = 0i64;
     // Keep one of several equal live CIEs (doc 03 §5.1).
     uint64:off = 0u64;
     int64:cap = 64i64;
@@ -130,7 +130,7 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
-        live_fdes = live_fdes + 1i64;
+        if (!fde.empty) { listed = listed + 1i64; }
         fde.out_offset = off;
         off = off + fde.length;
         s.eh_fdes[fi] = fde;
@@ -139,10 +139,10 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     // 4-byte zero terminator ends compacted .eh_frame.
     off = off + 4u64;
     drop set_made_size(s, Made.EhFrame, off);
-    s.dyn_tbls.eh_live_fdes = live_fdes;
-    if (s.opts.eh_frame_hdr && live_fdes > 0i64) {
-        // 4B header (01 1B 03 3B) + 4B eh_frame_ptr + 4B fde_count + live_fdes * 8B pairs.
-        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((live_fdes =>! uint64) * 8u64));
+    s.dyn_tbls.eh_listed = listed;
+    if (s.opts.eh_frame_hdr && listed > 0i64) {
+        // 4B header (01 1B 03 3B) + 4B eh_frame_ptr + 4B count + 8B for each pair.
+        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((listed =>! uint64) * 8u64));
     }
     pass NIL;
 };
@@ -209,8 +209,9 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
                               c.first_rel, c.rel_count))) { ok = false; }
     }
 
-    // The FDEs, by the address of the code they describe.
-    List<SortItem>:table = raw list_init::<SortItem>(s.dyn_tbls.eh_live_fdes + 1i64);
+    // The FDEs, by the address of the code they describe. If that's no code at all, one
+    // must not be found in place of another for the same address.
+    List<SortItem>:table = raw list_init::<SortItem>(s.dyn_tbls.eh_listed + 1i64);
     for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
@@ -220,6 +221,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         uint64:id_pos = fde.out_offset + (is (fde.is_64bit_len) : 12u64 : 4u64);
         uint64:cie_pos = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
         drop patch_u32(img, (eh_os.file_off + id_pos) =>! int64, (id_pos - cie_pos) =>! uint32);
+        if (fde.empty) { continue; }
         uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
         drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr +% fde.out_offset) =>! int64 });
     }

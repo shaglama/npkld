@@ -287,6 +287,11 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 pass false;
             }
 
+            bool:empty = true;
+            for (int64:k in 0i64...enc_sz) {
+                if ((relay cur_u8(s, cur, init_loc_off + ((enc_sz + k) =>! uint64))) != 0u8) { empty = false; }
+            }
+
             // Link FDE to the target section of its initial_location relocation.
             SecId:tsec = NO_SEC;
             uint64:toff = 0u64;
@@ -325,7 +330,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 id: FdeId{ i: fid_i }, sec: sec_id, offset: rec_start, length: total_len,
                 is_64bit_len: is64, first_rel: first_rel, rel_count: rel_count,
                 cie_idx: found_cie, target_sec: tsec, target_off: toff,
-                lsda_sec: lsec, live: false, out_offset: 0u64
+                lsda_sec: lsec, empty: empty, live: false, out_offset: 0u64
             });
         }
         off = rec_end;

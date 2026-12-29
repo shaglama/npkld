@@ -41,6 +41,31 @@ def exceptions_unwind(t):
                  "dtor\ncaught boom")
 
 
+@case(differs={"lld": "finds the record of no code, so nobody catches the exception"})
+def record_of_no_code_hides_no_other(t):
+    """Clang makes unwind records for blocks that are empty. What begins there has its own record."""
+    t.obj("a.s", """
+        .text
+        empty: .cfi_startproc
+        .cfi_endproc
+        .globl through
+        through: .cfi_startproc
+        push %rbp
+        .cfi_adjust_cfa_offset 8
+        call thrower
+        pop %rbp
+        .cfi_adjust_cfa_offset -8
+        ret
+        .cfi_endproc""")
+    t.obj("m.cpp", """
+        #include <cstdio>
+        extern "C" void thrower(void){ throw 1; } extern "C" void through(void);
+        int main(){ try { through(); } catch (int) { puts("caught"); } }""")
+    result = t.cc_link("p", "m.o", "a.o", cc="g++")
+    expect((result.rc, result.err), (0, ""), "the link")
+    t.prints("p", "caught")
+
+
 @case
 def program_replaces_library_function(t):
     """A library's call of its own function reaches the program's definition of it."""

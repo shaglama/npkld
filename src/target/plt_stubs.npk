@@ -61,7 +61,7 @@ func:write_plt_got = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va
     pass NIL;
 };
 
-// Emit 16-byte .iplt stub: `FF 25 <slot - next>` padded to 16 bytes with 0xCC/0x90 (doc 02 §3).
+// Emit 16-byte .iplt stub: `FF 25 <slot - next>` padded to 16 bytes with NOPs (doc 02 §3).
 func:write_iplt = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
     uint64:d_slot = slot_va -% (stub_va +% 6u64);
     drop patch_u8(img, foff + 0i64, 0FFhexu8);

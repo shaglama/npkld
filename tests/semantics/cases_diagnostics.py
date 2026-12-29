@@ -85,6 +85,14 @@ def end_of_a_group_that_never_began(t):
     refuses(t, "NPKLD-CLI-001", "-(", "x.o", "-)", "-)", also="--end-group")
 
 
+@case
+def start_lib_and_end_lib_without_each_other(t):
+    """--start-lib needs an --end-lib, or what the compiler adds at the end would be left out."""
+    refuses(t, "NPKLD-CLI-001", "x.o", "--end-lib", also="--end-lib")
+    refuses(t, "NPKLD-CLI-001", "--start-lib", "x.o", also="--end-lib")
+    refuses(t, "NPKLD-CLI-001", "--start-lib", "--start-lib", "x.o", "--end-lib", also="--start-lib")
+
+
 @case(differs={"lld": "joins equal functions"})
 def unsupported_option(t):
     """An option that other linkers have is refused rather than ignored."""
@@ -528,6 +536,12 @@ def back_reference(t):
     archive(t)
     warns(t, "NPKLD-SYM-007", "libm1.a", "b.o", "-e", "main", "--warn-backrefs")
     warns_not(t, "b.o", "libm1.a", "-e", "main", "--warn-backrefs")
+    # What else is needed from the same archive or group comes along with it.
+    t.obj("c.c", "int main(void); int start(void) { return main(); }")
+    b = t.ar("libb.a", "b.o")
+    for before in (["--start-group", "libm1.a", b, "--end-group"], ["--start-lib", "m.o", "b.o", "--end-lib"]):
+        r = warns(t, "NPKLD-SYM-007", *before, "c.o", "-e", "start", "--warn-backrefs", also="main")
+        expect(r.err.count("backward reference"), 1, f"warnings with {before}")
 
 
 @case

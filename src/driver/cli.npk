@@ -32,6 +32,7 @@ struct:Parse = {
     bool:has_interp;
     bool:done;           // --version or --help said all there is to say
     int64:groups;        // begun with --start-group and not ended
+    bool:in_lib;         // behind --start-lib and before --end-lib
     int64:pos;           // of the last input
     InputState:state;
     List<InputState>:saved;
@@ -93,7 +94,7 @@ func:is_unsupported = bool(string:name) pure never fails {
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
-         raw one_of("start-lib end-lib cref default-script dT", name);
+         raw one_of("cref default-script dT", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -364,11 +365,17 @@ func:add_excluded_libs = NIL(Session->:s, string:v) never fails {
     pass NIL;
 };
 
+// What stands in a group, or between --start-lib and --end-lib, has one place for all.
+func:next_pos = NIL(Parse->:ps) never fails {
+    if (ps.groups == 0i64 && !ps.in_lib) { ps.pos = ps.pos + 1i64; }
+    pass NIL;
+};
+
 func:add_input = NIL(Session->:s, Parse->:ps, InputArgKind:kind, string:value) never fails {
-    if (ps.groups == 0i64) { ps.pos = ps.pos + 1i64; }
+    drop next_pos(ps);
     drop list_push(@s.opts.inputs, InputArg{
         kind: kind, value: raw intern_str(s, value), as_needed: ps.state.as_needed,
-        whole_archive: ps.state.whole_archive, bstatic: ps.state.bstatic, pos: ps.pos
+        whole_archive: ps.state.whole_archive, bstatic: ps.state.bstatic, in_lib: ps.in_lib, pos: ps.pos
     });
     pass NIL;
 };
@@ -529,13 +536,24 @@ func:apply_input_state = Applied(Session->:s, Parse->:ps, string:name) never fai
     // Archives need no groups here: the order of the inputs doesn't matter (doc 01
     // section 2.2). --warn-backrefs asks which of them are in one.
     if (raw one_of("start-group (", name)) {
-        if (ps.groups == 0i64) { ps.pos = ps.pos + 1i64; }
+        drop next_pos(ps);
         ps.groups = ps.groups + 1i64;
         pass Applied.Yes;
     }
     if (raw one_of("end-group )", name)) {
         if (ps.groups == 0i64) { pass raw refuse(s, CLI_USAGE, "--end-group without matching --start-group"); }
         ps.groups = ps.groups - 1i64;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "start-lib")) {
+        if (ps.in_lib) { pass raw refuse(s, CLI_USAGE, "--start-lib behind another one, without --end-lib"); }
+        drop next_pos(ps);
+        ps.in_lib = true;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "end-lib")) {
+        if (!ps.in_lib) { pass raw refuse(s, CLI_USAGE, "--end-lib without matching --start-lib"); }
+        ps.in_lib = false;
         pass Applied.Yes;
     }
     pass Applied.No;
@@ -765,7 +783,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     drop expand_responses(argv, @args, 8i64);
     Parse:ps = Parse{
         is_static: false, pie: false, shared: false, relocatable: false, has_interp: false,
-        done: false, groups: 0i64, pos: 0i64,
+        done: false, groups: 0i64, in_lib: false, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)
     };
@@ -791,6 +809,11 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     s.cli_done = ps.done;
     if (ps.done) { pass true; }
     if (!(raw choose_mode(s, @ps))) {
+        s.cli_failed = true;
+        pass false;
+    }
+    if (ps.in_lib) { // what a compiler puts at the end would silently be left out
+        discard(raw diag_simple(s, CLI_USAGE, "--start-lib without --end-lib"));
         s.cli_failed = true;
         pass false;
     }

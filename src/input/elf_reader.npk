@@ -680,6 +680,11 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     pass fs.fid;
 };
 
+func:report_truncated = NIL(Session->:s, Place:fp) never fails {
+    discard(raw diag_record(s, ELF_TRUNCATED, "truncated or out-of-bounds ELF64 structure", fp));
+    pass NIL;
+};
+
 // Read an object or a shared library. For a library that's already in the link
 // (by its soname) the answer is that file.
 pub func:read_elf_file = FileId(Session->:s, StrId:path_id, StrId:member_id,
@@ -687,10 +692,38 @@ pub func:read_elf_file = FileId(Session->:s, StrId:path_id, StrId:member_id,
                                 bool:from_dash_l, bool:as_needed) never fails {
     Result<FileId>:r = parse_elf_inner(s, path_id, member_id, data_off, data_len,
                                        order, from_dash_l, as_needed);
-    if (r.is_error) {
-        Place:fp = raw file_place(path_id, member_id);
-        discard(raw diag_record(s, ELF_TRUNCATED, "truncated or out-of-bounds ELF64 structure", fp));
-        pass NO_FILE;
+    if (r.is_error) { drop report_truncated(s, raw file_place(path_id, member_id)); pass NO_FILE; }
+    pass r.value;
+};
+
+func:find_defined_names = bool(Session->:s, BinCursor:cur, Place:fp, List<StrId>->:out) {
+    ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp);
+    if (!vh.ok) { pass false; }
+    for (int64:i in 1i64...(vh.shnum =>! int64)) {
+        uint64:hdr = vh.shoff + ((i =>! uint64) * 64u64);
+        if ((relay cur_u32(s, cur, hdr + 4u64)) != SHT_SYMTAB) { continue; }
+        uint64:text_sec = (relay cur_u32(s, cur, hdr + 40u64)) => uint64;
+        if (text_sec >= vh.shnum) { fail ECursorBounds; }
+        uint64:text_hdr = vh.shoff + (text_sec * 64u64);
+        BinCursor:text = relay cur_sub(cur, relay cur_u64(s, cur, text_hdr + 24u64), relay cur_u64(s, cur, text_hdr + 32u64));
+        BinCursor:table = relay cur_sub(cur, relay cur_u64(s, cur, hdr + 24u64), relay cur_u64(s, cur, hdr + 32u64));
+        for (int64:k in 0i64...(table.len / 24i64)) {
+            int64:at = table.base + (k * 24i64);
+            uint32:name = raw load_u32(s.raw_bytes, at);
+            bool:is_local = (raw elf64_st_bind(s.raw_bytes[at + 4i64])) == STB_LOCAL;
+            bool:is_absent = (raw load_u16(s.raw_bytes, at + 6i64)) == 0u16;
+            if (is_local || is_absent || name == 0u32) { continue; }
+            drop list_push(out, relay cur_intern_cstr(s, text, name => uint64));
+        }
     }
+    pass true;
+};
+
+// What an object defines for others, without anything else of it. This is for an object that
+// isn't part of the link yet, and may never be (--start-lib).
+pub func:defined_names = bool(Session->:s, StrId:path_id, int64:off, int64:len, List<StrId>->:out) never fails {
+    Place:fp = raw file_place(path_id, NO_STR);
+    Result<bool>:r = find_defined_names(s, raw cursor_of(off, len), fp, out);
+    if (r.is_error) { drop report_truncated(s, fp); pass false; }
     pass r.value;
 };

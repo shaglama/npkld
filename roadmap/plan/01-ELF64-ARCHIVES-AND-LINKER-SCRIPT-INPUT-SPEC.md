@@ -79,8 +79,9 @@ Every archive's index is read when the archive is met, and its names become *can
 - An entry `foo@@V` of the index offers what a plain `foo` refers to.
 - The symbols in the expressions of a script and of `--defsym` count like `-u`, those of a `PROVIDE` only if it counts itself. `DEFINED(name)` just asks.
 - The entry symbol is asked for when all inputs have been read, since a script among them may name another one.
+- An object between `--start-lib` and `--end-lib` is an archive with one member and no name. Its index is its symbol table: what is neither local nor undefined there. Nothing else of it is read, or checked, before it's taken. `--whole-archive` and `--exclude-libs` don't concern it, as with `ld.lld`.
 
-This differs from GNU `ld`, where order matters. `--warn-backrefs` says where the result would.
+This differs from GNU `ld`, where order matters. `--warn-backrefs` says where the result would: where a member is wanted by something behind the last mention of its archive. If that something is from the same archive, the same `--start-group` or the same `--start-lib`, GNU `ld` would find the member along with it.
 
 ### 2.3 Order
 

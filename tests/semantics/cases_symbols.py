@@ -2,8 +2,8 @@
 
 import os
 
-from harness import (LLVM_BIN, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_HIDDEN,
-                     STV_PROTECTED, case, expect, expect_in, expect_not_in)
+from harness import (DT_NEEDED, LLVM_BIN, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC,
+                     STV_HIDDEN, STV_PROTECTED, case, expect, expect_in, expect_not_in)
 
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
@@ -378,6 +378,25 @@ def whole_archive_at_the_end(t):
     t.ar("libab.a", "a.o", "b.o")
     s = t.obj("s.s", ".globl _start\n_start: call b\n mov %eax,%edi\n mov $60,%eax\n syscall")
     expect(t.run(t.ld("p", s, "--whole-archive", "libab.a")).rc, 42, "exit code")
+
+
+@case(differs={"bfd": "has no such option"})
+def objects_as_a_library(t):
+    """--start-lib: up to --end-lib, objects are only taken if something needs them, as from an archive."""
+    main = t.obj("m.c", "int f(void); __attribute__((weak)) int w(void); int main(void){ return w ? 1 : f(); }")
+    t.obj("f.c", "int g(void); int f(void){ return g() + 2; }")
+    t.obj("g.c", "int g(void){ return 40; }")
+    t.obj("w.c", "int w(void){ return 0; } int g(void){ return 3; }")
+    lib = "-Wl,--start-lib,g.o,w.o,f.o,--end-lib"
+    for args in ([main, lib], [lib, main], [main, "-Wl,--whole-archive", lib, "-Wl,--no-whole-archive"]):
+        expect(t.run(t.link("p", *args)).rc, 42, f"exit code with {args}")
+        names = t.elf("p").sym_names()
+        expect(("f" in names, "g" in names, "w.c" in names), (True, True, False), f"what is taken with {args}")
+    expect(t.run(t.link("p", main, lib, "-Wl,-u,w")).rc, 1, "exit code with -u")
+    t.ar("libg.a", "g.o")
+    t.link("libf.so", t.obj("f.c", "int f(void){ return 41; }", "-fPIC"), "-shared")
+    expect(t.run(t.link("p", main, "-Wl,--start-lib,-L.,-lf,-lg,w.o,--end-lib")).rc, 41, "exit code with libraries in it")
+    expect(t.elf("p").dynamic_strings(DT_NEEDED)[0], "libf.so", "a shared library in it")
 
 
 # --- definitions --------------------------------------------------------------

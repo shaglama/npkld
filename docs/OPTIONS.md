@@ -85,6 +85,8 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `--pop-state` | Return to what was remembered last. |
 | `--start-group`, `-(` | Has no effect on what is linked. `--warn-backrefs` takes note of it. Groups may be nested. |
 | `--end-group`, `-)` | The end of a group. |
+| `--start-lib` | From here on take an object only if something needs it, like a member of an archive. Libraries and scripts are read as usual. |
+| `--end-lib` | Take that back. It can't be left out. |
 
 `-l` searches the `-L` directories in their order, then those that Debian's GNU ld uses: `/usr/local/lib/x86_64-linux-gnu`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/usr/local/lib64`, `/lib64`, `/usr/lib64`, `/usr/local/lib`, `/lib` and `/usr/lib`. Within a directory, the shared library comes first.
 
@@ -316,7 +318,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `-q`, `--emit-relocs` | Keep the relocations in the output. |
 | `-N`, `--omagic` | Make the code writable. |
 | `-b FORMAT`, `--format=FORMAT` | Read inputs in another format, for instance any file as data. |
-| `--start-lib`, `--end-lib` | Treat the objects between them like members of an archive. |
 | `-dT FILE`, `--default-script=FILE` | Use a linker script unless there's another one. |
 | `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |
 | `--just-symbols=FILE` | Take only the addresses of another file. |

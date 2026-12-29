@@ -141,6 +141,7 @@ func:read_option_files = bool(Session->:s) never fails {
 func:load_input = bool(Session->:s, InputArg:ia) never fails {
     string:name = raw str_text(s, ia.value);
     s.input_pos = ia.pos;
+    s.input_in_lib = ia.in_lib;
     if (ia.kind == InputArgKind.ArgPath) {
         pass raw load_input_path(s, name, false, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
     }

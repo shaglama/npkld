@@ -796,7 +796,7 @@ func:read_inputs = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_
         if (raw str_eq(t, "AS_NEEDED")) { drop read_inputs(s, src, lx, t, true, depth - 1i64); continue; }
         InputArg:arg = InputArg{
             kind: InputArgKind.ArgPath, value: NO_STR, as_needed: as_needed, whole_archive: false,
-            bstatic: false, pos: s.opts.inputs.count + 1i64
+            bstatic: false, in_lib: false, pos: s.opts.inputs.count + 1i64
         };
         if (raw str_starts(t, "-l:")) {
             arg.kind = InputArgKind.ArgLibFile;

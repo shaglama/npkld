@@ -102,7 +102,7 @@ The sections that the linker makes stand in the same table as those of the input
 
 For each name, a `Symbol` keeps apart who refers to it, who defines it and how, and which archive offers a definition. The function `def_combine` in `src/contracts/elf64_spec.npk` says what comes of two definitions. So the order of the inputs only counts where the rules say that it does, as with two weak definitions.
 
-An archive's index is read when the archive is met, and its members are taken when something asks for them, whether that comes before or after the archive. That is how ld.lld does it. `--warn-backrefs` reports where a linker that reads from left to right wouldn't find a symbol.
+An archive's index is read when the archive is met, and its members are taken when something asks for them, whether that comes before or after the archive. That is how ld.lld does it. An object behind `--start-lib` is entered as an archive with one member. `--warn-backrefs` reports where a linker that reads from left to right wouldn't find a symbol.
 
 `src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output.
 

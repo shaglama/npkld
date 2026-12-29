@@ -552,6 +552,9 @@ def archives_can_stay_private(t):
     for libs, seen in (("ALL", False), ("libm1.a", False), ("libx.a:libm1.a", False), ("libx.a", True)):
         names = t.elf(t.ld("l.so", a, "libm1.a", "-shared", f"--exclude-libs={libs}")).dynsym_names()
         expect(("outer" in names, "inner" in names), (True, seen), f"exports with {libs}")
+    if t.linker != "bfd":  # which doesn't know --start-lib
+        names = t.elf(t.ld("l.so", a, "--start-lib", "m.o", "--end-lib", "-shared", "--exclude-libs=ALL")).dynsym_names()
+        expect("inner" in names, True, "exports from an object that is no archive")
 
 
 # --- inputs ------------------------------------------------------------------

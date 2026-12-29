@@ -38,7 +38,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 
 **Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Together they raise every diagnostic code that can be raised.
 
-**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and then both linkers must still make the same program of them.
+**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them.
 
 **Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Each has 10 seconds and may write 256 MiB.
 
@@ -49,7 +49,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 | exit 2 | only when the output would be over the limit |
 | exit 3, a signal, no end | failure |
 
-Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. In two of five links, and in two of three joined objects, the debug sections are packed as well.
+Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well.
 
 **Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. `npkld` then packs the same contents in both ways, and Python's libraries must unpack them to the same bytes. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
 

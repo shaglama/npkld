@@ -46,7 +46,7 @@ The others have these, and npkld refuses to do without them silently:
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--start-lib`, `--icf`, `--gdb-index`, `--cref`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| `--icf`, `--gdb-index`, `--cref`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |
 
 Other machines than x86-64 and other systems than Linux aren't supported.
@@ -71,6 +71,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - Shared libraries that `--as-needed` leaves out aren't checked for undefined symbols. ld.lld checks them all the same. GNU ld also looks for the libraries that libraries need, for which `-rpath-link` is; npkld doesn't, and only checks a library if all that it needs is among the inputs.
 - Damaged inputs are refused in more cases than by the others: ld.lld doesn't check section groups, short version tables, or whether two files agree that a symbol is thread-local; GNU ld doesn't check section indices of symbols, and copies damaged unwind tables as they are.
 - A name that an object calls local and doesn't define is an undefined symbol, as with ld.lld, and still is after `-r`. GNU ld puts it at address 0.
+- `--start-lib` without `--end-lib` is refused. ld.lld accepts it, and then leaves out what the compiler puts at the end, such as `crtn.o`. GNU ld has neither option.
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.

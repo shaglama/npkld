@@ -73,7 +73,8 @@ pub struct:InputArg = {
     bool:as_needed;
     bool:whole_archive;
     bool:bstatic;
-    int64:pos;           // its number, the same for all of a --start-group
+    bool:in_lib;         // stands between --start-lib and --end-lib
+    int64:pos;           // its number, the same for all of a --start-group or --start-lib
 };
 
 // --defsym=NAME=VALUE: a number, a symbol and an offset from it, or another expression.
@@ -342,6 +343,7 @@ pub struct:Session = {
     List<StrId>:read_files;     // for --dependency-file
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
+    bool:input_in_lib;         // and its InputArg.in_lib
     SlotPlan:slot_plan;
     bool:start_over;           // the layout doesn't allow what the scan has decided (npkld.npk)
     DynTables:dyn_tbls;
@@ -555,6 +557,7 @@ pub func:session_init = Session() never fails {
         read_files: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         input_pos: 0i64,
+        input_in_lib: false,
         slot_plan: raw slot_plan_empty(),
         start_over: false,
         dyn_tbls: raw dyn_tables_empty(),

@@ -18,7 +18,7 @@ use "../input/version_script.npk".*;
 
 // --warn-backrefs: name every symbol that came from an archive although no
 // mention of that archive follows the reference. GNU ld wouldn't find it (doc 01
-// section 2.2).
+// section 2.2). It would go through the same archive or group again by itself.
 pub func:check_archive_backrefs = NIL(Session->:s) never fails {
     if (!s.opts.warn_backrefs) { pass NIL; }
     for (int64:i in 0i64...s.symbols.len) {
@@ -27,7 +27,9 @@ pub func:check_archive_backrefs = NIL(Session->:s) never fails {
         InputFile:user = s.files[g.first_ref_file.i - 1i64];
         InputFile:owner = s.files[g.def_file.i - 1i64];
         if (owner.archive < 0i64) { continue; }
-        if (s.archives[owner.archive].last_pos >= user.pos) { continue; }
+        int64:last_pos = s.archives[owner.archive].last_pos;
+        if (last_pos >= user.pos) { continue; }
+        if (user.archive >= 0i64) { if (s.archives[user.archive].last_pos == last_pos) { continue; } }
         DiagId:id = raw diag_record(s, SYM_BACKREF, raw str_text(s, g.name),
                                     raw definition_place(s, g.first_ref_file, NO_SEC, g.name));
         drop diag_add_related(s, id, "defined in earlier archive",
@@ -81,6 +83,7 @@ func:excluded_archives = List<bool>(Session->:s) never fails {
     for (int64:a in 0i64...s.archives.count) {
         string:name = raw path_basename(raw str_text(s, s.archives[a].path));
         bool:hit = false;
+        if (s.archives[a].is_object) { drop list_push(@out, false); continue; }
         for (int64:k in 0i64...s.opts.exclude_libs.count) {
             string:want = raw str_text(s, s.opts.exclude_libs[k]);
             hit = hit || raw str_eq(want, "ALL") || raw str_eq(want, name);

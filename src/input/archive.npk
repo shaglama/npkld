@@ -2,7 +2,7 @@
 // input dispatcher (PORT-05, plan doc 01 sections 2 & 3.1, doc 05 WP-12).
 //
 // Magic sniffing dispatches each input to:
-//   - `\x7fELF`    -> elf_reader (ET_REL or ET_DYN)
+//   - `\x7fELF`    -> elf_reader (ET_REL or ET_DYN), or an offer like an archive's (--start-lib)
 //   - `!<arch>\n`  -> regular archive (`/` 32-bit or `/SYM64/` 64-bit index, `//` long names, `#1/len`)
 //   - `!<thin>\n`  -> thin archive (members opened strictly via nfs.open_beneath)
 //   - otherwise    -> implicit linker script (depth <= 16, cycle detection)
@@ -360,7 +360,7 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
     if (!(raw read_members(s, @ar))) { pass false; }
     Archive:arc = Archive{
         path: path, dir: raw intern_str(s, raw path_dirname(raw str_text(s, path))),
-        is_thin: thin, last_pos: s.input_pos,
+        is_thin: thin, is_object: false, last_pos: s.input_pos,
         first_member: first, member_count: s.archive_members.count - first
     };
     drop list_push(@s.archives, arc);
@@ -375,6 +375,25 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
         pass raw refuse_archive(s, @ar, ARC_TRUNCATED, "archive symbol table out of bounds");
     }
     pass done.value;
+};
+
+// An object between --start-lib and --end-lib is like the only member of an archive: it's taken
+// once something wants it, and not before, even with --whole-archive.
+func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fails {
+    List<StrId>:names = raw list_init::<StrId>(64i64);
+    if (!(raw defined_names(s, path, off, len, @names))) { pass false; }
+    int64:member = s.archive_members.count;
+    drop list_push(@s.archive_members, ArchiveMember{
+        archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, extracted: false
+    });
+    drop list_push(@s.archives, Archive{
+        path: path, dir: NO_STR, is_thin: false, is_object: true, last_pos: s.input_pos,
+        first_member: member, member_count: 1i64
+    });
+    for (int64:i in 0i64...names.count) {
+        if (!(raw offer_member(s, raw offered_name(s, names[i]), member))) { pass false; }
+    }
+    pass true;
 };
 
 // Unified input loader: dispatches ELF, archive, thin archive, or implicit script
@@ -392,10 +411,12 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
     StrId:path_sid = raw intern_str(s, path);
 
     if (raw has_elf_magic(s, off, len) || raw is_bitcode(s, off, len)) {
-        if (len >= 64i64 && (raw load_u16(s.raw_bytes, off + 16i64)) == ET_DYN && raw only_static(s, bstatic)) {
+        bool:is_dso = len >= 64i64 && (raw load_u16(s.raw_bytes, off + 16i64)) == ET_DYN;
+        if (is_dso && raw only_static(s, bstatic)) {
             discard(raw diag_record(s, ELF_STATIC_LIBRARY, "", raw file_place(path_sid, NO_STR)));
             pass false;
         }
+        if (s.input_in_lib && !is_dso) { pass raw offer_object(s, path_sid, off, len); }
         int64:known = s.files.count;
         s.next_file_order = s.next_file_order + 1i64;
         FileId:fid = raw read_elf_file(s, path_sid, NO_STR, off, len, s.next_file_order, from_dash_l, as_needed);

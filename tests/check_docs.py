@@ -268,7 +268,8 @@ VALUES = {
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),
-            "end-group": ("--start-group", None), ")": ("-(", None)}
+            "end-group": ("--start-group", None), ")": ("-(", None),
+            "start-lib": (None, "--end-lib"), "end-lib": ("--start-lib", None)}
 # With these, a shared library is an error.
 ONLY_STATIC = {"r", "i", "relocatable", "Ur"}
 

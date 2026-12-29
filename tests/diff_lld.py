@@ -7,7 +7,8 @@ The jobs are numbered, and a number always gives the same one. With --keep the i
 and the commands of a job that fails can be repeated.
 
 In every fourth job npkld joins some of the inputs with -r first. That must change nothing,
-whichever linker goes on with the object.
+whichever linker goes on with the object. In every third, the objects of the archives stand
+between --start-lib and --end-lib instead, which must change nothing either.
 """
 
 import argparse
@@ -102,14 +103,17 @@ int main(void) {
         pool[f"use_undef_{pic_tag}"] = compile_c(f"uuse_{pic_tag}", "extern int does_not_exist_xyz(void);\nint val_a(void){return does_not_exist_xyz();}\n", pic=is_pic)
 
     # Archives for val_a (lazy extraction)
+    pool["members"] = {}
     for pic_tag in ("pie", "pde"):
         for v in (10, 20, 30):
             ap = pool_dir / f"liba_{v}_{pic_tag}.a"
             subprocess.run([AR, "rcs", str(ap), pool[f"a_strong_{v}_{pic_tag}"]], check=True)
             pool[f"arc_a_{v}_{pic_tag}"] = str(ap)
+            pool["members"][str(ap)] = pool[f"a_strong_{v}_{pic_tag}"]
         ap_w = pool_dir / f"libw_77_{pic_tag}.a"
         subprocess.run([AR, "rcs", str(ap_w), pool[f"wopt_77_{pic_tag}"]], check=True)
         pool[f"arc_w_77_{pic_tag}"] = str(ap_w)
+        pool["members"][str(ap_w)] = pool[f"wopt_77_{pic_tag}"]
 
     # Shared library providing val_a = 99 (linked with ld.lld so both linkers share identical input .so)
     so_o = compile_c("so_a99", "int val_a(void){return 99;}\n", pic=True, extra=["-fPIC"])
@@ -242,13 +246,27 @@ def make_job(idx: int, pool: dict) -> dict:
         "head": [c1, CRT_I, cb],
         "objs": objs,
         "tail": tail,
+        "members": pool["members"] if idx % 3 == 1 else {},
         "should_link": should_link,
         "expect_out": f"V:{exp_a}:{b_v * 7}:{c_v * 11}:{exp_common}:{exp_w}:1" if should_link else None,
     }
 
 
-def join_first(job: dict, out: str) -> tuple:
+def without_archives(arguments: list, members: dict) -> list:
+    """The same with the object of each archive, for those whose object is known."""
+    out = []
+    for a in arguments:
+        out += ["--start-lib", members[a], "--end-lib"] if a in members else [a]
+    return out
+
+
+def commands(job: dict, joined: str) -> tuple:
     """A command that joins some of the inputs, or none, and the arguments of the link after it."""
+    join, link = join_first(job, joined)
+    return without_archives(join, job["members"]), without_archives(link, job["members"])
+
+
+def join_first(job: dict, out: str) -> tuple:
     inputs = job["head"] + job["objs"]
     if job["idx"] % 4 != 3 or not job["should_link"]:
         return [], [*job["flags"], *inputs, *job["tail"]]
@@ -273,7 +291,7 @@ def run_batch(args_tuple):
     passed = 0
     failures = []
     for job in batch_jobs:
-        join, common = join_first(job, joined)
+        join, common = commands(job, joined)
         if join:
             r = subprocess.run(join, capture_output=True, text=True)
             if r.returncode or r.stderr:
@@ -344,7 +362,7 @@ def main():
             for item in all_fail[:10]:
                 print(" ", item, file=sys.stderr)
                 if args.keep:
-                    join, link = join_first(by_number[item[0]], str(td / "joined.o"))
+                    join, link = commands(by_number[item[0]], str(td / "joined.o"))
                     for command in (join, [NPKLD, "-o", str(td / "out"), *link]):
                         if command:
                             print("   ", shlex.join(command), file=sys.stderr)

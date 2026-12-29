@@ -111,7 +111,7 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 | What | Who would use it |
 | :--- | :--- |
 | Link-time optimization | builds with `-flto` |
-| `--icf`, `--gdb-index`, `--cref`, `--emit-relocs`, `--start-lib`, `-b binary` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
+| `--icf`, `--gdb-index`, `--cref`, `--emit-relocs`, `-b binary` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
 | Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |
 
 Two notes on what the gates can't show:

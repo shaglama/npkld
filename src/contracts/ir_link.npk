@@ -26,7 +26,7 @@ pub struct:InputFile = {
     int64:data_off;      // byte offset into Session.raw_bytes
     int64:data_len;
     int64:order;         // deterministic file order (doc 01 section 2.3)
-    int64:pos;           // place on the command line, the same for a whole --start-group
+    int64:pos;           // place on the command line, the same for a whole --start-group or --start-lib
     int64:first_sec;     // range in Session.input_secs
     int64:sec_count;
     int64:first_sym;     // range in Session.input_syms (all symbols in file's symtab/dynsym)
@@ -439,7 +439,8 @@ pub struct:Property = {
     uint64:value;
 };
 
-// Archive metadata & lazy member tracking (WP-12, PORT-05).
+// Archive metadata & lazy member tracking (WP-12, PORT-05). An object between --start-lib and
+// --end-lib is entered as an archive with one member that has no name.
 #[derive(Copy)]
 pub struct:ArchiveMember = {
     int64:archive_idx;
@@ -462,6 +463,7 @@ pub struct:Archive = {
     StrId:path;
     StrId:dir;           // directory containing the archive (for thin archives)
     bool:is_thin;
+    bool:is_object;      // it's no archive, but an object behind --start-lib
     int64:last_pos;      // InputFile.pos of its last mention, for --warn-backrefs
     int64:first_member;  // range in Session.archive_members
     int64:member_count;

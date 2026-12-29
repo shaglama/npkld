@@ -15,7 +15,8 @@ Every damaged input runs with bounded time and output size:
 
 Two of five are linked with compressed debug sections, one in each format. Every tenth one is
 also joined with -r, by the same rules and in two of three cases with compression. The object
-that comes out must then link or fail as the input itself did.
+that comes out must then link or fail as the input itself did. Another tenth is linked once
+more between --start-lib and --end-lib.
 """
 
 import argparse
@@ -300,6 +301,13 @@ def verdict_on_join(corpus: str, data: bytes, packed: list, options: list, in_pa
     return "" if r.returncode == alone else f"exit {r.returncode} after -r, {alone} without: {r.stderr[:160]!r}"
 
 
+def verdict_on_lib(corpus: str, data: bytes, options: list, in_path: pathlib.Path, out_path: pathlib.Path) -> str:
+    """What is wrong with how npkld takes this input if it's only offered."""
+    r = npkld(corpus, *options, "-u", "_start", "-o", out_path, "--start-lib", in_path, "--end-lib")
+    why = verdict(r, data, options, out_path)
+    return why and f"--start-lib: {why}"
+
+
 def run_worker(args_tuple):
     first, count, seeds, work_base, corpus = args_tuple
     limit = 256 << 20
@@ -320,6 +328,8 @@ def run_worker(args_tuple):
             if not why and number % 10 == 0:
                 packed = ([[], *PACKED])[number // 10 % 3]
                 why = verdict_on_join(corpus, data, packed, options, in_path, r.returncode)
+            if not why and number % 10 == 5:
+                why = verdict_on_lib(corpus, data, options, in_path, out_path)
             linked += r.returncode == 0
         except subprocess.TimeoutExpired:
             why = "TIMEOUT"

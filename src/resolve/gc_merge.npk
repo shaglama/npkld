@@ -230,19 +230,43 @@ func:forget_pieces = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Drop what nothing has reached.
+// Drop section number `i`, with a line for --print-gc-sections.
+func:drop_unused = NIL(Session->:s, int64:i, TextBuf->:t) never fails {
+    s.input_secs[i].discarded = true;
+    if (!s.opts.print_gc) { pass NIL; }
+    drop text_put(t, "removing unused section ");
+    drop text_put(t, raw file_name_text(s, s.input_secs[i].file));
+    drop text_put(t, ":(");
+    drop text_put(t, raw str_text(s, s.input_secs[i].name));
+    drop text_put(t, ")\n");
+    pass NIL;
+};
+
+// Drop what nothing has reached. Nothing reaches what isn't loaded either: that goes
+// only with its group, or with the section that it describes.
 func:sweep = NIL(Session->:s) never fails {
     TextBuf:t = raw text_new();
+    List<bool>:group_unused = raw list_init::<bool>(s.groups.count + 1i64);
+    for (int64:i in 0i64...(s.groups.count + 1i64)) { drop list_push(@group_unused, false); }
     for (int64:i in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[i];
         if (sec.live || sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
-        s.input_secs[i].discarded = true;
-        if (!s.opts.print_gc) { continue; }
-        drop text_put(@t, "removing unused section ");
-        drop text_put(@t, raw file_name_text(s, sec.file));
-        drop text_put(@t, ":(");
-        drop text_put(@t, raw str_text(s, sec.name));
-        drop text_put(@t, ")\n");
+        if (sec.group.i > 0i64) { group_unused[sec.group.i] = true; }
+        drop drop_unused(s, i, @t);
+    }
+    bool:again = true;
+    while (again) unbounded { // the round before has dropped something that others may describe
+        again = false;
+        for (int64:i in 0i64...s.input_secs.len) {
+            InputSec->:sec = @s.input_secs[i];
+            if (sec.discarded || (sec.sh_flags & SHF_ALLOC) != 0u64) { continue; }
+            SecId:described = raw linked_section(s, sec);
+            if (!group_unused[sec.group.i] && (described.i <= 0i64 || !s.input_secs[described.i - 1i64].discarded)) {
+                continue;
+            }
+            drop drop_unused(s, i, @t);
+            again = true;
+        }
     }
     if (!s.opts.print_gc) { pass NIL; }
     discard(raw bytes_write_fd(raw text_view(@t), 1i64));

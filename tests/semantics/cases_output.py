@@ -271,6 +271,19 @@ def what_describes_a_dropped_function_goes_too(t):
     expect([len(elf.content(n)) for n in ("about_both", "deeper")], [8, 8], "sizes of what describes the function")
 
 
+@case
+def what_belongs_to_unused_code_goes_too(t):
+    """--gc-sections drops what isn't loaded with its group, or with the section that it describes."""
+    group = lambda name: (f'.section .text.{name},"axG",@progbits,{name},comdat\n.weak {name}\n{name}: ret\n'
+                          f'.section notes_{name},"G",@progbits,{name},comdat\n.quad 1\n')
+    a = t.obj("a.s", RET + "call used\n" + group("used") + group("unused")
+              + '.section notes_alone,"G",@progbits,alone,comdat\n.quad 1\n.section .text.gone,"ax"\nret\n'
+              '.section sizes,"o",@progbits,.text\n.quad 7\n.section sizes,"o",@progbits,.text.gone\n.quad 8\n')
+    elf = t.elf(t.ld("p", a, "--gc-sections"))
+    expect([n for n in elf.section_names() if n.startswith("notes_")], ["notes_used", "notes_alone"], "what isn't loaded")
+    expect(elf.content("sizes"), struct.pack("<Q", 7), "descriptions")
+
+
 @case(differs={"lld": "refers to the start of the section"})
 def debug_information_of_dropped_copies(t):
     """Objects share GCC's macros of a header as a group. Whoever refers to a dropped copy means the one that stays."""

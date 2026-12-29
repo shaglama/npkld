@@ -87,7 +87,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
-| `NPKLD-OUT-003` | Fatal | failed to write -Map file | The output itself is there. |
+| `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
 
 ### Objects and shared libraries
 

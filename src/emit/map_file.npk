@@ -22,6 +22,7 @@ use "../io/out_file.npk".*;
 use "../io/region.npk".*;
 use "../io/sort.npk".*;
 use "../io/text_buf.npk".*;
+use "./cross_table.npk".*;
 use "./symtab_out.npk".*;
 
 func:put_columns = NIL(TextBuf->:t, uint64:vma, uint64:lma, uint64:size, uint64:align) never fails {
@@ -161,13 +162,15 @@ func:put_other_symbols = NIL(Session->:s, TextBuf->:t, Demangler->:names) never 
     pass NIL;
 };
 
-// Write the map to the file that -Map names, or to standard output for "-".
+// Write the map to the file that -Map names, or to standard output for "-". The table of
+// --cref follows it.
 pub func:write_map = bool(Session->:s) never fails {
     TextBuf:t = raw text_new();
     drop text_put(@t, "             VMA              LMA     Size Align Out     In      Symbol\n");
     Demangler:names = raw demangler_new();
     drop put_sections(s, @t, @names);
     drop put_other_symbols(s, @t, @names);
+    if (s.opts.cref) { drop put_cross_table(s, @t, @names); }
     if (!(raw str_eq(s.opts.map_file, "-"))) {
         pass raw write_out_file(s, OUT_MAP_WRITE, s.opts.map_file, raw text_view(@t), MODE_TEXT);
     }

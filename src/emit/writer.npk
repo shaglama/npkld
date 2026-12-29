@@ -25,6 +25,7 @@ use "../reloc/apply_x64.npk".*;
 use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
 use "./kept_relocs.npk".*;
+use "./cross_table.npk".*;
 use "./map_file.npk".*;
 use "./pack_debug.npk".*;
 use "./str_table.npk".*;
@@ -369,7 +370,7 @@ pub func:write_output = bool(Session->:s, int64:mode) never fails {
     if (s.error_count > 0i64) { pass false; } // warnings that count as errors
     if (s.opts.map_file.len > 0i64) {
         if (!(raw write_map(s))) { pass false; }
-    }
+    } else if (s.opts.cref) { drop print_cross_table(s); }
     pass raw write_out_file(s, OUT_WRITE, s.opts.output, raw region_view(s.img_map), mode);
 };
 

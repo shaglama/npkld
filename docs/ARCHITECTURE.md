@@ -289,6 +289,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/pack_debug.npk` | `--compress-debug-sections` |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |
+| `src/emit/cross_table.npk` | `--cref` |
 | `src/emit/memory_usage.npk` | `--print-memory-usage` |
 | `src/emit/dep_file.npk` | `--dependency-file` |
 
@@ -302,7 +303,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/paths.npk` | names of files, and why one can't be read or written |
 | `src/io/diag_json.npk` | messages, as text and as JSON |
 | `src/io/text_buf.npk` | putting text together |
-| `src/io/sort.npk` | sorting by a number |
+| `src/io/sort.npk` | sorting by a number or by a text |
 | `src/io/inflate.npk` | unpacking zlib |
 | `src/io/zstd.npk` | unpacking Zstandard |
 | `src/io/repeats.npk` | finding repeated bytes, for both ways of packing |

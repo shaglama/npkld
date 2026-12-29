@@ -94,7 +94,7 @@ func:is_unsupported = bool(string:name) pure never fails {
     pass raw one_of("f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
-         raw one_of("cref default-script dT", name);
+         raw one_of("default-script dT", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -676,6 +676,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-demangle")) { s.opts.demangle = false; pass Applied.Yes; }
     if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
     if (raw one_of("M print-map", name)) { s.opts.map_file = "-"; pass Applied.Yes; }
+    if (raw str_eq(name, "cref")) { s.opts.cref = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-cref")) { s.opts.cref = false; pass Applied.Yes; }
     if (raw one_of("t trace", name)) { s.opts.trace = true; pass Applied.Yes; }
     if (raw str_eq(name, "print-memory-usage")) { s.opts.print_memory = true; pass Applied.Yes; }
     if (raw one_of("v V verbose", name)) { drop print_version(); ps.done = ps.done || s.opts.inputs.count == 0i64; pass Applied.Yes; }

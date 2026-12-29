@@ -1,0 +1,112 @@
+// --cref: which files have a symbol, as a table in the form of GNU ld (plan doc 03
+// section 6). It lists the symbols of all objects, also those of dropped sections, by the
+// names that the map shows. The file that defines a symbol comes first.
+
+mod:cross_table;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/mangled_name.npk".*;
+use "../resolve/symtab.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "../io/text_buf.npk".*;
+
+fixed int64:FILE_COLUMN = 50i64;
+
+// The number of the symbol that an entry in a file's symbol table is about, or -1.
+func:symbol_at = int64(Session->:s, InputFile->:f, int64:k) never fails {
+    InputSym:y = s.input_syms[k];
+    if (y.bind == STB_LOCAL || y.name.i <= 0i64) { pass 0i64 - 1i64; }
+    // What a library defines is only bound to a name if nothing else has defined it before.
+    bool:unbound = f.kind == InputFileKind.SharedFile && y.global_sym.i <= 0i64;
+    if (unbound && (y.version.i == 0i64 || y.ver_default)) { pass (raw sym_find(s, y.name)).i - 1i64; }
+    pass y.global_sym.i - 1i64;
+};
+
+// The files of all symbols that some object has. The keys are the symbols, and the values
+// are files: the one that defines it, then the others in the order of the inputs.
+func:mentions = List<SortItem>(Session->:s) never fails {
+    int64:unknown = 0i64 - 1i64;
+    List<int64>:last = raw list_init::<int64>(s.symbols.len + 1i64); // the file that came last
+    for (int64:i in 0i64...s.symbols.len) { drop list_push(@last, unknown); }
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind == InputFileKind.SharedFile) { continue; }
+        for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+            int64:i = raw symbol_at(s, @f, k);
+            if (i >= 0i64) { last[i] = 0i64; }
+        }
+    }
+    List<SortItem>:items = raw list_init::<SortItem>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...s.symbols.len) {
+        if (last[i] == unknown || s.symbols[i].def == DefKind.None || s.symbols[i].def_file.i <= 0i64) { continue; }
+        last[i] = s.symbols[i].def_file.i;
+        drop list_push(@items, SortItem{ key: i =>! uint64, val: last[i] });
+    }
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind == InputFileKind.SharedFile && !f.needed) { continue; }
+        for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+            int64:i = raw symbol_at(s, @f, k);
+            if (i < 0i64) { continue; }
+            // A library may have a symbol in several versions.
+            if (last[i] == unknown || last[i] == f.id.i) { continue; }
+            if (s.symbols[i].def != DefKind.None && s.symbols[i].def_file.i == f.id.i) { continue; }
+            last[i] = f.id.i;
+            drop list_push(@items, SortItem{ key: i =>! uint64, val: f.id.i });
+        }
+    }
+    drop sort_items(@items);
+    pass move(items);
+};
+
+// Add the table to a text.
+pub func:put_cross_table = NIL(Session->:s, TextBuf->:t, Demangler->:names) never fails {
+    List<SortItem>:items = raw mentions(s);
+    TextBuf:shown = raw text_new();
+    List<TextPart>:parts = raw list_init::<TextPart>(1024i64);
+    int64:first = 0i64;
+    while (first < items.count) decreases items.count - first {
+        int64:stop = first + 1i64;
+        while (stop < items.count && items[stop].key == items[first].key) decreases items.count - stop { stop = stop + 1i64; }
+        int64:at = shown.mem.used;
+        drop put_shown_name(s, names, @shown, raw str_text(s, s.symbols[items[first].key =>! int64].name));
+        drop list_push(@parts, TextPart{ at: at, len: shown.mem.used - at, val: first });
+        first = stop;
+    }
+    uint8[]:text = raw text_view(@shown);
+    drop sort_by_text(@parts, text);
+    drop text_put(t, "\nCross Reference Table\n\nSymbol                                            File\n");
+    for (int64:p in 0i64...parts.count) {
+        TextPart:name = parts[p];
+        for (int64:i in name.at...(name.at + name.len)) { drop text_byte(t, text[i]); }
+        int64:column = name.len;
+        int64:k = name.val;
+        uint64:symbol = items[k].key;
+        while (k < items.count) decreases items.count - k {
+            if (items[k].key != symbol) { break; }
+            if (column >= FILE_COLUMN) { drop text_byte(t, 32u8); }
+            for (int64:i in column...FILE_COLUMN) { drop text_byte(t, 32u8); }
+            drop text_put(t, raw file_name_text(s, FileId{ i: items[k].val }));
+            drop text_byte(t, 10u8);
+            column = 0i64;
+            k = k + 1i64;
+        }
+    }
+    pass NIL;
+};
+
+// The table alone, for a link that writes no map.
+pub func:print_cross_table = NIL(Session->:s) never fails {
+    TextBuf:t = raw text_new();
+    Demangler:names = raw demangler_new();
+    drop put_cross_table(s, @t, @names);
+    discard(raw bytes_write_fd(raw text_view(@t), 1i64)); // perhaps nobody is listening
+    pass NIL;
+};

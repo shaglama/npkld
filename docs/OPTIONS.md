@@ -283,6 +283,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 |---|---|
 | `-Map=FILE` | Write where every section came from and went. `-` is standard output. |
 | `-M`, `--print-map` | The same on standard output. |
+| `--cref` | List which files have each symbol: first the one that defines it, then the others. The list follows the map, or goes to standard output if there's none. For a few symbols, `-y` is quicker to read. |
+| `--no-cref` | The default. |
 | `-t`, `--trace` | Name the input files as they are read. |
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |
 | `--demangle[=HOW]` | Show the names of C++ in messages and in the map as its source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
@@ -376,7 +378,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. |
 | `--icf=HOW` | Fold identical functions. |
 | `--gdb-index` | Make an index for GDB. |
-| `--cref` | List which files use each symbol. `-y NAME` does that for one. |
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. |
 | `-EB` | Make a big-endian file. |
 | `-z notext`, `-z textoff` | Allow relocations in read-only sections. |

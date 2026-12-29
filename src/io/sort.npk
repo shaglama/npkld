@@ -1,4 +1,4 @@
-// Stable sorting by a 64-bit key.
+// Stable sorting by a 64-bit key, and by a text.
 
 mod:sort;
 
@@ -50,6 +50,51 @@ pub func:sort_items = NIL(List<SortItem>->:items) never fails {
     }
     if (in_other) {
         for (int64:i in 0i64...n) { (<-items)[i] = other[i]; }
+    }
+    pass NIL;
+};
+
+// A part of a longer text, such as a name in a list of them, and what it stands for.
+#[derive(Copy)]
+pub struct:TextPart = { int64:at; int64:len; int64:val; };
+
+func:part_before = bool(uint8[]:text, TextPart:a, TextPart:b) never fails {
+    int64:n = is (a.len < b.len) : a.len : b.len;
+    for (int64:i in 0i64...n) {
+        if (text[a.at + i] != text[b.at + i]) { pass text[a.at + i] < text[b.at + i]; }
+    }
+    pass a.len < b.len;
+};
+
+// Merge the sorted runs [lo, mid) and [mid, hi).
+func:merge_parts = NIL(uint8[]:text, List<TextPart>->:parts, List<TextPart>->:spare,
+                       int64:lo, int64:mid, int64:hi) never fails {
+    for (int64:i in lo...hi) { (<-spare)[i] = (<-parts)[i]; }
+    int64:a = lo;
+    int64:b = mid;
+    for (int64:i in lo...hi) {
+        bool:from_b = a >= mid;
+        if (a < mid && b < hi) { from_b = raw part_before(text, (<-spare)[b], (<-spare)[a]); }
+        if (from_b) { (<-parts)[i] = (<-spare)[b]; b = b + 1i64; }
+        else { (<-parts)[i] = (<-spare)[a]; a = a + 1i64; }
+    }
+    pass NIL;
+};
+
+// Sort parts of `text` by their bytes. Equal ones keep their order.
+pub func:sort_by_text = NIL(List<TextPart>->:parts, uint8[]:text) never fails {
+    List<TextPart>:spare = raw list_init::<TextPart>(parts.count + 1i64);
+    for (int64:i in 0i64...parts.count) { drop list_push(@spare, (<-parts)[i]); }
+    int64:width = 1i64;
+    while (width < parts.count) unbounded { // doubles every round
+        int64:lo = 0i64;
+        while ((lo + width) < parts.count) decreases parts.count - lo {
+            int64:hi = lo + (width * 2i64);
+            if (hi > parts.count) { hi = parts.count; }
+            drop merge_parts(text, parts, @spare, lo, lo + width, hi);
+            lo = hi;
+        }
+        width = width * 2i64;
     }
     pass NIL;
 };

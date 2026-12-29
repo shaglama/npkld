@@ -708,6 +708,70 @@ def map_lists_what_went_where(t):
     expect_in("a.o:(.text)", r.out, "map on standard output")
 
 
+def cross_references(text):
+    """The table of --cref: the files of each symbol, in the order of the lines."""
+    lines = text.split("\nCross Reference Table\n\nSymbol" + " " * 44 + "File\n")[1].split("\n")
+    table = {}
+    for line in lines[:lines.index("")]:
+        name = line[:50].rstrip() or name
+        if line[49:50].strip():  # it's longer than the column
+            name = line.rsplit(" ", 1)[0]
+        table.setdefault(name, []).append(line[len(name) if line[0] != " " else 0:].strip())
+    return table
+
+
+@case
+def cross_reference_table(t):
+    """--cref tells for each symbol which file defines it, and then which others have it."""
+    long_name = "a_name_that_is_longer_than_the_column_of_the_files"
+    a = t.obj("a.cc", f"""namespace ns {{ int twice(int); }}
+        extern "C" {{ int {long_name}(); extern int shared, absent __attribute__((weak)); int from_library(); void _start(); }}
+        void _start() {{ ns::twice({long_name}() + shared + from_library() + (&absent != 0)); }}""", "-fno-pie")
+    b = t.obj("b.cc", f"""namespace ns {{ int twice(int x) {{ return 2 * x; }} }} static int own = 5;
+        extern "C" {{ int shared = 3; int {long_name}() {{ return own; }} int unused() {{ return 1; }} }}""", "-fno-pie")
+    c = t.obj("c.c", "extern int shared; int zebra(void) { return shared; }")
+    t.ld("libs.so", "-shared", t.obj("s.c", "int from_library(void) { return 1; } int more(void) { return 2; }", "-fpic"))
+    expected = {"_start": ["a.o"], "absent": ["a.o"], long_name: ["b.o", "a.o"], "from_library": ["libs.so", "a.o"],
+                "ns::twice(int)": ["b.o", "a.o"], "shared": ["b.o", "a.o", "c.o"], "unused": ["b.o"], "zebra": ["c.o"]}
+    if t.linker == "lld":
+        del expected["absent"]
+    r = t.must([t.ld_path, "-o", "p", a, b, c, "libs.so", "--cref"])
+    table = cross_references(r.out)
+    if t.linker == "bfd":  # lists the names of libraries as well
+        table = {name: files for name, files in table.items() if name in expected}
+        table["shared"].sort()
+        expected["shared"].sort()
+    expect(table, expected, "table")
+    if t.linker != "lld":  # keeps the order of the inputs
+        expect(list(table), sorted(expected), "order")
+    r = t.must([t.ld_path, "-o", "p", a, b, c, "libs.so", "--cref", "--no-demangle", "-Map=p.map"])
+    expect(r.out, "", "standard output")
+    table = cross_references((t.dir / "p.map").read_text())
+    expect(table["_ZN2ns5twiceEi"], ["b.o", "a.o"], "table behind the map, with --no-demangle")
+    if t.npkld:
+        r = t.must([t.ld_path, "-r", "-o", "j.o", c, a, "--cref"])
+        expect(cross_references(r.out)["shared"], ["c.o", "a.o"], "table of a joined object")
+        expect(t.must([t.ld_path, "-o", "p", a, b, "libs.so", "--cref", "--no-cref"]).out, "", "with --no-cref")
+
+
+@case
+def cross_references_of_unused_library(t):
+    """--cref leaves out libraries that --as-needed leaves out."""
+    a = t.obj("a.s", ".globl _start, given\n_start: ret\n given: ret\n")
+    t.ld("libs.so", "-shared", t.obj("s.s", ".globl given, other\n given: ret\n other: ret\n"))
+    r = t.must([t.ld_path, "-o", "p", a, "--as-needed", "libs.so", "--cref"])
+    expect(cross_references(r.out)["given"], ["a.o"], "files")
+    # Libraries that are used count, whatever they do with a symbol.
+    t.ld("libt.so", "-shared", t.obj("t.s", ".globl asks\n asks: ret\n .data\n .quad given, other\n"))
+    b = t.obj("b.s", ".globl _start, given\n_start: jmp asks@PLT\n jmp other@PLT\n given: ret\n")
+    r = t.must([t.ld_path, "-o", "p", b, "libs.so", "libt.so", "--cref"])
+    table = cross_references(r.out)
+    expect((table["asks"], table["other"][0]), (["libt.so", "b.o"], "libs.so"), "files of what libraries have")
+    if t.linker != "lld":  # never lists libraries that refer to something
+        expect(sorted(table["given"]), ["b.o", "libs.so", "libt.so"], "files of what the program has")
+        expect(sorted(table["other"]), ["b.o", "libs.so", "libt.so"], "files of what a library has")
+
+
 @case(differs={"bfd": "fills with NOPs everywhere"})
 def padding_between_functions_traps(t):
     """What stands between functions is INT3, so that nothing can run there unnoticed."""

@@ -53,7 +53,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-31` | `Stage 4 / Track D` | `src/reloc/gotpcrelx.npk`, `src/reloc/split_stack.npk` | `PORT-08, PORT-09 -> NONE` | The changes of doc 02 §2.3 and §2.4 (`AT-20`, `AT-28`) |
 | `WP-32` | `Stage 4 / Track D` | `src/reloc/apply_x64.npk`, `src/reloc/addresses.npk` | `PORT-09, PORT-10, WP-30, WP-31 -> PORT-11` | The 42 accepted types, the refused ones by name, debug sections (`AT-19`, `AT-20`) |
 | `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, SHA-1 or SHA-256 (`AT-21`) |
-| `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
+| `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/cross_table.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--cref`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
 | `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_syms.npk`, `src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), relocations that stay (doc 03 §9), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
 | `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 55 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
@@ -113,7 +113,7 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 | What | Who would use it |
 | :--- | :--- |
 | Link-time optimization | builds with `-flto` |
-| `--icf`, `--gdb-index`, `--cref` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
+| `--icf`, `--gdb-index` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
 | Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |
 
 Two notes on what the gates can't show:

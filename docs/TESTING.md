@@ -120,7 +120,7 @@ If npkld differs from both others on purpose, [DIFFERENCES.md](DIFFERENCES.md) s
 ## When something fails
 
 - `python3 tests/semantics/run_semantics.py --keep NAME` keeps the directory of a case and prints where it is.
-- `-Map=FILE` shows where everything went, `-t` which files were read, `-y SYMBOL` who defines and uses a symbol, and `--print-gc-sections` what was dropped.
+- `-Map=FILE` shows where everything went, `-t` which files were read, `-y SYMBOL` who defines and uses a symbol, `--cref` the same for all of them, and `--print-gc-sections` what was dropped.
 - `python3 tests/elf_audit.py OUTPUT --mode PieExec` looks for faults in an output. The other modes are `StaticExec`, `StaticPie`, `DynamicExec` and `SharedDso`.
 - To see what GCC passes to the linker, add `-###` to its command line.
 - The random inputs of `diff`, `malformed` and `versions` are numbered, and a number always stands for the same one. `python3 tests/diff_lld.py --first 4711 --count 1 --keep` does number 4711 again, keeps its files and shows the commands if it fails. `malformed` keeps the inputs that npkld failed on in `build/malformed`. Other numbers are other inputs: `python3 tests/malformed_elf.py --first 100000`.

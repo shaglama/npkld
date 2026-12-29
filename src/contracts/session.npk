@@ -184,6 +184,7 @@ pub struct:Options = {
     string:sysroot;
     bool:nostdlib;              // -nostdlib: search only the -L directories
     string:map_file;            // -Map=<file>, "-" for standard output
+    bool:cref;                  // --cref
     string:dep_file;            // --dependency-file
     List<ScriptArg>:scripts;    // -T <script>; it may be given several times
     List<string>:version_scripts; // --version-script=<file>
@@ -463,6 +464,7 @@ pub func:options_default = Options() never fails {
         sysroot: "",
         nostdlib: false,
         map_file: "",
+        cref: false,
         dep_file: "",
         scripts: raw list_init::<ScriptArg>(2i64),
         version_scripts: raw list_init::<string>(2i64),

@@ -178,7 +178,7 @@ def output_without_room(t):
 @case(differs={"bfd": "links all the same"})
 def map_in_missing_directory(t):
     """The map can't be written."""
-    t.refused(t.ld_try(t.obj("a.c", MAIN), "-e", "main", "-o", "out", "-Map=nowhere/map"), "NPKLD-OUT-003")
+    refuses(t, "NPKLD-OUT-003", t.obj("a.c", MAIN), "-e", "main", "-Map=nowhere/map")
 
 
 @case(differs={"lld": "has no such option", "bfd": "has no such option"})

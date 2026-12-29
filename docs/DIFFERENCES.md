@@ -45,7 +45,7 @@ The others have these, and npkld refuses to do without them silently:
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--icf`, `--gdb-index`, `--cref`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| `--icf`, `--gdb-index`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |
 
 Other machines than x86-64 and other systems than Linux aren't supported.
@@ -171,7 +171,7 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 - Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
 - For a reference from data, a message names the object that has the bytes, but not the line where it's defined. GNU ld and ld.lld look that up in the debug information too.
 - Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both. Names that Rust makes in its newer form, which begin with `_R`, are shown as they are. The others know them.
-- `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't.
+- `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't. The table of `--cref` looks like GNU ld's, but leaves out names that only libraries have, and doesn't tell versions apart.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
 - `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.
 - `-y` also names definitions in archives that weren't used.

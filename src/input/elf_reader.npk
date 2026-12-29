@@ -497,7 +497,9 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
             if (raw str_eq_lit(s, nm, "__gnu_lto_slim")) { // GCC's mark for it
                 pass raw refuse(s, fs, ELF_LTO_ONLY, "compile it without -flto, or with -ffat-lto-objects");
             }
-            if (bind == STB_LOCAL) { pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol that is local"); }
+            if (bind == STB_LOCAL || nm.i <= 0i64) {
+                pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol that is local or has no name");
+            }
         }
         s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
             name: nm, version: ver, ver_default: ver_def,

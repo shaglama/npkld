@@ -297,13 +297,25 @@ def damaged_symbol_table(t):
     refuses(t, "NPKLD-ELF-008", damage(t, a, ".symtab", ENTSIZE, 23), "-e", "main")
 
 
+def damaged_common_symbol(t, field, fmt, value):
+    """An object with a common symbol in which one field was overwritten."""
+    a = t.obj("a.c", "int both; " + MAIN, "-fcommon")
+    number = [y["name"] for y in t.elf(a).symbols()].index("both")
+    return damage(t, a, ".symtab", at=24 * number + field, value=value, fmt=fmt)
+
+
 @case
 def local_common_symbol(t):
     """A common symbol that is local couldn't be joined with others."""
-    a = t.obj("a.c", "int both; " + MAIN, "-fcommon")
-    number = [y["name"] for y in t.elf(a).symbols()].index("both")
-    refuses(t, "NPKLD-ELF-008", damage(t, a, ".symtab", at=24 * number + 4, value=STT_OBJECT, fmt="<B"), "-e", "main",
-            also="common symbol that is local")
+    a = damaged_common_symbol(t, 4, "<B", STT_OBJECT)
+    refuses(t, "NPKLD-ELF-008", a, "-e", "main", also="common symbol that is local")
+
+
+@case(differs={"lld": "has a symbol without a name"})
+def common_symbol_without_a_name(t):
+    """One without a name couldn't be joined with others either."""
+    a = damaged_common_symbol(t, 0, "<I", 0)
+    refuses(t, "NPKLD-ELF-008", a, "-e", "main", also="or has no name")
 
 
 CALL = "int f(void); int main(void) { return f(); } int g(void) { return 0; }"

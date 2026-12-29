@@ -9,18 +9,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ELF_RAW = ROOT / "src/contracts/elf_raw.npk"
 
-# Map elf_raw names that differ in casing from /usr/include/elf.h
+# What a name of elf_raw.npk is called in /usr/include/elf.h, or how it's made from that.
 ALIASES = {
     "SHT_GNU_VERDEF": "SHT_GNU_verdef",
     "SHT_GNU_VERNEED": "SHT_GNU_verneed",
     "SHT_GNU_VERSYM": "SHT_GNU_versym",
+    "SEC_ABS": "0xFFFF0000u | SHN_ABS",
+    "SEC_COMMON": "0xFFFF0000u | SHN_COMMON",
 }
 SKIP = {
     "ELF64_EHDR_SIZE", "ELF64_PHDR_SIZE", "ELF64_SHDR_SIZE",
     "ELF64_SYM_SIZE", "ELF64_RELA_SIZE", "ELF64_DYN_SIZE",
     "VER_NDX_LOCAL", "VER_NDX_GLOBAL", "VER_NDX_HIDDEN",
     # Not in glibc's header: the psABI, LLVM, SFrame and the note of systemd define these.
-    "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SHT_GNU_SFRAME", "FDO_NAME",
+    "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SEC_LARGE_COMMON", "SHT_GNU_SFRAME", "FDO_NAME",
     "SHT_LLVM_LINKER_OPTIONS", "SHT_LLVM_ADDRSIG", "SHT_LLVM_DEPENDENT_LIBRARIES", "SHT_LLVM_CALL_GRAPH_PROFILE",
 }
 # Younger than glibc 2.43 (binutils and LLVM have them): compared if the header defines them.

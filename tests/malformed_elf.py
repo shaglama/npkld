@@ -31,6 +31,7 @@ from tool_paths import LLVM_BIN, NPKLD
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CC = os.path.join(LLVM_BIN, "clang")
 KEPT = ROOT / "build/malformed"
+AUDIT_MEMORY = 2 << 30
 
 
 # Something of everything that an object can ask of a linker.
@@ -255,11 +256,16 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path:
         return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
     if data[:7] not in (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>"):
         return ""
+    # An output with absurd sizes mustn't cost the machine its memory.
+    limits = resource.getrlimit(resource.RLIMIT_AS)
+    resource.setrlimit(resource.RLIMIT_AS, (AUDIT_MEMORY, limits[1]))
     try:
         dynamic = elf_audit.ElfFile(out_path.read_bytes(), "").section_by_name(".dynamic")
         rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", ["-static"] * static, [])
     except Exception as exc:
-        return f"exit 0 unreadable ELF: {exc}"
+        return f"exit 0 unreadable ELF: {type(exc).__name__} {exc}"
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, limits)
     bad = [c for c in rep["checks"] if c["result"] == "Failed"]
     if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
         bad = [c for c in bad if c["name"] != "UnwindTable"]

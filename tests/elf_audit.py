@@ -372,7 +372,7 @@ def check_mapping(elf: ElfFile, zf: dict) -> dict:
     loads = [p for p in elf.phdrs if p["p_type"] == PT_LOAD]
     if not loads:
         findings.append("no PT_LOAD program headers")
-    page_rights = {}
+    pages = []  # (first, last, rights) of the loads so far
     prev_end = None
     for i, p in enumerate(loads):
         examined += 1
@@ -395,10 +395,10 @@ def check_mapping(elf: ElfFile, zf: dict) -> dict:
         if p["p_memsz"] > 0:
             lo_pg = p["p_vaddr"] >> 12
             hi_pg = (p["p_vaddr"] + p["p_memsz"] - 1) >> 12
-            for pg in range(lo_pg, hi_pg + 1):
-                if pg in page_rights and page_rights[pg] != p["p_flags"]:
-                    findings.append(f"page {pg:#x} mapped in two LOADs with differing rights")
-                page_rights[pg] = p["p_flags"]
+            for first, last, rights in pages:
+                if rights != p["p_flags"] and max(first, lo_pg) <= min(last, hi_pg):
+                    findings.append(f"page {max(first, lo_pg):#x} mapped in two LOADs with differing rights")
+            pages.append((lo_pg, hi_pg, p["p_flags"]))
 
     for p in elf.phdrs:
         if p["p_type"] == PT_GNU_STACK:
@@ -492,7 +492,6 @@ def check_relro(elf: ElfFile, zf: dict) -> dict:
         findings.append(f"PT_GNU_RELRO end {end_va:#x} not aligned to page {page:#x}")
     relro_lo = r["p_vaddr"]
     relro_hi = end_va
-    relro_pages = set(range(relro_lo >> 12, ((relro_hi - 1) >> 12) + 1)) if r["p_memsz"] > 0 else set()
 
     must_be_in = {".dynamic", ".got", ".preinit_array", ".init_array", ".fini_array", ".data.rel.ro", ".bss.rel.ro"}
     for sh in elf.shdrs[1:]:
@@ -514,7 +513,7 @@ def check_relro(elf: ElfFile, zf: dict) -> dict:
             examined += 1
             lo = sh["sh_addr"] >> 12
             hi = (sh["sh_addr"] + sh["sh_size"] - 1) >> 12
-            if any(pg in relro_pages for pg in range(lo, hi + 1)):
+            if r["p_memsz"] > 0 and lo <= (relro_hi - 1) >> 12 and relro_lo >> 12 <= hi:
                 findings.append(f"section {nm} shares a page with PT_GNU_RELRO")
     examined = max(examined, 1)
     res = "Passed" if not findings else "Failed"

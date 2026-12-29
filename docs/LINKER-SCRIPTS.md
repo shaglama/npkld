@@ -131,7 +131,7 @@ In the braces may stand:
 
 A fill of the form `0x90CC` is a sequence of bytes that is repeated; any other expression gives four bytes. Without a fill, gaps in code hold `INT3` (NOPs in `.init` and `.fini`, through which control runs) and gaps in data hold zeros.
 
-A section without contents is left out, unless the script gives it data or moves `.` in it. Symbols that are defined in it get their values all the same. `/DISCARD/` throws its input sections away. What refers to them is an error (`NPKLD-REL-009`), as is discarding a section that the output can't do without.
+A section without contents is left out, unless the script gives it data or moves `.` in it. Symbols that are defined in it get their values all the same. `/DISCARD/` throws its input sections away, together with those that describe them (`SHF_LINK_ORDER`). What refers to them is an error (`NPKLD-REL-009`), as is discarding a section that the output can't do without.
 
 ## Which input sections go where
 

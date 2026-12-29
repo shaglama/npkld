@@ -539,6 +539,15 @@ def discarded_sections_are_gone(t):
 
 
 @case
+def what_describes_a_discarded_section_goes_too(t):
+    """/DISCARD/ takes along what describes a section, and what describes that."""
+    a = t.obj("a.s", RET + section("gone", ".quad 1") + section("about", ".quad 2", '"ao",@progbits,gone')
+              + section("deeper", ".quad 3", '"ao",@progbits,about') + section("other", ".quad 4", '"ao",@progbits,.text'))
+    names = t.elf(t.ld("p", a, script(t, "SECTIONS { .text 0x1000 : { *(.text) } /DISCARD/ : { *(gone) } }"))).section_names()
+    expect([n in names for n in ("gone", "about", "deeper", "other")], [False, False, False, True], "sections in the output")
+
+
+@case
 def orphans_go_to_their_like(t):
     """A section that the script doesn't mention stands behind the last one with its flags."""
     a = t.obj("a.s", RET + bytes_in(".rodata", [1]) + bytes_in(".data", [2], RW) + section(".bss", " .zero 4", BSS) +

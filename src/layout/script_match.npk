@@ -13,6 +13,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../input/elf_reader.npk".*;
 use "../input/version_script.npk".*;
 use "../io/diag_json.npk".*;
 use "./made_secs.npk".*;
@@ -221,6 +222,10 @@ pub func:match_inputs = NIL(Session->:s) never fails {
         } else if (o.unloaded) {
             s.input_secs[i].sh_flags = s.input_secs[i].sh_flags & (~SHF_ALLOC);
         }
+    }
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:f = s.files[i];
+        if (f.kind == InputFileKind.ObjFile) { drop drop_descriptions(s, f.first_sec, f.sec_count); }
     }
     pass NIL;
 };

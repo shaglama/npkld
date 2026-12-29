@@ -255,6 +255,22 @@ def descriptions_stand_like_the_described(t):
             expect((bool(sh["sh_flags"] & SHF_LINK_ORDER), sh["sh_link"]), (True, code["idx"]), f"what {section} describes")
 
 
+@case(differs={"lld": "refuses the second object"})
+def what_describes_a_dropped_function_goes_too(t):
+    """Of a function that two objects have, one copy is dropped, with what describes it and what describes that."""
+    def source(own):
+        return (f'.section .text.{own},"ax",@progbits\n.globl {own}\n{own}: ret\n'
+                f'.section about,"ao",@progbits,.text.{own}\n.quad {own}\n'
+                '.section .text.both,"axG",@progbits,both,comdat\n.weak both\nboth: ret\n'
+                '.section about,"ao",@progbits,.text.both\n.quad both\n'
+                '.section about_both,"ao",@progbits,.text.both\n.quad 1\n'
+                '.section deeper,"ao",@progbits,about_both\n.quad 2\n')
+    elf = t.elf(t.ld("p", t.obj("s.s", RET), t.obj("a.s", source("a")), t.obj("b.s", source("b"))))
+    found = struct.unpack("<3Q", elf.content("about"))
+    expect(sorted(found), sorted(elf.sym(n)["value"] for n in ("a", "both", "b")), "functions described")
+    expect([len(elf.content(n)) for n in ("about_both", "deeper")], [8, 8], "sizes of what describes the function")
+
+
 @case
 def big_alignment_holds_at_run_time(t):
     """An object may ask for more than a page of alignment."""

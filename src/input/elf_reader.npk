@@ -497,6 +497,24 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
     pass true;
 };
 
+// A section with SHF_LINK_ORDER describes another one of its file and is of no use
+// without it, so it's dropped too (doc 01 section 1.2). Others may describe it in turn.
+pub func:drop_descriptions = NIL(Session->:s, int64:first_sec, int64:sec_count) never fails {
+    bool:again = true;
+    while (again) unbounded { // the round before has dropped something
+        again = false;
+        for (int64:i in first_sec...(first_sec + sec_count)) {
+            InputSec:sec = s.input_secs[i];
+            int64:described = sec.sh_link => int64;
+            if (sec.discarded || (sec.sh_flags & SHF_LINK_ORDER) == 0u64) { continue; }
+            if (described == 0i64 || described >= sec_count || !s.input_secs[first_sec + described].discarded) { continue; }
+            s.input_secs[i].discarded = true;
+            again = true;
+        }
+    }
+    pass NIL;
+};
+
 // Read the SHT_GROUP sections and drop the members of every COMDAT group whose
 // signature an earlier file already brought (doc 01 section 1.2).
 func:read_groups = bool(Session->:s, FileScan->:fs) {
@@ -542,6 +560,7 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
         // The SHT_GROUP section itself never reaches the output.
         s.input_secs[fs.first_sec + gi].discarded = true;
     }
+    drop drop_descriptions(s, fs.first_sec, fs.sec_count);
     pass true;
 };
 

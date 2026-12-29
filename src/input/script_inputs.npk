@@ -1,0 +1,215 @@
+// The files that linker scripts name, and their places among the inputs (plan doc 01 section
+// 3.3): those of INPUT and GROUP, the one of STARTUP, and those that stand in front of the
+// brackets of an input section description and nowhere else.
+
+mod:script_inputs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../driver/search_paths.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
+use "./script_lexer.npk".*;
+use "./archive.npk".*;
+
+fixed uint64:PLACES = 0100000000hexu64; // of the files that one script names
+
+// Whether a pattern for files names just one that isn't a member of an archive.
+func:names_a_file = bool(Session->:s, ScrGlob:g) never fails {
+    if (!g.exact || g.text.i <= 0i64) { pass false; }
+    string:text = raw str_text(s, g.text);
+    for (int64:i in 0i64...text.len) {
+        if (text.ptr[i] == 58u8) { pass false; }
+    }
+    pass true;
+};
+
+func:no_names = List<bool>(Session->:s) never fails {
+    List<bool>:known = raw list_init::<bool>(s.strings.len + 1i64);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@known, false); }
+    pass move(known);
+};
+
+// --- what the next inputs are ------------------------------------------------
+
+// Whether an input is taken as data. TARGET in a script counts as much as -b does, up to the
+// next -b. But what a pattern names is an object.
+pub func:is_data_now = bool(Session->:s, InputArg:arg) never fails {
+    if (arg.format < 0i64) { pass false; }
+    if (arg.format != s.input_format) {
+        s.input_format = arg.format;
+        s.script.as_data = arg.is_data;
+    }
+    pass s.script.as_data;
+};
+
+// Let the last TARGET of a -T script hold for what stands behind it on the command line.
+pub func:pass_on_format = NIL(Session->:s, int64:script) never fails {
+    int64:before = s.opts.scripts[script].like.format;
+    if (s.input_format == before) { pass NIL; }
+    for (int64:i in s.opts.scripts[script].at...s.opts.inputs.count) {
+        if (s.opts.inputs[i].format != before) { break; }
+        s.opts.inputs[i].format = s.input_format;
+        s.opts.inputs[i].is_data = s.script.as_data;
+    }
+    for (int64:i in (script + 1i64)...s.opts.scripts.count) {
+        if (s.opts.scripts[i].like.format != before) { break; }
+        s.opts.scripts[i].like.format = s.input_format;
+        s.opts.scripts[i].like.is_data = s.script.as_data;
+    }
+    pass NIL;
+};
+
+// --- before the inputs are read ----------------------------------------------
+
+// Look up the files that the -T scripts name. If one isn't there, reading it reports that.
+func:find_script_inputs = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.script.inputs.count) {
+        ScriptInput:f = s.script.inputs[i];
+        if (f.arg.kind != InputArgKind.ArgPath) { continue; }
+        string:path = raw resolve_script_file(s, raw str_text(s, f.file), raw str_text(s, f.arg.value), true);
+        if (path.len == 0i64) { continue; }
+        StrId:id = raw intern_str(s, path);
+        s.script.inputs[i].arg.given = f.arg.value;
+        s.script.inputs[i].arg.value = id;
+    }
+    pass NIL;
+};
+
+// Give an input that is there already the name that a pattern has for it.
+func:name_input = NIL(InputArg->:arg, StrId:path, StrId:given) never fails {
+    if (arg.kind != InputArgKind.ArgPath || arg.value.i != path.i) { pass NIL; }
+    if (arg.given.i <= 0i64 || arg.given.i == path.i) { arg.given = given; }
+    pass NIL;
+};
+
+// List the files that only a pattern of a -T script names, where the pattern stands. What
+// isn't there may be a member of an archive, or an input of another script.
+func:list_files_of_patterns = NIL(Session->:s) never fails {
+    List<bool>:known = raw no_names(s);
+    for (int64:i in 0i64...s.opts.inputs.count) { known[s.opts.inputs[i].value.i] = true; }
+    for (int64:i in 0i64...s.script.inputs.count) {
+        known[s.script.inputs[i].arg.value.i] = true;
+        known[s.script.inputs[i].arg.given.i] = true;
+    }
+    for (int64:i in 0i64...s.script.pats.count) {
+        ScrPat:p = s.script.pats[i];
+        if (!(raw names_a_file(s, p.file)) || known[p.file.text.i]) { continue; }
+        known[p.file.text.i] = true;
+        int64:script = s.script.items[p.item].script;
+        StrId:file = s.script.items[p.item].file;
+        string:found = raw resolve_script_file(s, raw str_text(s, file), raw str_text(s, p.file.text), false);
+        if (found.len == 0i64) { continue; }
+        StrId:path = raw intern_str(s, found);
+        if (path.i < known.count) {
+            if (known[path.i] && path.i != p.file.text.i) {
+                for (int64:k in 0i64...s.opts.inputs.count) { drop name_input(@s.opts.inputs[k], path, p.file.text); }
+                for (int64:k in 0i64...s.script.inputs.count) { drop name_input(@s.script.inputs[k].arg, path, p.file.text); }
+                continue;
+            }
+            known[path.i] = true;
+        }
+        InputArg:arg = s.opts.scripts[script].like;
+        arg.value = path;
+        arg.given = p.file.text;
+        arg.format = 0i64 - 1i64;
+        drop list_push(@s.script.inputs, ScriptInput{
+            arg: arg, file: file, script: script, place: (i * 2i64) + 1i64, is_first: false
+        });
+    }
+    pass NIL;
+};
+
+// Put the files that the -T scripts name among the inputs, each at the place of its script on
+// the command line. The one of STARTUP comes before all others.
+pub func:place_script_inputs = NIL(Session->:s) never fails {
+    if (s.opts.scripts.count == 0i64) { pass NIL; }
+    drop find_script_inputs(s);
+    drop list_files_of_patterns(s);
+    if (s.script.inputs.count == 0i64) { pass NIL; }
+    List<InputArg>:all = raw list_init::<InputArg>(s.opts.inputs.count + s.script.inputs.count);
+    List<SortItem>:order = raw list_init::<SortItem>(s.script.inputs.count);
+    for (int64:i in 0i64...s.script.inputs.count) {
+        ScriptInput:f = s.script.inputs[i];
+        if (f.is_first) { drop list_push(@all, f.arg); continue; }
+        drop list_push(@order, SortItem{ key: ((f.script =>! uint64) * PLACES) + (f.place =>! uint64), val: i });
+    }
+    drop sort_items(@order);
+    int64:next = 0i64;
+    for (int64:i in 0i64...(s.opts.inputs.count + 1i64)) {
+        while (next < order.count) decreases order.count - next {
+            ScriptInput:f = s.script.inputs[order[next].val];
+            if (s.opts.scripts[f.script].at > i) { break; }
+            drop list_push(@all, f.arg);
+            next = next + 1i64;
+        }
+        if (i < s.opts.inputs.count) { drop list_push(@all, s.opts.inputs[i]); }
+    }
+    s.opts.inputs = move(all);
+    pass NIL;
+};
+
+// --- once they have been read ------------------------------------------------
+
+func:names_of_inputs = List<bool>(Session->:s) never fails {
+    List<bool>:known = raw no_names(s);
+    for (int64:i in 0i64...s.opts.inputs.count) {
+        known[s.opts.inputs[i].value.i] = true;
+        known[s.opts.inputs[i].given.i] = true;
+    }
+    for (int64:i in 0i64...s.archives.count) {
+        known[s.archives[i].path.i] = true;
+        known[s.archives[i].given.i] = true;
+    }
+    for (int64:i in 0i64...s.files.count) {
+        known[s.files[i].path.i] = true;
+        known[s.files[i].given.i] = true;
+        known[s.files[i].member.i] = true;
+    }
+    pass move(known);
+};
+
+// Read a file that only a pattern in a script among the inputs names, unless it's there
+// already under another name.
+func:take_named_file = bool(Session->:s, string:path, StrId:given) never fails {
+    StrId:id = raw intern_str(s, path);
+    bool:known = false;
+    for (int64:i in 0i64...s.archives.count) {
+        if (s.archives[i].path.i == id.i) { s.archives[i].given = given; known = true; }
+    }
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].path.i == id.i) { s.files[i].given = given; known = true; }
+    }
+    if (known) { pass true; }
+    s.input_given = given;
+    bool:ok = raw load_input_path(s, path, false, false, false, false, 17i64);
+    s.input_given = NO_STR;
+    pass ok;
+};
+
+// Read the files that only patterns in scripts among the inputs name. False if one that any
+// script names isn't there, or if something is wrong with one.
+pub func:take_named_files = bool(Session->:s) never fails {
+    if (s.script.pats.count == 0i64) { pass true; }
+    List<bool>:known = raw names_of_inputs(s);
+    bool:ok = true;
+    for (int64:i in 0i64...s.script.pats.count) {
+        ScrPat:p = s.script.pats[i];
+        if (!(raw names_a_file(s, p.file)) || known[p.file.text.i]) { continue; }
+        known[p.file.text.i] = true;
+        ScrItem:it = s.script.items[p.item];
+        string:name = raw str_text(s, p.file.text);
+        string:path = raw resolve_script_file(s, raw str_text(s, it.file), name, false);
+        if (path.len == 0i64) {
+            string:what = string_concat(name, ": no such file, and no input has this name");
+            discard(raw diag_record(s, CLI_INPUT_READ, raw at_line(it.line, what), raw script_place(it.file)));
+            ok = false;
+        } else if (!(raw take_named_file(s, path, p.file.text))) {
+            ok = false;
+        }
+    }
+    pass ok;
+};

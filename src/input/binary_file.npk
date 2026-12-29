@@ -59,7 +59,8 @@ func:add_symbol = NIL(Session->:s, StrId:name, uint8:bind, uint32:shndx, SecId:s
 pub func:read_binary_file = FileId(Session->:s, StrId:path, int64:off, int64:len, int64:order) never fails {
     FileId:id = FileId{ i: s.files.count + 1i64 };
     drop list_push(@s.files, InputFile{
-        id: id, kind: InputFileKind.ObjFile, is_data: true, path: path, member: NO_STR, soname: NO_STR,
+        id: id, kind: InputFileKind.ObjFile, is_data: true, path: path, given: s.input_given,
+        member: NO_STR, soname: NO_STR,
         data_off: off, data_len: len, order: order, pos: s.input_pos,
         first_sec: s.input_secs.len, sec_count: 2i64,
         first_sym: s.input_syms.len, sym_count: 4i64, local_sym_end: 1i64,

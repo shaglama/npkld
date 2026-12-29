@@ -76,7 +76,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-001` | Fatal | invalid command line | An option lacks its value, or has one that makes no sense. |
 | `NPKLD-CLI-002` | Fatal | unknown option | There is no such option. [OPTIONS.md](OPTIONS.md) lists those that there are. |
 | `NPKLD-CLI-003` | Fatal | unsupported option | npkld knows the option but [doesn't do what it asks for](OPTIONS.md#refused). |
-| `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. |
+| `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. With the line of a script, it's a file that [only a pattern names](LINKER-SCRIPTS.md#files-that-a-script-names). If you mean a member of an archive, write `archive.a:member.o`, or `*member.o`. |
 | `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
 | `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep. |
@@ -123,7 +123,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-003` | Error | unsupported linker script command | It is one of [those that npkld lacks](LINKER-SCRIPTS.md#not-supported), or there is no such command. |
 | `NPKLD-SCR-004` | Error | linker script includes itself | Directly or through others. |
 | `NPKLD-SCR-005` | Error | linker script nesting exceeds limit of 16 | |
-| `NPKLD-SCR-006` | Error | unsupported OUTPUT_FORMAT (expected elf64-x86-64) | The same holds for `OUTPUT_ARCH` with another architecture. |
+| `NPKLD-SCR-006` | Error | unsupported format or architecture (expected elf64-x86-64 or binary) | In `OUTPUT_FORMAT`, `TARGET` or `OUTPUT_ARCH`. The last one takes everything that begins with `i386` or `x86`. |
 | `NPKLD-SCR-007` | Error | linker script moved location counter backwards | `.` can only grow within a section, and between sections unless they are in memory regions. |
 | `NPKLD-SCR-008` | Error | output section overflows MEMORY region | The message says by how many bytes, and which section is the first that sticks out. |
 | `NPKLD-SCR-009` | Error | linker script ASSERT failed | The details are the script's own words. |

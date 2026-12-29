@@ -204,7 +204,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_UNSUPPORTED_CMD) { pass "unsupported linker script command"; }
     if (code == SCR_CYCLE)           { pass "linker script includes itself"; }
     if (code == SCR_DEPTH)           { pass "linker script nesting exceeds limit of 16"; }
-    if (code == SCR_BAD_FORMAT)      { pass "unsupported OUTPUT_FORMAT (expected elf64-x86-64)"; }
+    if (code == SCR_BAD_FORMAT)      { pass "unsupported format or architecture (expected elf64-x86-64 or binary)"; }
     if (code == SCR_BACKWARD_DOT)    { pass "linker script moved location counter backwards"; }
     if (code == SCR_REGION_FULL)     { pass "output section overflows MEMORY region"; }
     if (code == SCR_ASSERT)          { pass "linker script ASSERT failed"; }

@@ -41,7 +41,7 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `--force-group-allocation` | With `-r`: turn section groups into ordinary sections. |
 | `-d`, `-dc`, `-dp` | With `-r`: give common symbols their place in `.bss`. Other outputs do that anyway. |
 | `-q`, `--emit-relocs` | Keep the relocations in the file, for tools that move a finished program or parts of it. See [kept relocations](#kept-relocations). |
-| `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). |
+| `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). It counts more than what a linker script says. |
 | `-m EMULATION` | Only `elf_x86_64` is there. |
 | `-I FILE`, `--dynamic-linker=FILE` | The loader of a dynamic program. Default: `/lib64/ld-linux-x86-64.so.2`. |
 | `--no-dynamic-linker` | Name no loader. A static PIE relocates itself. |
@@ -105,7 +105,7 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `--end-group`, `-)` | The end of a group. |
 | `--start-lib` | From here on take an object only if something needs it, like a member of an archive. Libraries and scripts are read as usual. |
 | `--end-lib` | Take that back. It can't be left out. |
-| `-b FORMAT`, `--format=FORMAT` | `binary`: from here on take [files as data](#files-as-data), whatever is in them. `default`, `elf` or `elf64-x86-64`: take that back. |
+| `-b FORMAT`, `--format=FORMAT` | `binary`: from here on take [files as data](#files-as-data), whatever is in them. `default`, `elf` or `elf64-x86-64`: take that back. So does `TARGET` in a [linker script](LINKER-SCRIPTS.md#commands). |
 
 `-l` searches the `-L` directories in their order, then those that Debian's GNU ld uses: `/usr/local/lib/x86_64-linux-gnu`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/usr/local/lib64`, `/lib64`, `/usr/lib64`, `/usr/local/lib`, `/lib` and `/usr/lib`. Within a directory, the shared library comes first.
 
@@ -207,7 +207,7 @@ V1 { global: open; close; read_*; local: *; };
 V2 { global: seek; } V1;
 ```
 
-`V2` follows `V1`, which must stand before it. A block without a name, `{ ... };`, gives no version and only selects the exports; it has to be the only one in its file. A name wins over a pattern, a later pattern over an earlier one, and `*` loses to all others. `*`, `?` and `[...]` are patterns; a name in quotes stands for itself. `extern "C" { ... }` is allowed, `extern "C++"` isn't.
+`V2` follows `V1`, which must stand before it. A block without a name, `{ ... };`, gives no version and only selects the exports; it has to be the only one in its file. A name wins over a pattern, a later pattern over an earlier one, and `*` loses to all others. `*`, `?` and `[...]` are patterns; a name in quotes stands for itself. `extern "C" { ... }` is allowed, `extern "C++"` isn't. The same text may stand in a linker script, as `VERSION { ... }`.
 
 A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version. The block of the version can still hide it: if `open` matches something behind `local:` there and nothing behind `global:`.
 

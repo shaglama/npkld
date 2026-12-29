@@ -277,7 +277,7 @@ func:apply_defsym = Applied(Session->:s, string:v) never fails {
     string:value = raw str_slice_safe(v, eq + 1i64, v.len);
     DefSym:d = DefSym{
         name: raw intern_str(s, raw str_slice_safe(v, 0i64, eq)), target: NO_STR, offset: 0u64, is_text: false,
-        text: raw intern_str(s, string_concat(v, ";")), pos: s.opts.script_files.count
+        text: raw intern_str(s, string_concat(v, ";")), pos: s.opts.scripts.count
     };
     int64:before = s.opts.defsyms.count;
     while (before > 0i64) decreases before {
@@ -373,12 +373,24 @@ func:next_pos = NIL(Parse->:ps) never fails {
     pass NIL;
 };
 
-func:add_input = NIL(Session->:s, Parse->:ps, InputArgKind:kind, string:value) never fails {
+// An input with what the options in front of it say.
+func:new_input = InputArg(Session->:s, Parse->:ps, InputArgKind:kind, StrId:value) never fails {
     drop next_pos(ps);
-    drop list_push(@s.opts.inputs, InputArg{
-        kind: kind, value: raw intern_str(s, value), as_needed: ps.state.as_needed,
+    pass InputArg{
+        kind: kind, value: value, given: NO_STR, as_needed: ps.state.as_needed,
         whole_archive: ps.state.whole_archive, bstatic: ps.state.bstatic, in_lib: ps.in_lib,
-        is_data: ps.is_data, pos: ps.pos
+        is_data: ps.is_data, format: s.opts.formats, pos: ps.pos
+    };
+};
+
+func:add_input = NIL(Session->:s, Parse->:ps, InputArgKind:kind, string:value) never fails {
+    drop list_push(@s.opts.inputs, raw new_input(s, ps, kind, raw intern_str(s, value)));
+    pass NIL;
+};
+
+func:add_script = NIL(Session->:s, Parse->:ps, string:name) never fails {
+    drop list_push(@s.opts.scripts, ScriptArg{
+        name: raw intern_str(s, name), at: s.opts.inputs.count, like: raw new_input(s, ps, InputArgKind.ArgPath, NO_STR)
     });
     pass NIL;
 };
@@ -455,7 +467,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "exclude-libs")) { drop add_excluded_libs(s, v); pass Applied.Yes; }
-    if (raw str_eq(name, "T") || raw str_eq(name, "script")) { drop add_file(@s.opts.script_files, v); pass Applied.Yes; }
+    if (raw str_eq(name, "T") || raw str_eq(name, "script")) { drop add_script(s, ps, v); pass Applied.Yes; }
     if (raw str_eq(name, "version-script")) { drop add_file(@s.opts.version_scripts, v); pass Applied.Yes; }
     if (raw str_eq(name, "dynamic-list")) { drop add_file(@s.opts.dynamic_lists, v); pass Applied.Yes; }
     if (raw str_eq(name, "export-dynamic-symbol-list")) { drop add_file(@s.opts.export_lists, v); pass Applied.Yes; }
@@ -486,10 +498,12 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw one_of("b format", name)) {
         ps.is_data = raw str_eq(v, "binary");
+        s.opts.formats = s.opts.formats + 1i64;
         if (ps.is_data || raw one_of("default elf elf64-x86-64", v)) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--format=", v));
     }
     if (raw str_eq(name, "oformat")) {
+        s.opts.oformat_given = true;
         s.opts.oformat_binary = raw str_eq(v, "binary");
         if (s.opts.oformat_binary || raw str_eq(v, "elf64-x86-64")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--oformat=", v));
@@ -831,7 +845,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
         s.cli_failed = true;
         pass false;
     }
-    if (s.opts.inputs.count == 0i64 && s.opts.script_files.count == 0i64) { // which may name some
+    if (s.opts.inputs.count == 0i64 && s.opts.scripts.count == 0i64) { // which may name some
         discard(raw diag_simple(s, CLI_NO_INPUTS, ""));
         s.cli_failed = true;
         pass false;

@@ -47,6 +47,16 @@ def picked(values, *names):
     return tuple(values[n] for n in names)
 
 
+def lettered(t, *names):
+    """An object for each name, with its last letter in .all."""
+    return [t.obj(name + ".s", bytes_in(".all", [ord(name[-1])], RW)) for name in names]
+
+
+def order(t, *args):
+    """The letters in .all after a link."""
+    return t.elf(t.ld("p", *args)).content(".all").decode()
+
+
 # --- whole programs ----------------------------------------------------------
 
 @case(differs={"lld": "doesn't know the ALIGNOF(NEXT_SECTION) in it"})
@@ -1044,13 +1054,12 @@ def unsupported_commands_are_named(t):
     if not t.npkld:
         return
     for text, what in (("SECTIONS { OVERLAY 0x1000 : { .a { *(.a) } } }", "OVERLAY"),
-                       ("VERSION { V1 { global: x; }; }", "VERSION"),
-                       ("NOCROSSREFS(.a .b)", "NOCROSSREFS"), ("TARGET(elf32-i386)", "TARGET"),
-                       ("STARTUP(a.o)", "STARTUP"),
+                       ("NOCROSSREFS(.a .b)", "NOCROSSREFS"), ("NOCROSSREFS_TO(.a .b)", "NOCROSSREFS_TO"),
                        ("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
                        ("SECTIONS { .text : SPECIAL { *(.text) } }", "SPECIAL")):
         t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", what)
-    t.refused(t.ld_try("-o", "p", a, script(t, "OUTPUT_FORMAT(elf32-i386)")), "NPKLD-SCR-006", "elf32-i386")
+    for text in "OUTPUT_FORMAT(elf32-i386)", "TARGET(elf32-i386)":
+        t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-006", "elf32-i386")
 
 
 @case
@@ -1092,6 +1101,188 @@ def commands_name_inputs_and_output(t):
     names = elf.sym_names()
     expect([n in names for n in ("begin", "one", "two", "from_include")], [True] * 4, "symbols")
     expect(elf.sym("text_end")["value"], 0x1000 + elf.section(".text")["sh_size"], "text_end")
+
+
+@case
+def files_of_a_script_stand_in_its_place(t):
+    """INPUT in a -T script adds its files where the script stands, with what the options in front say."""
+    lettered(t, "a", "b", "c", "e", "m", "n")
+    t.ar("lib.a", "m.o", "n.o")
+    all_of_it = " SECTIONS { .all 0x1000 : { *(.all) } }"
+    one = script(t, "INPUT(c.o)" + all_of_it)
+    for args, wanted in ((["a.o", one, "b.o"], "acb"), ([one, "a.o", "b.o"], "cab"), (["a.o", "b.o", one], "abc"),
+                         (["a.o", script(t, "INPUT(c.o)", "1.ld"), "b.o", script(t, "GROUP(e.o)" + all_of_it, "2.ld")], "acbe")):
+        expect(order(t, *args), wanted, f"order with {args}")
+    text = script(t, "INPUT(lib.a)" + all_of_it)
+    expect(order(t, "a.o", "--whole-archive", text, "--no-whole-archive", "b.o"), "amnb", "--whole-archive in front of it")
+    expect(order(t, "a.o", text, "--whole-archive", "b.o"), "ab", "--whole-archive behind it")
+
+
+@case(differs={"lld": "doesn't know the command"})
+def startup_is_the_first_input(t):
+    """STARTUP names the file that all others follow."""
+    a, b, c, e = lettered(t, "a", "b", "libs/c", "e")
+    all_of_it = " SECTIONS { .all 0x1000 : { *(.all) } }"
+    expect(order(t, a, "-Llibs", script(t, "INPUT(e.o) STARTUP(c.o)" + all_of_it), b), "caeb", "order")
+    t.refused(t.ld_try("-o", "p", a, script(t, "STARTUP(a.o)\nSTARTUP(e.o)" + all_of_it)), "NPKLD-SCR-002", "line 2: a second STARTUP")
+    t.refused(t.ld_try("-o", "p", a, script(t, "STARTUP(d.o)" + all_of_it)), "NPKLD-CLI-004", "d.o")
+    if t.npkld:  # GNU ld says nothing, and puts it nowhere
+        t.refused(t.ld_try("-o", "p", a, t.file("in.ld", "STARTUP(e.o)"), b), "NPKLD-SCR-003", "STARTUP")
+
+
+@case(differs={"lld": "takes no file that only a pattern names, and finds nothing wrong with that"})
+def patterns_name_inputs(t):
+    """A file in front of brackets is an input, if it has no wildcards. An archive stands for its members."""
+    a, b, c, e, m, n = lettered(t, "a", "b", "c", "libs/e", "parts/m", "parts/n")
+    t.ar("lib.a", m, n)
+    for text, args, wanted in (("c.o(.all) *(.all)", [a, "SCRIPT", b], "cab"), ("*(.all)", [a, "SCRIPT", b], "ab"),
+                               ("*(.all) KEEP(c.o(.all))", [a, "SCRIPT", b], "acb"), ("e.o(.all) *(.all)", [a, "SCRIPT", b], "eab"),
+                               ("*(EXCLUDE_FILE(c.o) .all)", [a, "SCRIPT", b], "ab"), ("b.o(.all) *(.all)", [a, "SCRIPT", b], "ba"),
+                               ("lib.a(.all) *(.all)", [a, "--whole-archive", "SCRIPT"], "mna"),
+                               ("lib.a(.all) *(.all)", [a, "SCRIPT"], "a")):
+        name = script(t, "SECTIONS { .all 0x1000 : { %s } }" % text)
+        expect(order(t, "-Llibs", *[name if x == "SCRIPT" else x for x in args]), wanted, f"{text} with {args}")
+    t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS {\n.all : { d.o(.all) } }")), "NPKLD-CLI-004", "line 2: d.o")
+    if t.npkld:  # GNU ld wants a file with this name all the same
+        expect(order(t, a, "--whole-archive", "lib.a", script(t, "SECTIONS { .all : { n.o(.all) *(.all) } }")), "nam", "a member")
+
+
+@case(differs={"lld": "doesn't leave out members by the name of their archive alone"})
+def patterns_and_archives(t):
+    """A pattern without a colon is for the names of members, except in EXCLUDE_FILE."""
+    a, m, n = lettered(t, "a", "parts/m", "parts/n")
+    t.ar("lib.a", m, n)
+    for text, wanted in (("*lib.a(.all) *(.all)", "amn"), ("*lib.a:(.all) *(.all)", "mna"), ("lib.a(.all) *(.all)", "mna"),
+                         ("*n.o(.all) *(.all)", "nam"), ("lib.a:n.o(.all) *(.all)", "nam"), (":a.o(.all) *(.all)", "amn"),
+                         (":n.o(.all) *(.all)", "amn"), ("*(EXCLUDE_FILE(*lib.a) .all) *(.all)", "amn"),
+                         ("*(EXCLUDE_FILE(a.o) .all) *(.all)", "mna"), ("*(EXCLUDE_FILE(*lib.a:m.o a.o) .all) *(.all)", "nam")):
+        expect(order(t, a, "--whole-archive", "lib.a", script(t, "SECTIONS { .all : { %s } }" % text)), wanted, text)
+
+
+@case(differs={"lld": "takes no file that only a pattern names, and compares files with their paths only"})
+def files_go_by_the_names_that_scripts_give(t):
+    """A file from a -L directory is known by the name in INPUT, too, but not to wildcards."""
+    a, k, m, n = lettered(t, "a", "libs/k", "parts/m", "parts/n")
+    t.ar("libs/libr.a", m, n)
+    for text, wanted in (("INPUT(k.o) SECTIONS { .all : { k.o(.all) *(.all) } }", "ka"),
+                         ("INPUT(k.o) SECTIONS { .all : { k?o(.all) *(.all) } }", "ak"),
+                         ("INPUT(libr.a) SECTIONS { .all : { libr.a(.all) *(.all) } }", "mna")):
+        expect(order(t, a, "-Llibs", "--whole-archive", script(t, text)), wanted, text)
+    if t.npkld:  # GNU ld takes a file with two names twice
+        for inputs, text, wanted in (([a], "INPUT(k.o) SECTIONS { .all : { libs/k.o(.all) *(.all) } }", "ka"),
+                                     ([a, k], "SECTIONS { .all : { k.o(.all) *(.all) } }", "ka"),
+                                     ([a], "SECTIONS { .all : { libs/k.o(.all) *(.all) k.o(.all) } }", "ka"),
+                                     ([a], "INPUT(libs/k.o) SECTIONS { .all : { k.o(.all) *(.all) } }", "ka")):
+            expect(order(t, *inputs, "-Llibs", script(t, text)), wanted, text)
+            t.file("in.ld", text.replace(".all :", ".new :"))
+            if len(inputs) == 2:
+                elf = t.elf(t.ld("p", *inputs, "-Llibs", "in.ld", script(t, "SECTIONS { .all : { a.o(.all) } }", "rest.ld")))
+                expect(elf.content(".new"), b"k", "in a script among the inputs")
+
+
+@case
+def where_scripts_look_for_files(t):
+    """INCLUDE and patterns begin in the current directory, and INPUT beside the script. The -L directories follow."""
+    a = lettered(t, "a")[0]
+    for place, letter in (("", "c"), ("libs/", "l"), ("parts/", "p")):
+        t.file(place + "x.s", bytes_in(".all", [ord(letter)], RW))
+        t.file(place + "add.ld", "BYTE(%d)\n" % ord(letter))
+        t.must(["gcc", "-c", place + "x.s", "-o", place + "x.o"])
+    named = {"INCLUDE": "SECTIONS { .all : { INCLUDE add.ld *(.all) } }", "INPUT": "INPUT(x.o) SECTIONS { .all : { *(.all) } }",
+             "pattern": "SECTIONS { .all : { x.o(.all) *(.all) } }"}
+    wanted = {"INCLUDE": ["ca", "la"], "INPUT": ["ap", "ap"], "pattern": ["ca", "xa"]}
+    if t.linker == "bfd":  # does otherwise than its manual says, though only for -T
+        wanted["INPUT"] = ["ac", "al"]
+    for round in range(2):
+        for how, text in named.items():
+            if how == "pattern" and (t.linker == "lld" or round == 1):
+                continue
+            expect(order(t, a, "-Llibs", script(t, text, "parts/s.ld")), wanted[how][round], f"{how}, round {round}")
+        for name in ("x.o", "add.ld"):
+            (t.dir / name).unlink(missing_ok=True)
+    expect(order(t, a, script(t, "INPUT(x.o) SEARCH_DIR(libs) SECTIONS { .all : { *(.all) } }"))
+           if t.linker != "lld" else "al", "al", "SEARCH_DIR behind INPUT")
+
+
+@case(differs={"lld": "knows no wildcards in the quoted names of files"})
+def quotes_leave_wildcards_alone(t):
+    """Quotation marks let a name have blanks, and * and ? mean the same in them."""
+    a, b = lettered(t, "a", "b")
+    c = t.obj("c.s", bytes_in('".all of it"', [ord("c")], RW))
+    for text, wanted in (('*(".al*")', "abc"), ('*(".all of it") *(.all)', "cab"), ('"b*"(.all) *(".all*")', "bac"),
+                         ('"b.o"(.all) *(.all)', "ba"), ('*(EXCLUDE_FILE("a*") ".all") *(.all)', "ba")):
+        expect(order(t, a, b, c, script(t, "SECTIONS { .all : { %s } /DISCARD/ : { *(.all*) } }" % text)), wanted, text)
+
+
+@case
+def target_is_like_format(t):
+    """TARGET(binary) makes the next inputs data, up to the next -b."""
+    a = t.obj("a.s", RET)
+    t.file("some.txt", "any text")
+    t.file("more.txt", "and more")
+    text = "%sTARGET(binary) INPUT(some.txt) %s SECTIONS { .text : { *(.text) } .data : { *(.data) } }"
+    elf_too = "OUTPUT_FORMAT(elf64-x86-64) "
+    ends = script(t, text % (elf_too, "TARGET(elf64-x86-64)"), "ends.ld")
+    goes_on = script(t, text % (elf_too, ""), "on.ld")
+    for args, wanted in (([a, ends], b"any text"), ([ends, a], b"any text"), ([a, goes_on, "more.txt"], b"any textand more"),
+                         ([goes_on, "-b", "default", a], b"any text"),
+                         ([a, t.file("in.ld", "TARGET(binary) INPUT(some.txt)"), "more.txt"], b"any textand more")):
+        elf = t.elf(t.ld("p", *args))
+        expect(elf.content(".data"), wanted, f".data with {args}")
+        # GNU ld finds ./some.txt beside in.ld, and names the symbols after that.
+        expect([s["value"] for s in elf.symbols() if s["name"].endswith("some_txt_size")], [8], "size")
+    t.refused(t.ld_try("-o", "p", a, script(t, "TARGET(nonsense) INPUT(a.o)")), "NPKLD-SCR-006", "nonsense")
+
+
+@case(differs={"lld": "lets the script have the last word, and TARGET say nothing about the output"})
+def formats_of_the_output(t):
+    """--oformat counts more than OUTPUT_FORMAT, and that more than TARGET."""
+    a = t.obj("a.s", RET)
+    body = " SECTIONS { .text 0x1000 : { *(.text) } /DISCARD/ : { *(*) } }"
+    for text, option, flat in (("OUTPUT_FORMAT(binary)", [], True), ("OUTPUT_FORMAT(binary)", ["--oformat=elf64-x86-64"], False),
+                               ("OUTPUT_FORMAT(elf64-x86-64)", ["--oformat=binary"], True), ("TARGET(binary)", [], True),
+                               ("TARGET(binary) OUTPUT_FORMAT(elf64-x86-64)", [], False),
+                               ("OUTPUT_FORMAT(elf64-x86-64) TARGET(binary)", [], False),
+                               ("TARGET(binary) TARGET(default)", [], False), ("TARGET(binary)", ["--oformat=elf64-x86-64"], False)):
+        t.ld("p", a, script(t, text + body), *option)
+        data = (t.dir / "p").read_bytes()
+        expect(data[:4] != b"\x7fELF", flat, f"{text} {option}: a flat image")
+        if flat:
+            expect(data, b"\xc3", text)
+    if t.npkld:
+        r = t.ld_try("-o", "p", a, "--emit-relocs", script(t, "OUTPUT_FORMAT(binary)" + body))
+        t.refused(r, "NPKLD-CLI-007", "--emit-relocs")
+        t.link("libx.so", t.obj("x.c", "int x(void){ return 1; }", "-fPIC"), "-shared")
+        flat = t.file("flat.ld", "OUTPUT_FORMAT(binary)")
+        for args in ([a, "libx.so", flat], [a, flat, "libx.so"], ["-T", flat, a, "libx.so"]):
+            t.refused(t.ld_try("-o", "p", *args), "NPKLD-ELF-012", "libx.so")
+
+
+@case
+def versions_in_a_script(t):
+    """VERSION { ... } has what a version script has, and stands in any script."""
+    a = t.obj("a.s", ".text\n" + "".join(f".globl {n}\n.type {n},@function\n{n}: ret\n" for n in ("one", "two", "three")))
+    text = "VERSION { V1 { global: one; local: th*; };%s }\n# a } in a comment\nsize = 5;\n"
+    t.file("in.ld", text % " V2 { two; } V1;")
+    t.file("v.map", "V2 { two; } V1;\n")
+    layout = "SECTIONS { . = SIZEOF_HEADERS; " + DYNAMIC + CODE + " .dynamic : { *(.dynamic) } }"
+    for args in (["-Tin.ld"], ["in.ld"], [script(t, text % " V2 { two; } V1;" + layout)],
+                 [script(t, text % "", "1.ld"), "--version-script=v.map"], [script(t, text % "" + "VERSION { V2 { two; } V1; }")]):
+        t.ld("p.so", a, "-shared", "-z", "noexecstack", *args)
+        expect(t.versioned_names("p.so") - {"size"}, {"one@@V1", "two@@V2"}, f"names with {args}")
+    t.refused(t.ld_try("-o", "p.so", a, "-shared", script(t, "\nVERSION {\n V1 { one }; }")), "NPKLD-SCR-011", "line 3")
+    t.refused(t.ld_try("-o", "p.so", a, "-shared", script(t, "VERSION { V1 { one; };")), "NPKLD-SCR-011", "expected '}'")
+    t.refused(t.ld_try("-o", "p.so", a, "-shared", script(t, "VERSION { V1 { one; }; }\n\nFROBNICATE")), "NPKLD-SCR-003", "line 3")
+
+
+@case(differs={"lld": "doesn't know the command"})
+def script_joins_groups(t):
+    """FORCE_GROUP_ALLOCATION is the --force-group-allocation of scripts."""
+    a = t.obj("a.s", section(".text.f", ".weak f\nf: ret", '"axG",@progbits,f,comdat'))
+    for text, groups in (("", 1), ("FORCE_GROUP_ALLOCATION", 0)):
+        elf = t.elf(t.ld("r.o", "-r", a, script(t, text + " SECTIONS { .text : { *(.text .text.*) } }")))
+        expect(sum(sh["sh_type"] == 17 for sh in elf.shdrs), groups, "groups")
+        expect(elf.content(".text") if not groups else b"\xc3", b"\xc3", ".text")
 
 
 @case

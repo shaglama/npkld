@@ -2,7 +2,7 @@
 // stand where the command line says and the others behind the one before them, so the
 // usual layout, which has read-only data in front of the code, is no use. This is the
 // order of GNU ld's script, except that .text is the first of the sections with code:
-// -Ttext takes the others along (plan doc 01 section 3.4).
+// -Ttext takes the others along (plan doc 01 section 3.5).
 //
 // It's also what scripts add to that use INSERT, which know the names in GNU ld's.
 

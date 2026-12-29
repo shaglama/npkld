@@ -33,7 +33,8 @@ struct:Matcher = {
     List<bool>:rest;     // by pattern: whether anything may stand behind them
     List<int64>:first;   // by section name: where the patterns that fit it begin in `fitting`, or -1
     List<int64>:fitting; // numbers of patterns, with -1 behind the last one for a name
-    List<int64>:globs;   // by StrId: the row of a pattern for files, or -1
+    List<int64>:globs;   // by StrId: the row of a pattern for files, or -1, and behind that the one
+                         // of the same pattern in EXCLUDE_FILE
     int64:rows;
     List<uint8>:files;   // by row and file: whether the pattern fits the file
 };
@@ -42,9 +43,14 @@ func:is_wildcard = bool(uint8:c) pure never fails {
     pass c == 42u8 || c == 63u8 || c == 91u8;
 };
 
-func:give_row = NIL(Matcher->:m, ScrGlob:g) never fails {
-    if (g.text.i <= 0i64 || m.globs[g.text.i] >= 0i64) { pass NIL; }
-    m.globs[g.text.i] = m.rows;
+func:glob_number = int64(ScrGlob:g, bool:excludes) pure never fails {
+    pass (g.text.i * 2i64) + (is (excludes) : 1i64 : 0i64);
+};
+
+func:give_row = NIL(Matcher->:m, ScrGlob:g, bool:excludes) never fails {
+    int64:at = raw glob_number(g, excludes);
+    if (g.text.i <= 0i64 || m.globs[at] >= 0i64) { pass NIL; }
+    m.globs[at] = m.rows;
     m.rows = m.rows + 1i64;
     pass NIL;
 };
@@ -56,12 +62,13 @@ func:new_matcher = Matcher(Session->:s) never fails {
         rest: raw list_init::<bool>(s.script.pats.count + 1i64),
         first: raw list_init::<int64>(s.strings.len + 1i64),
         fitting: raw list_init::<int64>(256i64),
-        globs: raw list_init::<int64>(s.strings.len + 1i64),
+        globs: raw list_init::<int64>((s.strings.len * 2i64) + 1i64),
         rows: 0i64,
         files: raw list_init::<uint8>(256i64)
     };
     for (int64:i in 0i64...s.strings.len) {
         drop list_push(@m.first, none);
+        drop list_push(@m.globs, none);
         drop list_push(@m.globs, none);
     }
     for (int64:i in 0i64...s.script.pats.count) {
@@ -71,9 +78,9 @@ func:new_matcher = Matcher(Session->:s) never fails {
         while (n < text.len && !(raw is_wildcard(text.ptr[n]))) decreases text.len - n { n = n + 1i64; }
         drop list_push(@m.literal, n);
         drop list_push(@m.rest, p.name.text.i <= 0i64 || (n + 1i64 == text.len && text.ptr[n] == 42u8));
-        drop give_row(@m, p.file);
+        drop give_row(@m, p.file, false);
         for (int64:k in p.first_excluded...(p.first_excluded + p.excluded_count)) {
-            drop give_row(@m, s.script.excluded[k]);
+            drop give_row(@m, s.script.excluded[k], true);
         }
     }
     int64:cells = m.rows * (s.files.count + 1i64);
@@ -121,32 +128,35 @@ func:patterns_for = int64(Session->:s, Matcher->:m, StrId:name) never fails {
 
 // --- files -------------------------------------------------------------------
 
-// ARCHIVE:MEMBER, where nothing stands for any member, or for no archive.
-func:parts_fit = bool(string:pattern, int64:colon, string:path, string:member) never fails {
+// A member of an archive goes by its own name, and any other file by its path. ARCHIVE:MEMBER is
+// for both names, where nothing stands for any member, or for no archive. A name without
+// wildcards also means the input that has it, on the command line or in a script, and all that's
+// taken from it if it's an archive. EXCLUDE_FILE finds members by any pattern for their archive.
+func:compare_file = bool(Session->:s, ScrGlob:g, FileId:file, bool:excludes) never fails {
+    string:pattern = raw str_text(s, g.text);
+    if (file.i <= 0i64) { pass raw glob_match(pattern, ""); } // the linker's own sections
+    InputFile->:f = @s.files[file.i - 1i64];
+    string:path = raw str_text(s, f.path);
+    string:member = raw str_text(s, f.member);
+    int64:colon = 0i64;
+    while (colon < pattern.len && pattern.ptr[colon] != 58u8) decreases pattern.len - colon { colon = colon + 1i64; }
+    if (colon >= pattern.len) {
+        if (member.len > 0i64 && raw glob_match(pattern, member)) { pass true; }
+        if (member.len == 0i64 || excludes) { if (raw glob_match(pattern, path)) { pass true; } }
+        pass g.exact && !excludes && (f.path.i == g.text.i || f.given.i == g.text.i);
+    }
     string:archive = raw str_slice_safe(pattern, 0i64, colon);
     string:inside = raw str_slice_safe(pattern, colon + 1i64, pattern.len);
-    if (archive.len == 0i64) { pass member.len == 0i64 && (raw glob_match(inside, path)); }
+    if (archive.len == 0i64) { pass member.len == 0i64 && raw glob_match(inside, path); }
     if (member.len == 0i64 || !(raw glob_match(archive, path))) { pass false; }
     pass inside.len == 0i64 || (raw glob_match(inside, member));
 };
 
-func:compare_file = bool(Session->:s, StrId:glob, FileId:file) never fails {
-    string:pattern = raw str_text(s, glob);
-    if (file.i <= 0i64) { pass raw glob_match(pattern, ""); } // the linker's own sections
-    string:path = raw str_text(s, s.files[file.i - 1i64].path);
-    string:member = raw str_text(s, s.files[file.i - 1i64].member);
-    for (int64:i in 0i64...pattern.len) {
-        if (pattern.ptr[i] == 58u8) { pass raw parts_fit(pattern, i, path, member); }
-    }
-    if (raw glob_match(pattern, path)) { pass true; }
-    pass member.len > 0i64 && (raw glob_match(pattern, member));
-};
-
-func:file_fits = bool(Session->:s, Matcher->:m, ScrGlob:g, FileId:file) never fails {
+func:file_fits = bool(Session->:s, Matcher->:m, ScrGlob:g, FileId:file, bool:excludes) never fails {
     if (g.text.i <= 0i64) { pass true; }
-    int64:cell = (m.globs[g.text.i] * (s.files.count + 1i64)) + file.i;
+    int64:cell = (m.globs[raw glob_number(g, excludes)] * (s.files.count + 1i64)) + file.i;
     if (m.files[cell] == UNKNOWN) {
-        bool:fits = raw compare_file(s, g.text, file);
+        bool:fits = raw compare_file(s, g, file, excludes);
         m.files[cell] = is (fits) : FITS : DIFFERS;
     }
     pass m.files[cell] == FITS;
@@ -161,9 +171,9 @@ func:home_of = int64(Session->:s, Matcher->:m, int64:si) never fails {
     if (at < 0i64) { pass HOME_NONE; }
     while (m.fitting[at] >= 0i64) decreases m.fitting.count - at {
         ScrPat:p = s.script.pats[m.fitting[at]];
-        bool:fits = (flags & p.needs_set) == p.needs_set && (flags & p.needs_clear) == 0u64 && raw file_fits(s, m, p.file, file);
+        bool:fits = (flags & p.needs_set) == p.needs_set && (flags & p.needs_clear) == 0u64 && raw file_fits(s, m, p.file, file, false);
         for (int64:k in p.first_excluded...(p.first_excluded + p.excluded_count)) {
-            if (fits && raw file_fits(s, m, s.script.excluded[k], file)) { fits = false; }
+            if (fits && raw file_fits(s, m, s.script.excluded[k], file, true)) { fits = false; }
         }
         if (fits) { pass m.fitting[at]; }
         at = at + 1i64;

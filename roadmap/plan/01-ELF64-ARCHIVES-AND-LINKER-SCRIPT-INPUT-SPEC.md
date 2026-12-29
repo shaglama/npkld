@@ -91,7 +91,7 @@ This differs from GNU `ld`, where order matters. `--warn-backrefs` says where th
 
 ### 2.3 Order
 
-The order of files is the order of the command line, with each script's files in the place of the script and each taken member after everything taken before it. It's the only order that decides "first".
+The order of files is the order of the command line, with each script's files in the place of the script (§3.3) and each taken member after everything taken before it. It's the only order that decides "first".
 
 ## 3. Scripts (`src/input/linker_script.npk`, `src/input/layout_script.npk`)
 
@@ -99,7 +99,7 @@ A file that's neither ELF nor an archive is read as a script; if its first word 
 
 ### 3.1 Among the inputs
 
-`GROUP` and `INPUT` name files that are read in the place of the script: by path, or with `-lname` and `-l:file` through the search path. A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is looked for beside the script, then in the `-L` directories, then from the current directory. Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that. Any other statement counts as if it stood in a `-T` script, except that `SECTIONS` only adds to the layout (§3.2).
+`GROUP` and `INPUT` name files that are read in the place of the script (§3.3). Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that. Any other statement counts as if it stood in a `-T` script, with these exceptions: `SECTIONS` only adds to the layout (§3.2), `TARGET` says nothing about the output, and `STARTUP` is refused.
 
 Two real ones from Ubuntu 24.04 are fixtures:
 
@@ -117,7 +117,7 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 **Several scripts** are one, in the order of the command line. A `--defsym` that only a script can express, or whose symbol a script assigns outside of `PROVIDE`, is an assignment at its place among the `-T` files, so the last one counts. What `npkld` doesn't know is refused by name (`NPKLD-SCR-003`), and so is `PHDRS` without `SECTIONS`.
 
-**Order of the statements** (`src/input/script_order.npk`). A layout consists of the statements of the scripts that have `SECTIONS`. Two things only add to one: statements that `INSERT` moves, which are all since the last `INSERT` or the start of the script, and the `SECTIONS` of a script among the inputs, which come last and lead to `NPKLD-SCR-020`. If nothing else is there, they add to the built-in script (§3.4).
+**Order of the statements** (`src/input/script_order.npk`). A layout consists of the statements of the scripts that have `SECTIONS`. Two things only add to one: statements that `INSERT` moves, which are all since the last `INSERT` or the start of the script, and the `SECTIONS` of a script among the inputs, which come last and lead to `NPKLD-SCR-020`. If nothing else is there, they add to the built-in script (§3.5).
 
 - `BEFORE` is the place in front of the section's own description. `AFTER` is behind the symbols that are assigned after it, but in front of an assignment to `.`. If no section follows at all, it's the end.
 - The `INSERT`s are carried out in their order, so a later one can name a section that an earlier one moved. One that names no section is `NPKLD-SCR-019`.
@@ -165,11 +165,31 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 **What else is different with `SECTIONS`:** `.ctors` and `.dtors` stay as they are unless they go to `.init_array` or `.fini_array` (doc 03 §1), there's no warning about the stack unless the script is the built-in one for `INSERT`, and `.eh_frame_hdr` needs an `.eh_frame`. Doc 02 §2.3 says when loads from the GOT are shortened.
 
-### 3.3 Flat output
+### 3.3 The files that scripts name (`src/input/script_inputs.npk`)
+
+**Where they stand.** Those of a `-T` script are inputs at its place on the command line, with the state that `--as-needed`, `--whole-archive`, `-Bstatic` and `-b` have there. The file of `STARTUP` comes before all inputs. All `-T` scripts are read before the first input, and only then the names are looked up, so that a `SEARCH_DIR` may stand behind the `INPUT` that needs it.
+
+**Where they are found.** A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is tried in these places: for `INPUT`, `GROUP` and `STARTUP` beside the script, from the current directory, in the `-L` directories; for `INCLUDE`, `-T` and patterns from the current directory, in the `-L` directories, beside the script. `-lname` and `-l:file` go through the search path as on the command line.
+
+**Files in patterns.** A name in front of the brackets that has neither wildcards nor a colon is an input if there's a file with it, unless another input is called so already: by its path, by the name in `INPUT`, or as a member. In a `-T` script it stands among the files of `INPUT` as the statements do; in a script among the inputs it comes behind all inputs. If there's neither a file nor an input, that's `NPKLD-CLI-004`. A file that is an input already under another path gets this name too, and isn't read twice. Names in `EXCLUDE_FILE` are never inputs.
+
+**What a pattern is compared with:**
+
+| Pattern | Fits |
+| :--- | :--- |
+| without a colon | the name of a member, or the path of any other file |
+| the same, without wildcards | also the file or the archive, with all its members, that has this path or is called so in a script |
+| the same, in `EXCLUDE_FILE` | also members whose archive has a path that fits |
+| `archive:member` | members, by both names; nothing behind the colon is any member |
+| `:file` | files that aren't members, by their path |
+
+**`TARGET`** is a `-b` at this place: it counts for the next files of the script and for what follows on the command line up to the next `-b`, later scripts included. What only a pattern names is never data. The output's format is what `--oformat` says, else the last `OUTPUT_FORMAT`, else the last `TARGET` of a `-T` script, else ELF.
+
+### 3.4 Flat output
 
 `--oformat=binary` writes the bytes of the allocated sections that have contents, by load address (LMA). The first byte is the lowest such address. Gaps are zeros. NOBITS sections at the end are left out, and one with contents after it is zeros. An image over 1 GiB is refused, since a wrong LMA is the usual cause. It works without a script too, with the standard layout.
 
-### 3.4 Options that place sections
+### 3.5 Options that place sections
 
 `-Ttext`, `-Tdata`, `-Tbss` and `--section-start=NAME=ADDRESS` give an output section an address. If a script asks for it with `SEGMENT_START`, it gets it there; otherwise the section's description gets it. Without a script that has `SECTIONS` there is a built-in one (`src/input/default_script.npk`), which `INSERT` uses too. It has the order of GNU `ld`'s, as the standard layout has the constants in front of the code. Large data comes last: `.lbss` behind `.bss`, then `.lrodata` and `.ldata` on pages of their own. In a pattern, `COMMON` takes ordinary common symbols and `LARGE_COMMON` the others. A section that nothing describes becomes an orphan with this address, at the end.
 
@@ -183,7 +203,7 @@ A symbol of a shared library is known by name **and** version.
 - `foo@@V2` is the default, and what a plain `foo` binds to. `foo@V1` can only be reached by an object that names it (`.symver`).
 - For each version that's used, the output gets a `Verneed` for the library with a `Vernaux`: hash, a new index, and the name. Indices are given out anew, from 2, after the output's own definitions. A weak reference sets `VER_FLG_WEAK` if every use is weak.
 - A table that's too short, or whose entries point outside of it, is `NPKLD-ELF-010`.
-- **Version scripts**: `{ global: …; local: …; };` and `NAME { … } PARENT;`, names with `*`, `?` and `[…]`, names in quotes, which stand for themselves, and `extern "C"`; `extern "C++"` is refused. An exact name wins over a pattern, a later pattern over an earlier one, and `*` loses to all. `local:` takes a symbol out of `.dynsym`. It doesn't change its ELF visibility, though a symbol that isn't exported can't be replaced either. A named node becomes a definition with its parent.
+- **Version scripts**: `{ global: …; local: …; };` and `NAME { … } PARENT;`, names with `*`, `?` and `[…]`, names in quotes, which stand for themselves, and `extern "C"`; `extern "C++"` is refused. An exact name wins over a pattern, a later pattern over an earlier one, and `*` loses to all. `local:` takes a symbol out of `.dynsym`. It doesn't change its ELF visibility, though a symbol that isn't exported can't be replaced either. A named node becomes a definition with its parent. `VERSION { … }` in a linker script has the same in its braces, and is one more file.
 - Errors in a script (`NPKLD-SCR-011`): a parent that hasn't been declared, a version declared twice, and a block without a name in a file with others. With `--no-undefined-version`, a name that nothing defines is one too (`NPKLD-SYM-011`); patterns may match nothing.
 - A symbol that an object names `foo@@V` or `foo@V` with `.symver` has that version, whatever other blocks say about `foo`. The script must have it (`NPKLD-SYM-009`). If `foo` matches the `local:` part of the block of `V` and nothing in its `global:` part, it isn't exported. GNU `ld` goes by the same rule. So does `ld.lld` for `foo@V`; it hides `foo@@V` if any block names `foo` behind `local:`, but not for a pattern there.
 - `--version-script`, `--dynamic-list` and `--export-dynamic-symbol-list` may be given several times, and all of them count. A dynamic list is `{ name; pattern; };`. In a program it adds exports; a shared library binds everything to itself that the list doesn't name.

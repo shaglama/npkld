@@ -6,6 +6,7 @@ npkld understands the language of GNU ld's linker scripts, including the default
 - [An example](#an-example)
 - [Adding to the usual layout](#adding-to-the-usual-layout)
 - [Commands](#commands)
+- [Files that a script names](#files-that-a-script-names)
 - [Output sections](#output-sections)
 - [Which input sections go where](#which-input-sections-go-where)
 - [Expressions](#expressions)
@@ -18,8 +19,8 @@ npkld understands the language of GNU ld's linker scripts, including the default
 
 ## How a script comes in
 
-- **`-T FILE`**. The option may be given several times, for instance once for the memory and once for the sections. All scripts count as one.
-- **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it, but `SECTIONS` only [adds to the layout](#adding-to-the-usual-layout).
+- **`-T FILE`**. The option may be given several times, for instance once for the memory and once for the sections. All scripts count as one. The [files that a script names](#files-that-a-script-names) are inputs in the place where its `-T` stands, and options like `--whole-archive` count for them if they stand in front of it.
+- **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it, except `STARTUP`, which would come too late there. But `SECTIONS` only [adds to the layout](#adding-to-the-usual-layout).
 - **`--defsym=NAME=EXPRESSION`** is an assignment at its place on the command line. Behind a `-T` it replaces what the script says about this symbol; in front of it, the script has the last word.
 - **`-Ttext`, `-Tdata`, `-Tbss` and `--section-start`** use a [built-in script](#the-built-in-script) if no other has `SECTIONS`.
 
@@ -104,20 +105,35 @@ These stand outside of all braces:
 | `PHDRS { ... }` | [Program headers](#program-headers). |
 | `ENTRY(symbol)` | Where the program starts. `-e` counts more. |
 | `EXTERN(symbol ...)` | Like `-u`. |
-| `INPUT(file ...)`, `GROUP(file ...)` | More inputs: files, `-lNAME` or `-l:FILE`. `AS_NEEDED(...)` inside is like `--as-needed`. |
+| `INPUT(file ...)`, `GROUP(file ...)` | More [inputs](#files-that-a-script-names): files, `-lNAME` or `-l:FILE`. `AS_NEEDED(...)` inside is like `--as-needed`. |
+| `STARTUP(file)` | An input that comes before all others. There can be one. |
+| `TARGET(name)` | Like `-b`: with `binary`, the next files are data, up to the next `TARGET` or `-b`; `elf64-x86-64` or `default` ends that. In a `-T` script without `OUTPUT_FORMAT`, the last one is the format of the output too. |
 | `INCLUDE file` | The statements of another file. It may also stand in braces. Up to 16 deep. |
 | `SEARCH_DIR(dir)` | Like `-L`. `-nostdlib` turns it off. |
 | `OUTPUT(file)` | Like `-o`, which counts more. |
-| `OUTPUT_FORMAT(name)` | `elf64-x86-64`, or `binary` for a [flat image](#flat-images). |
+| `OUTPUT_FORMAT(name)` | `elf64-x86-64`, or `binary` for a [flat image](#flat-images). `--oformat` counts more. |
 | `OUTPUT_ARCH(name)` | It has to be some x86. |
 | `ASSERT(expression, "text")` | An error with this text if the value is 0. |
 | `symbol = expression;` | Define a symbol. The operators of C that combine with `=` work too: `+=`, `-=`, `*=`, `/=`, `<<=`, `>>=`, `&=`, `\|=`, `^=`. |
 | `PROVIDE(symbol = expression)` | Define it only if something refers to it and nothing else defines it. |
 | `HIDDEN(symbol = expression)`, `PROVIDE_HIDDEN(...)` | The same, but don't export it. |
+| `VERSION { ... }` | What a [version script](OPTIONS.md#version-scripts) has in it, for a library. |
+| `FORCE_GROUP_ALLOCATION` | Like `--force-group-allocation`: with `-r`, section groups end. |
 
 `LD_FEATURE` and `FORCE_COMMON_ALLOCATION` are accepted and do nothing.
 
-Relative names of files are looked up beside the script, then in the `-L` directories, then in the current directory. An absolute name in a script under the `--sysroot` is one of the sysroot, and so is a name that begins with `=` or `$SYSROOT`.
+## Files that a script names
+
+`INPUT`, `GROUP` and `STARTUP` add inputs, and so does a file that stands in front of the brackets of an [input section description](#which-input-sections-go-where) and has no wildcards, unless some input has this name: with `boot.o(.text)` in a script, `boot.o` need not be on the command line. If there is no such file, that's an error (`NPKLD-CLI-004`).
+
+A relative name is looked up in several places, one after the other:
+
+| Named by | Places |
+|---|---|
+| `INPUT`, `GROUP`, `STARTUP` | beside the script, the current directory, the `-L` directories |
+| `INCLUDE`, patterns | the current directory, the `-L` directories, beside the script |
+
+An absolute name in a script under the `--sysroot` is one of the sysroot, and so is a name that begins with `=` or `$SYSROOT`.
 
 ## Output sections
 
@@ -163,10 +179,11 @@ A section without contents is left out, unless the script gives it data or moves
 
 `file(section ...)` takes the sections whose file and name fit the patterns, in the order of the inputs. The first statement in the script that fits a section gets it. Sections that describe others, such as Clang's lists of patchable functions, stand in the order of what they describe (`SHF_LINK_ORDER`).
 
-- `*`, `?`, `[a-z]` and `[!a-z]` are patterns. A name in quotes stands for itself.
-- `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. A lone file name takes all its sections.
+- `*`, `?`, `[a-z]` and `[!a-z]` are patterns, also in quotes, which let a name have blanks. A lone file name takes all its sections.
+- A file is compared with its path as it is on the command line, and a member of an archive with its own name. So `*boot.o(.text)` finds both `build/boot.o` and a member `boot.o`. A file that a script names has that name too, wherever it was found.
+- `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. All three parts can have wildcards. `archive.a(.text)` without them stands for all members too, but `*archive.a(.text)` is only for files with such a name.
 - `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
-- `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets.
+- `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets. Here `*archive.a` leaves out all members.
 - `INPUT_SECTION_FLAGS(flags)` in front of the file takes only sections with these flags. `INPUT_SECTION_FLAGS(SHF_ALLOC & !SHF_WRITE) *(*)` stands for all that is loaded and can't be written. The flags are `SHF_WRITE`, `SHF_ALLOC`, `SHF_EXECINSTR`, `SHF_MERGE`, `SHF_STRINGS`, `SHF_INFO_LINK`, `SHF_LINK_ORDER`, `SHF_GROUP`, `SHF_TLS`, `SHF_COMPRESSED`, `SHF_EXCLUDE`, `SHF_GNU_RETAIN`, `SHF_X86_64_LARGE`, and numbers.
 - `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT` and `SORT_BY_INIT_PRIORITY` sort what a pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal. If several patterns in the brackets have the same `SORT`, all that they take is sorted together. What has no `SORT`, or `SORT_NONE`, stands behind that.
 - `REVERSE` around a `SORT`, or in its brackets, turns the order around, as in `*(REVERSE(SORT_BY_INIT_PRIORITY(.stop.*)))`. By itself it sorts by name, beginning with the last one. There is none for alignments.
@@ -272,4 +289,4 @@ If the options leave no room for the headers in front of the sections, or put a 
 
 ## Not supported
 
-These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `ASCII` and `SPECIAL`. Version scripts are given with `--version-script`.
+These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `NOCROSSREFS`, `NOCROSSREFS_TO`, `INHIBIT_COMMON_ALLOCATION`, `ASCII` and `SPECIAL`.

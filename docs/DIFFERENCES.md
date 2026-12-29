@@ -93,7 +93,11 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - What `SORT_BY_INIT_PRIORITY` finds equal is sorted by name, and so is what has no number. ld.lld leaves both in the order of the inputs.
 - `REVERSE` by itself sorts by name, from the last one to the first. ld.lld turns the order of the inputs around.
 - Files can be sorted, and `ASCIZ` puts texts into sections. ld.lld takes `SORT` and `ASCIZ` for names of files, or stops.
-- `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known.
+- `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known. So are `STARTUP` and `FORCE_GROUP_ALLOCATION`.
+- A file without wildcards in front of brackets, as in `boot.o(.text)`, is an input, and an error if it's nowhere. ld.lld takes nothing then, and doesn't say so.
+- `archive.a(.text)` takes the sections of all members, and `EXCLUDE_FILE(*archive.a)` leaves them out. For ld.lld, both need a colon behind the archive.
+- Files can have wildcards in quotes. In ld.lld, only sections can.
+- `--oformat` counts more than `OUTPUT_FORMAT`. ld.lld does it the other way round. `TARGET` says what the output is if nothing else does, in a `-T` script.
 - A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
 - The `SECTIONS` of a script among the inputs only add to the layout, with a warning, as one may have forgotten `-T`. ld.lld takes them for all of the layout.
 - `INSERT` moves assignments along with the sections. ld.lld leaves them where they are, so that they get other values.
@@ -105,6 +109,10 @@ Where npkld isn't like GNU ld:
 - If there is no room for the headers in front of the first section, they aren't in memory. GNU ld adds a page for them. ld.lld never moves them away from the start of the image, even if `-Ttext` puts a section there.
 - `__start_` and `__stop_` work for the names of output sections, as with ld.lld.
 - Names in the script's expressions are looked up in archives, as with ld.lld.
+- `INPUT` in a `-T` script looks beside the script first, as with ld.lld and as GNU ld's manual says. GNU ld itself doesn't look there at all.
+- Files that `INCLUDE` or a pattern names are looked for beside the script too, if they're nowhere else.
+- A file is linked once, even if the script has two names for it. GNU ld links it for each of them.
+- `STARTUP` in a script among the inputs is refused. GNU ld ignores it there.
 - `INSERT` may stand in any of several scripts, and in one among the inputs. For GNU ld its script has to be the first.
 - `-Ttext=0x401000` works although the image starts at 0x400000. In GNU ld's script, stubs already stand there.
 - A flat image has just the bytes from the lowest to the highest load address. GNU ld rounds to pages between sections of its own script; ld.lld counts sections without contents for the lowest address.

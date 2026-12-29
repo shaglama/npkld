@@ -426,9 +426,8 @@ def check_messages(links, codes):
 # A statement with each word that is refused, and whether it stands in a section.
 UNSUPPORTED = {
     "OVERLAY": "SECTIONS { OVERLAY 0x1000 : { .a { *(.a) } } }",
-    "VERSION": "VERSION { V1 { global: work; }; }", "NOCROSSREFS": "NOCROSSREFS(.text .data)",
-    "NOCROSSREFS_TO": "NOCROSSREFS_TO(.text .data)", "TARGET": "TARGET(elf64-x86-64)", "STARTUP": "STARTUP(main.o)",
-    "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
+    "NOCROSSREFS": "NOCROSSREFS(.text .data)", "NOCROSSREFS_TO": "NOCROSSREFS_TO(.text .data)",
+    "INHIBIT_COMMON_ALLOCATION": "INHIBIT_COMMON_ALLOCATION", "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
 }
 
 

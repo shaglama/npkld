@@ -18,6 +18,7 @@ pub struct:ImplicitItem = {
     bool:is_lib;         // -lNAME or -l:FILE, to be searched for
     StrId:value;
     bool:as_needed;
+    bool:is_data;        // behind TARGET(binary)
 };
 
 // The files in GROUP(...) or INPUT(...), and in AS_NEEDED(...) inside of them.
@@ -31,7 +32,9 @@ func:read_files = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_n
         if (raw str_eq(t, ")")) { break; }
         if (raw str_eq(t, ",")) { continue; }
         if (raw str_eq(t, "AS_NEEDED")) { drop read_files(s, src, lx, t, true, out, depth - 1i64); continue; }
-        ImplicitItem:item = ImplicitItem{ is_lib: raw str_starts(t, "-l"), value: NO_STR, as_needed: as_needed };
+        ImplicitItem:item = ImplicitItem{
+            is_lib: raw str_starts(t, "-l"), value: NO_STR, as_needed: as_needed, is_data: s.script.as_data
+        };
         if (item.is_lib) { item.value = raw intern_str(s, raw str_slice_safe(t, 2i64, t.len)); }
         else { item.value = raw intern_str(s, t); }
         drop list_push(out, item);

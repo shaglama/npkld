@@ -22,6 +22,7 @@ pub struct:InputFile = {
     InputFileKind:kind;
     bool:is_data;        // of the kind ObjFile, but it's just any file, for -b binary
     StrId:path;          // path as written or resolved
+    StrId:given;         // how a linker script names it or its archive, if one does, or NO_STR
     StrId:member;        // archive member name, or NO_STR
     StrId:soname;        // DT_SONAME or derived needed name for SharedFile
     int64:data_off;      // byte offset into Session.raw_bytes
@@ -462,6 +463,7 @@ pub struct:ArchiveOffer = {
 #[derive(Copy)]
 pub struct:Archive = {
     StrId:path;
+    StrId:given;         // how a linker script names it, if one does, or NO_STR
     StrId:dir;           // directory containing the archive (for thin archives)
     bool:is_thin;
     bool:is_object;      // it's no archive, but an object behind --start-lib
@@ -642,6 +644,7 @@ pub enum:ScrItemKind = {
 #[derive(Copy)]
 pub struct:ScrItem = {
     ScrItemKind:kind;
+    int64:script;        // in Options.scripts, or -1
     StrId:file;          // where it stands
     int64:line;
     StrId:name;

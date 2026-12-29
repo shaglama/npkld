@@ -121,7 +121,9 @@ func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
         }
     }
     s.next_file_order = s.next_file_order + 1i64;
+    s.input_given = arc.given;
     FileId:fid = raw read_elf_file(s, arc.path, mem.name, off, len, s.next_file_order, false, false);
+    s.input_given = NO_STR;
     if (fid.i == 0i64) { pass false; }
     if (s.files[fid.i - 1i64].kind != InputFileKind.ObjFile) { pass true; }
     s.files[fid.i - 1i64].archive = mem.archive_idx;
@@ -348,6 +350,7 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
     for (int64:i in 0i64...s.archives.count) {
         if (s.archives[i].path.i != path.i) { continue; }
         s.archives[i].last_pos = s.input_pos;
+        if (s.input_given.i > 0i64) { s.archives[i].given = s.input_given; }
         if (whole) { pass raw take_all_members(s, s.archives[i]); }
         pass true;
     }
@@ -360,7 +363,7 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
     int64:first = s.archive_members.count;
     if (!(raw read_members(s, @ar))) { pass false; }
     Archive:arc = Archive{
-        path: path, dir: raw intern_str(s, raw path_dirname(raw str_text(s, path))),
+        path: path, given: s.input_given, dir: raw intern_str(s, raw path_dirname(raw str_text(s, path))),
         is_thin: thin, is_object: false, last_pos: s.input_pos,
         first_member: first, member_count: s.archive_members.count - first
     };
@@ -388,8 +391,8 @@ func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fa
         archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, extracted: false
     });
     drop list_push(@s.archives, Archive{
-        path: path, dir: NO_STR, is_thin: false, is_object: true, last_pos: s.input_pos,
-        first_member: member, member_count: 1i64
+        path: path, given: s.input_given, dir: NO_STR, is_thin: false, is_object: true,
+        last_pos: s.input_pos, first_member: member, member_count: 1i64
     });
     for (int64:i in 0i64...names.count) {
         if (!(raw offer_member(s, raw offered_name(s, names[i]), member))) { pass false; }
@@ -485,17 +488,18 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
             if (by_file) { vstr = raw str_slice_safe(vstr, 1i64, vstr.len); }
             resolved = raw resolve_library(s, vstr, by_file, bstatic);
         } else {
-            resolved = raw resolve_script_file(s, path, vstr);
+            resolved = raw resolve_script_file(s, path, vstr, true);
         }
         if (resolved.len == 0i64) {
             discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, vstr));
             ok = false;
             break;
         }
-        if (!(raw load_input_path(s, resolved, it.is_lib, it.as_needed, whole_archive, bstatic, depth - 1i64))) {
-            ok = false;
-            break;
-        }
+        s.input_given = is (it.is_lib) : NO_STR : it.value;
+        if (it.is_data) { ok = raw load_data(s, resolved); }
+        else { ok = raw load_input_path(s, resolved, it.is_lib, it.as_needed, whole_archive, bstatic, depth - 1i64); }
+        s.input_given = NO_STR;
+        if (!ok) { break; }
     }
     discard(raw list_pop(@s.script_stack));
     pass ok;

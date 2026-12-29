@@ -14,6 +14,7 @@ use "../resolve/intern.npk".*;
 use "../driver/search_paths.npk".*;
 use "../io/diag_json.npk".*;
 use "./script_lexer.npk".*;
+use "./version_script.npk".*;
 
 fixed int64:NONE = -1i64;
 fixed int64:NESTED_MAX = 64i64;    // brackets in one expression
@@ -300,13 +301,14 @@ func:read_fill = ScrFill(Session->:s, string:src, Lex->:lx) never fails {
 
 func:new_item = ScrItem(Lex->:lx, ScrItemKind:kind) never fails {
     pass ScrItem{
-        kind: kind, file: lx.file, line: lx.line, name: NO_STR, expr: NONE, provide: false,
+        kind: kind, script: NONE, file: lx.file, line: lx.line, name: NO_STR, expr: NONE, provide: false,
         is_hidden: false, target: NONE, width: 0i64, fill: raw no_fill(),
         first_member: 0i64, member_count: 0i64
     };
 };
 
 func:add_item = int64(Session->:s, ScrItem:it) never fails {
+    it.script = s.script.reading;
     drop list_push(@s.script.items, it);
     pass s.script.items.count - 1i64;
 };
@@ -367,13 +369,15 @@ func:read_common = int64(Session->:s, string:src, Lex->:lx, string:word) never f
 
 // --- input sections ----------------------------------------------------------
 
-func:glob_of = ScrGlob(Session->:s, string:text, bool:quoted) never fails {
+// A pattern. Quotation marks around it let it have blanks and the like, but don't change what
+// a wildcard means.
+func:glob_of = ScrGlob(Session->:s, string:text) never fails {
     bool:exact = true;
     for (int64:i in 0i64...text.len) {
         uint8:c = text.ptr[i];
-        if (c == 42u8 || c == 63u8 || c == 91u8) { exact = quoted; }
+        if (c == 42u8 || c == 63u8 || c == 91u8) { exact = false; }
     }
-    if (!quoted && raw str_eq(text, "*")) { pass ScrGlob{ text: NO_STR, exact: false }; }
+    if (raw str_eq(text, "*")) { pass ScrGlob{ text: NO_STR, exact: false }; }
     pass ScrGlob{ text: raw intern_str(s, text), exact: exact };
 };
 
@@ -386,7 +390,7 @@ func:read_excluded = NIL(Session->:s, string:src, Lex->:lx, ScrPat->:pat) never 
         if (raw str_eq(t, ")") && !lx.quoted) { break; }
         if (raw str_eq(t, ",") && !lx.quoted) { continue; }
         if (t.len == 0i64) { drop syntax(s, lx, "expected ')' behind EXCLUDE_FILE"); break; }
-        drop list_push(@s.script.excluded, raw glob_of(s, t, lx.quoted));
+        drop list_push(@s.script.excluded, raw glob_of(s, t));
     }
     pat.excluded_count = s.script.excluded.count - pat.first_excluded;
     pass NIL;
@@ -430,7 +434,7 @@ func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64
             pat = shared;
             continue;
         }
-        pat.name = raw glob_of(s, t, lx.quoted);
+        pat.name = raw glob_of(s, t);
         if (pat.reversed) { drop settle_reverse(s, lx, @pat); }
         drop list_push(@s.script.pats, pat);
         pat = shared;
@@ -534,12 +538,11 @@ func:read_files = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quote
         pass NIL;
     }
     if (quoted || !(raw str_eq(word, "EXCLUDE_FILE"))) {
-        pat.file = raw glob_of(s, word, quoted);
+        pat.file = raw glob_of(s, word);
         pass NIL;
     }
     drop read_excluded(s, src, lx, pat);
-    string:file = raw next_word(src, lx, true);
-    pat.file = raw glob_of(s, file, lx.quoted);
+    pat.file = raw glob_of(s, raw next_word(src, lx, true));
     pass NIL;
 };
 
@@ -933,12 +936,11 @@ enum:Level = {
 func:read_format = NIL(Session->:s, string:src, Lex->:lx) never fails {
     discard(raw expect(s, src, lx, 40u8, "behind OUTPUT_FORMAT"));
     string:name = raw next_name(src, lx);
-    if (raw str_eq(name, "binary") && s.opts.mode == LinkMode.Relocatable) {
+    s.script.has_format = true;
+    s.script.asks_binary = raw str_eq(name, "binary");
+    if (s.script.asks_binary && s.opts.mode == LinkMode.Relocatable) {
         drop lex_fail(s, lx, SCR_BAD_FORMAT, "binary with -r");
-    } else if (raw str_eq(name, "binary")) {
-        s.opts.oformat_binary = true;
-        s.opts.mode = LinkMode.FlatBinary;
-    } else if (!(raw str_eq(name, "elf64-x86-64"))) {
+    } else if (!s.script.asks_binary && !(raw str_eq(name, "elf64-x86-64"))) {
         drop lex_fail(s, lx, SCR_BAD_FORMAT, name);
     }
     while (raw accept(src, lx, 44u8)) unbounded { discard(raw next_name(src, lx)); }
@@ -946,7 +948,68 @@ func:read_format = NIL(Session->:s, string:src, Lex->:lx) never fails {
     pass NIL;
 };
 
-// INPUT(...) and GROUP(...): files that are read after those of the command line.
+// TARGET(name): what the next inputs are, as if -b said it here. In a -T script it's also the
+// format of the output if nothing else says so.
+func:read_target = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    string:name = raw bracketed_name(s, src, lx, "TARGET");
+    s.script.as_data = raw str_eq(name, "binary");
+    if (!s.script.as_data && !(raw str_eq(name, "elf64-x86-64")) && !(raw str_eq(name, "default"))) {
+        drop lex_fail(s, lx, SCR_BAD_FORMAT, name);
+    }
+    if (s.script.reading == NONE) { pass NIL; }
+    s.opts.formats = s.opts.formats + 1i64;
+    s.input_format = s.opts.formats;
+    if (!s.script.has_format) { s.script.asks_binary = s.script.as_data; }
+    pass NIL;
+};
+
+// VERSION { ... }, which has in it what a version script has.
+func:read_version = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    if (!(raw expect(s, src, lx, 123u8, "behind VERSION"))) { pass NIL; }
+    int64:begun = lx.pos;
+    lx.pos = raw read_version_command(s, src, begun, lx.file);
+    if (lx.pos < begun) { lx.bad = true; pass NIL; }
+    for (int64:i in begun...lx.pos) {
+        if (src.ptr[i] == 10u8) { lx.line = lx.line + 1i64; }
+    }
+    pass NIL;
+};
+
+// Note a file that a -T script names, for input/script_inputs.npk.
+func:add_script_input = NIL(Session->:s, Lex->:lx, string:name, bool:as_needed, bool:is_first) never fails {
+    if (lx.bad || s.script.reading == NONE) { pass NIL; }
+    ScriptInput:f = ScriptInput{
+        arg: s.opts.scripts[s.script.reading].like, file: lx.file, script: s.script.reading,
+        place: s.script.pats.count * 2i64, is_first: is_first
+    };
+    int64:from = 0i64;
+    if (raw str_starts(name, "-l:")) {
+        f.arg.kind = InputArgKind.ArgLibFile;
+        from = 3i64;
+    } else if (raw str_starts(name, "-l")) {
+        f.arg.kind = InputArgKind.ArgLib;
+        from = 2i64;
+    }
+    f.arg.value = raw intern_str(s, raw str_slice_safe(name, from, name.len));
+    f.arg.as_needed = f.arg.as_needed || as_needed;
+    f.arg.is_data = s.script.as_data;
+    f.arg.format = s.input_format;
+    drop list_push(@s.script.inputs, f);
+    pass NIL;
+};
+
+// STARTUP(file): the first of all inputs. When a script among them is read, it's too late for that.
+func:read_startup = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    string:name = raw bracketed_name(s, src, lx, "STARTUP");
+    if (s.script.reading == NONE) { drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, "STARTUP in a script among the inputs"); }
+    for (int64:i in 0i64...s.script.inputs.count) {
+        if (s.script.inputs[i].is_first) { drop syntax(s, lx, "a second STARTUP"); }
+    }
+    drop add_script_input(s, lx, name, false, true);
+    pass NIL;
+};
+
+// INPUT(...) and GROUP(...): files that are read at the place of the script.
 func:read_inputs = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_needed, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NIL; }
     discard(raw expect(s, src, lx, 40u8, string_concat("behind ", whose)));
@@ -956,23 +1019,7 @@ func:read_inputs = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_
         if (raw str_eq(t, ")")) { break; }
         if (raw str_eq(t, ",")) { continue; }
         if (raw str_eq(t, "AS_NEEDED")) { drop read_inputs(s, src, lx, t, true, depth - 1i64); continue; }
-        InputArg:arg = InputArg{
-            kind: InputArgKind.ArgPath, value: NO_STR, as_needed: as_needed, whole_archive: false,
-            bstatic: false, in_lib: false, is_data: false, pos: s.opts.inputs.count + 1i64
-        };
-        if (raw str_starts(t, "-l:")) {
-            arg.kind = InputArgKind.ArgLibFile;
-            arg.value = raw intern_str(s, raw str_slice_safe(t, 3i64, t.len));
-        } else if (raw str_starts(t, "-l")) {
-            arg.kind = InputArgKind.ArgLib;
-            arg.value = raw intern_str(s, raw str_slice_safe(t, 2i64, t.len));
-        } else {
-            // What isn't there is reported when the inputs are read.
-            string:path = raw resolve_script_file(s, raw str_text(s, lx.file), t);
-            arg.value = raw intern_str(s, t);
-            if (path.len > 0i64) { arg.value = raw intern_str(s, path); }
-        }
-        drop list_push(@s.opts.inputs, arg);
+        drop add_script_input(s, lx, t, as_needed, false);
     }
     pass NIL;
 };
@@ -1023,6 +1070,10 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
         pass true;
     }
     if (raw str_eq(word, "OUTPUT_FORMAT")) { drop read_format(s, src, lx); pass true; }
+    if (raw str_eq(word, "TARGET")) { drop read_target(s, src, lx); pass true; }
+    if (raw str_eq(word, "STARTUP")) { drop read_startup(s, src, lx); pass true; }
+    if (raw str_eq(word, "VERSION")) { drop read_version(s, src, lx); pass true; }
+    if (raw str_eq(word, "FORCE_GROUP_ALLOCATION")) { s.opts.join_groups = true; pass true; }
     if (raw str_eq(word, "OUTPUT_ARCH")) {
         string:arch = raw bracketed_name(s, src, lx, word);
         if (!lx.bad && !(raw str_starts(arch, "i386")) && !(raw str_starts(arch, "x86"))) {
@@ -1063,7 +1114,7 @@ func:read_include = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64:ou
     string:name = raw next_name(src, lx);
     if (lx.bad) { pass NIL; }
     if (depth <= 0i64 || s.script_stack.count >= 16i64) { drop lex_fail(s, lx, SCR_DEPTH, name); pass NIL; }
-    string:path = raw resolve_script_file(s, raw str_text(s, lx.file), name);
+    string:path = raw resolve_script_file(s, raw str_text(s, lx.file), name, false);
     string:text = "";
     if (path.len == 0i64 || !(raw read_text_file(s, path, @text))) {
         drop lex_fail(s, lx, CLI_INPUT_READ, name);

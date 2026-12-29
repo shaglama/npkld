@@ -95,11 +95,11 @@ pub func:resolve_library = string(Session->:s, string:name, bool:is_exact_file, 
     pass "";
 };
 
-// The path of a file that a script names: beside the script, then in the -L
-// directories, then from here. Absolute names are those of the --sysroot if the
-// script is from there, and those with a `=` in front always are. Returns "" if
-// there's no such file.
-pub func:resolve_script_file = string(Session->:s, string:script_path, string:target) never fails {
+// The path of a file that a script names: from here, then in the -L directories. Beside the
+// script it's looked for before that if `beside_first` is true, and else at last. Absolute names
+// are those of the --sysroot if the script is from there, and those with a `=` in front always
+// are. Returns "" if there's no such file.
+pub func:resolve_script_file = string(Session->:s, string:script_path, string:target, bool:beside_first) never fails {
     if (raw str_starts(target, "=") || raw str_starts(target, "$SYSROOT")) {
         string:under = raw expand_sysroot(s, target);
         if (raw path_readable(under)) { pass under; }
@@ -114,11 +114,12 @@ pub func:resolve_script_file = string(Session->:s, string:script_path, string:ta
         pass "";
     }
     string:beside = raw path_join(raw path_dirname(script_path), target);
-    if (raw path_readable(beside)) { pass beside; }
+    if (beside_first && raw path_readable(beside)) { pass beside; }
+    if (raw path_readable(target)) { pass raw str_copy(target); }
     for (int64:i in 0i64...s.opts.lib_paths.count) {
         string:path = raw path_join(raw expand_sysroot(s, s.opts.lib_paths[i]), target);
         if (raw path_readable(path)) { pass path; }
     }
-    if (raw path_readable(target)) { pass raw str_copy(target); }
+    if (raw path_readable(beside)) { pass beside; }
     pass "";
 };

@@ -7,14 +7,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-UNITS = ROOT / "build/test_stage1_units"
-
 sys.path.insert(0, str(ROOT / "tests"))
 import tool_paths  # noqa: E402
-from tool_paths import python_with_jsonschema  # noqa: E402
+from tool_paths import python_with_jsonschema, unit_program  # noqa: E402
 
 NPKLD = Path(tool_paths.NPKLD)
 LLVM_BIN = Path(tool_paths.LLVM_BIN)
+UNITS = unit_program("tests/stage1/test_stage1_units.npk")
 
 
 def run(cmd, check=True, cwd=None):

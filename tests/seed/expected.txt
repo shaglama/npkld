@@ -1,1 +1,1 @@
-npkld seed: 25 def pairs, 8 range edges, gnu.hash 0x40080000000, align_up/tls, 43 reloc classes
+npkld seed: 25 def pairs, 8 range edges, gnu.hash 0x40080000000, align_up/tls, 52 reloc classes

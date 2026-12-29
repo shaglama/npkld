@@ -14,6 +14,7 @@ use "../../src/io/cursor.npk".*;
 use "../../src/driver/cli.npk".*;
 use "../../src/driver/search_paths.npk".*;
 use "../../src/input/archive.npk".*;
+use "../../src/resolve/cli_syms.npk".*;
 use "../../src/resolve/symtab.npk".*;
 use "../../src/resolve/exports.npk".*;
 use "../../src/resolve/gc_merge.npk".*;

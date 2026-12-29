@@ -20,6 +20,7 @@ use "../../src/driver/search_paths.npk".*;
 use "../../src/input/elf_reader.npk".*;
 use "../../src/input/eh_split.npk".*;
 use "../../src/input/linker_script.npk".*;
+use "../../src/input/layout_script.npk".*;
 use "../../src/input/archive.npk".*;
 use "../../src/input/version_script.npk".*;
 use "../../src/resolve/symtab.npk".*;
@@ -48,6 +49,8 @@ func:check_at03 = int32() never fails {
     {
         Session:s = raw session_init();
         List<string>:a = raw list_init::<string>(24i64);
+        // These two only for a linker that is called ld.lld.
+        drop push_lit(@a, "--no-mmap-output-file"); drop push_lit(@a, "--undefined-version");
         drop push_lit(@a, "--hash-style=gnu"); drop push_lit(@a, "--eh-frame-hdr");
         drop push_lit(@a, "-m"); drop push_lit(@a, "elf_x86_64");
         drop push_lit(@a, "-pie"); drop push_lit(@a, "-dynamic-linker");
@@ -126,6 +129,11 @@ func:check_at03 = int32() never fails {
     pass 0i32;
 };
 
+// What a script says that -T names, or false after an error.
+func:parsed = bool(Session->:s, string:text) never fails {
+    pass raw parse_layout_script(s, "test.ld", text);
+};
+
 // AT-06: Implicit scripts (Ubuntu libc.so & libm.so) + -T script parsing + refused commands.
 func:check_at06 = int32() never fails {
     {
@@ -145,20 +153,25 @@ func:check_at06 = int32() never fails {
         if (!(raw parse_implicit_script(@s, "/usr/lib/x86_64-linux-gnu/libm.so", libm_scr, false, @items))) { pass 66i32; }
         if (items.count != 2i64 || items[0i64].as_needed || !items[1i64].as_needed) { pass 67i32; }
     }
-    // -T script subset parsing
+    // A script for -T
     {
         Session:s = raw session_init();
         string:tscr = "ENTRY(_start)\nMEMORY { RAM (rwx) : ORIGIN = 0x100000, LENGTH = 4M }\nSECTIONS {\n  . = 0x100000;\n  .text : ALIGN(16) { KEEP(*(.text.boot)) *(.text*) } >RAM\n  .bss (NOLOAD) : { __bss_start = .; *(.bss*) __bss_end = .; } >RAM\n  /DISCARD/ : { *(.comment) }\n  ASSERT(__bss_end >= __bss_start, \"bad bss\")\n}\n";
-        if (!(raw parse_t_script(@s, "kern.ld", tscr))) { pass 68i32; }
-        if (!(raw str_eq_lit(@s, s.script_entry, "_start"))) { pass 69i32; }
-        if (s.scr_memories.count != 1i64 || s.scr_out_secs.count != 3i64) { pass 70i32; }
-        if (!s.scr_out_secs[1i64].is_noload || !s.scr_out_secs[2i64].is_discard) { pass 71i32; }
+        if (!(raw parsed(@s, tscr))) { pass 68i32; }
+        if (!(raw str_eq_lit(@s, s.script.entry, "_start"))) { pass 69i32; }
+        if (s.script.memories.count != 1i64 || s.script.out_secs.count != 3i64) { pass 70i32; }
+        if (!s.script.out_secs[1i64].no_contents || !s.script.out_secs[2i64].thrown_out) { pass 71i32; }
+        if (!s.script.has_sections || !s.script.pats[0i64].keep || s.script.pats[1i64].keep) { pass 71i32; }
     }
-    // Refused -T commands by name: PHDRS, OVERLAY, INCLUDE, VERSION
-    {
+    // What isn't supported is refused by name.
+    string[7]:refused = [ "SECTIONS { OVERLAY : { .a { *(.a) } } }", "SECTIONS { .a : { *(.a) } } INSERT AFTER .text;",
+                          "VERSION { V1 { *; }; }", "NOCROSSREFS(.a .b)", "TARGET(elf64-x86-64)", "STARTUP(a.o)",
+                          "SECTIONS { .a : { ASCIZ \"text\" } }" ];
+    for (int64:i in 0i64...7i64) {
         Session:s = raw session_init();
-        if (raw parse_t_script(@s, "bad.ld", "PHDRS { text PT_LOAD; }")) { pass 72i32; }
-        if (s.diags.count == 0i64 || s.diags[0i64].code != SCR_UNSUPPORTED_CMD) { pass 73i32; }
+        if (raw parsed(@s, raw str_copy(refused[i]))) { pass 72i32; }
+        if (s.diags.count != 1i64) { pass 73i32; }
+        if (s.diags[0i64].code != SCR_UNSUPPORTED_CMD) { pass 73i32; }
     }
     pass 0i32;
 };

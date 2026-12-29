@@ -6,7 +6,7 @@
 // - .gnu.hash of "main" (2090499946) and exact bloom mask 0x0000040080000000,
 // - both ends of every range test (fits_i8..fits_u32),
 // - align_up and tls_tp_offset across domain bounds,
-// - relocation classification of all 43 numbers 0..42 (25 accepted, 16 refused, 2 reserved).
+// - relocation classification of all 52 numbers 0..51 (42 accepted, 8 refused, 2 reserved).
 //
 // Prints one line naming what was tested and exits 0; failures exit 81..99
 // (the seed's own codes, outside npkld's CLI exit-code contract).
@@ -164,7 +164,7 @@ func:main = int32(cstring[]:_~argv) {
     if (!(raw check_hash_align_tls())) { exit 83i32; }
     if (!(raw check_reloc_table())) { exit 84i32; }
     NioW:out = raw nio_stdout();
-    nio_line(@out, "npkld seed: 25 def pairs, 8 range edges, gnu.hash 0x40080000000, align_up/tls, 43 reloc classes") ?! E9;
+    nio_line(@out, "npkld seed: 25 def pairs, 8 range edges, gnu.hash 0x40080000000, align_up/tls, 52 reloc classes") ?! E9;
     nio_end(@out) ?! E9;
     exit 0i32;
 };

@@ -2,6 +2,7 @@
 """Stage 2 Gate Runner: AT-08, AT-09, AT-10, AT-11, AT-23 (plan doc 05 section 3)."""
 import itertools
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import tool_paths  # noqa: E402
 
 NPKLD = Path(tool_paths.NPKLD)
-AS_NEEDED_BIN = ROOT / "build/test_as_needed"
+AS_NEEDED_BIN = tool_paths.unit_program("tests/stage2/test_as_needed.npk")
 LLVM_BIN = Path(tool_paths.LLVM_BIN)
 CLANG = LLVM_BIN / "clang"
 LLD = LLVM_BIN / "ld.lld"
@@ -241,18 +242,21 @@ def test_at09(td: Path):
         ".text\n.globl _start\n.weak sh_weak\n_start:\n  call sh_used\n  lea sh_weak(%rip), %rax\n  ret\n",
         td / "an_caller.o",
     )
-    r = run([
-        str(AS_NEEDED_BIN), "-o", str(td / "dummy"), str(caller),
-        f"-L{lib_dir}", "--as-needed", "-lused", "-lunused", "-lweakonly", "--no-as-needed",
-        str(lib_noso), "-lnosoname",
-    ])
-    lines = r.stdout.strip().splitlines()
+    link = ["-o", str(td / "dummy"), str(caller),
+            f"-L{lib_dir}", "--as-needed", "-lused", "-lunused", "-lweakonly", "--no-as-needed",
+            str(lib_noso), "-lnosoname"]
+    lines = run([str(AS_NEEDED_BIN)] + link).stdout.strip().splitlines()
     assert "DSO libused.so.1 needed=1" in lines, lines
     assert "DSO libunused.so.1 needed=0" in lines, lines
     assert "DSO libweakonly.so.1 needed=0" in lines, lines
     # Direct path without SONAME keeps path as written; via -l reduces to basename!
     assert f"DSO {lib_noso} needed=1" in lines, lines
     assert "DSO libnosoname.so needed=1" in lines, lines
+    # The output says the same.
+    run([str(NPKLD)] + link)
+    dynamic = run(["readelf", "-dW", str(td / "dummy")]).stdout
+    needed = re.findall(r"\(NEEDED\).*\[(.*)\]", dynamic)
+    assert needed == ["libused.so.1", str(lib_noso), "libnosoname.so"], needed
 
     print("AT-09 pass: cyclic archives, 6 weak/strong/archive orders, single extraction, --as-needed, no-SONAME")
 

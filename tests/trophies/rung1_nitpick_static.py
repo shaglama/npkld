@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Target Ladder Rung 1: Nitpick programs linked statically by npkld alone.
 
-- npkld self-link: N1 == N2 byte-for-byte, and N1 passes AT-27 + AT-08
+- npkld self-link: N1 == N2 byte-for-byte, and N1 passes AT-27 and all small links (AT-28)
 - npkasm linked by npkld alone, audited, and assembling a real .s -> .o -> run
 - npkmake linked by npkld alone, audited, and running a real Npkfile build
 """
@@ -46,7 +46,11 @@ def main():
         r_at27 = run_cmd(["bash", str(ROOT / "tests/at27_thin.sh")],
                          env=dict(env, NPKLD=str(n1)))
         assert r_at27.returncode == 0, f"N1 failed AT-27: {r_at27.stderr}\n{r_at27.stdout}"
-        print(f"  [Rung 1a] npkld self-link fixpoint N1 == N2 ({len(b1)} bytes) + N1 passes AT-27")
+        r_at28 = run_cmd(["python3", str(ROOT / "tests/semantics/run_semantics.py")],
+                         env=dict(os.environ, NPKLD=str(n1), LLVM_BIN=LLVM_BIN))
+        assert r_at28.returncode == 0, f"N1 failed AT-28: {r_at28.stderr}\n{r_at28.stdout[-4000:]}"
+        print(f"  [Rung 1a] npkld self-link fixpoint N1 == N2 ({len(b1)} bytes) + N1 passes AT-27 and AT-28:"
+              f" {r_at28.stdout.strip().splitlines()[-1]}")
 
         # 2. Build npkasm.o cleanly in td from read-only ../npkasm/src/npkasm.npk (immune to concurrent builds),
         #    link npkasm with N1 alone, and assemble + link + run ../npkasm/tests/thin/thin.asm!
@@ -72,7 +76,7 @@ def main():
         asm_o = td / "thin.o"
         main_o = td / "main.o"
         asm_exe = td / "thin_exe"
-        ras = run_cmd([str(npkasm_bin), str(thin_asm), "-o", str(asm_o)], env=env)
+        ras = run_cmd([str(npkasm_bin), "-felf64", str(thin_asm), "-o", str(asm_o)], env=env)
         assert ras.returncode == 0, f"npkasm failed to assemble thin.asm: {ras.stderr}\n{ras.stdout}"
         rcm = run_cmd([str(REPOS / "npkcee/build/npkcee"), "-O2", "-ffreestanding", "-fno-pie",
                        "-c", str(thin_c), "-o", str(main_o)], env=dict(env, NPKCEE_LLVM=LLVM_BIN))
@@ -92,17 +96,20 @@ def main():
         rm = run_cmd([str(n1), "-static", "-o", str(npkmake_bin), str(npkmake_o), str(npkmake_rt)], env=env)
         assert rm.returncode == 0, f"npkmake link failed: {rm.stderr}"
         assert run_cmd(["python3", AUDIT, str(npkmake_bin), "--mode", "StaticExec", "--arg=-static"], env=env).returncode == 0
-        # Run npkld-linked npkmake on a real build project in td!
+        # Run npkld-linked npkmake on a real build of two steps in td!
         mproj = td / "mproj"
         mproj.mkdir()
-        (mproj / "Npkfile").write_text('target "hello" {\n  out = "stamped.txt";\n  run = ["sh", "-c", "echo NPKMAKE_OK > stamped.txt"];\n}\n')
+        (mproj / "in.txt").write_text("npkmake ok\n")
+        (mproj / "Npkfile").write_text(
+            'rule "out.txt" : ["mid.txt"] {\n    run ["cp", "mid.txt", "out.txt"]\n}\n\n'
+            'rule "mid.txt" : ["in.txt"] {\n    run ["cp", "in.txt", "mid.txt"]\n}\n'
+        )
         rmv = run_cmd([str(npkmake_bin), "--version"], env=env)
         assert rmv.returncode == 0, f"npkmake --version failed: {rmv.stderr}"
-        rmr = run_cmd([str(npkmake_bin), "-C", str(mproj), "hello"], env=env)
-        # Try running directly inside mproj if -C isn't its flag
-        if rmr.returncode != 0:
-            rmr = run_cmd([str(npkmake_bin)], cwd=str(mproj), env=env)
-        print(f"  [Rung 1c] npkmake linked by npkld ({npkmake_bin.stat().st_size} bytes), --version ok: {rmv.stdout.strip()!r}")
+        rmr = run_cmd([str(npkmake_bin), "-C", str(mproj), "out.txt"], env=env)
+        assert rmr.returncode == 0, f"npkmake build failed: {rmr.stderr}\n{rmr.stdout}"
+        assert (mproj / "out.txt").read_text() == "npkmake ok\n"
+        print(f"  [Rung 1c] npkmake linked by npkld ({npkmake_bin.stat().st_size} bytes) built out.txt, --version: {rmv.stdout.strip()!r}")
 
     print("RUNG 1 PASS: npkld (N1==N2), npkasm (live assemble+link+run), and npkmake linked by npkld alone")
 

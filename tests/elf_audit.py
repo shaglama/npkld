@@ -512,7 +512,7 @@ def check_relro(elf: ElfFile, zf: dict) -> dict:
                 findings.append(".got.plt not inside PT_GNU_RELRO under -z now")
             elif (not zf["bind_now"]) and in_relro:
                 findings.append(".got.plt inside PT_GNU_RELRO under -z lazy")
-        elif nm in (".data", ".bss"):
+        elif nm in (".data", ".bss") and not sh["sh_flags"] & SHF_TLS:
             examined += 1
             lo = sh["sh_addr"] >> 12
             hi = (sh["sh_addr"] + sh["sh_size"] - 1) >> 12

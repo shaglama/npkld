@@ -4,9 +4,9 @@
 #   .github/ci/setup-tools.sh
 #
 # LLVM and a few other packages come from Ubuntu's archive, and the Nitpick compiler is built
-# from source in .nitpick/, unless the cache had it. The programs of LLVM, the compiler's code
-# and the compiler itself have to have the checksums in tests/tools.toml and pins.env, wherever
-# they came from. With NPKLD_CI_SKIP_APT=1 nothing is installed, for a trial without root.
+# from source in .nitpick/, unless the cache had it. LLVM's packages and programs, the compiler's
+# code and the compiler itself have to have the checksums in tests/tools.toml and pins.env,
+# wherever they came from. With NPKLD_CI_SKIP_APT=1 nothing is installed, for a trial without root.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 . scripts/pins.sh # pin, die, sha256_of
@@ -15,14 +15,24 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 export LLVM_BIN=/usr/lib/llvm-20/bin
 
 if [ "${NPKLD_CI_SKIP_APT:-0}" != 1 ]; then
-    packages=()
-    for name in $LLVM_PACKAGES; do packages+=("$name=$LLVM_PACKAGE_VERSION"); done
+    debs=$(mktemp -d)
+    names=() files=()
+    while IFS=: read -r name want; do
+        file="$debs/${name}_${LLVM_PACKAGE_VERSION}_amd64.deb"
+        curl --fail --silent --show-error --location --retry 5 --retry-all-errors -o "$file" "$LLVM_POOL/${file##*/}"
+        got=$(sha256_of "$file")
+        [ "$got" = "$want" ] || die "${file##*/} has digest $got, and $want is pinned"
+        names+=("$name=1:$LLVM_PACKAGE_VERSION")
+        files+=("$file")
+    done <<<"$LLVM_PACKAGES"
     # shellcheck disable=SC2206 # a list of words
-    packages+=($OTHER_PACKAGES)
-    echo "installing ${packages[*]}"
+    names+=($OTHER_PACKAGES)
+    echo "installing ${names[*]}"
     sudo apt-get update -qq
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends --allow-downgrades \
-        "${packages[@]}" >/dev/null
+        "${names[@]}" >/dev/null
+    # What these depend on is there now. The files themselves replace what the runner prefers.
+    sudo dpkg --install "${files[@]}" >/dev/null
 fi
 
 for name in ld.lld llc opt clang llvm-as llvm-dwarfdump; do

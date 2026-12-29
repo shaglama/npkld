@@ -308,8 +308,8 @@ pub func:version_rule = int64(Session->:s, int64:exact, string:name) never fails
 
 // For every interned string the last rule that has just this name, or -1.
 pub func:exact_version_rules = List<int64>(Session->:s) never fails {
-    List<int64>:exact = raw list_init::<int64>(s.strings.count);
-    for (int64:i in 0i64...s.strings.count) { drop list_push(@exact, 0i64 - 1i64); }
+    List<int64>:exact = raw list_init::<int64>(s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@exact, 0i64 - 1i64); }
     for (int64:i in 0i64...s.ver_rules.count) {
         if (s.ver_rules[i].is_exact) { exact[s.ver_rules[i].pattern.i] = i; }
     }

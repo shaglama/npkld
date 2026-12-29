@@ -16,6 +16,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
 use "./reloc_view.npk".*;
 
 // DWARF EH pointer encoding constants.
@@ -327,8 +328,8 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 }
             }
 
-            int64:fid_i = s.eh_fdes.count + 1i64;
-            drop list_push(@s.eh_fdes, EhFde{
+            int64:fid_i = s.eh_fdes.len + 1i64;
+                    s.eh_fdes = raw table_push::<EhFde>(@s.fde_map, EhFde{
                 id: FdeId{ i: fid_i }, sec: sec_id, offset: rec_start, length: total_len,
                 is_64bit_len: is64, first_rel: first_rel, rel_count: rel_count,
                 cie_idx: found_cie, target_sec: tsec, target_off: toff,
@@ -361,14 +362,14 @@ pub func:is_eh_frame = bool(Session->:s, InputSec->:sec) never fails {
 // True if .eh_frame is written record by record. Otherwise its input sections
 // are copied like any others.
 func:eh_is_compact = bool(Session->:s) never fails {
-    pass !s.eh_fallback_raw && s.eh_fdes.count > 0i64;
+    pass !s.eh_fallback_raw && s.eh_fdes.len > 0i64;
 };
 
 // Split all kept .eh_frame input sections across all loaded object files.
 pub func:split_all_eh_frames = bool(Session->:s) never fails {
     bool:ok = true;
     List<int64>:found = raw list_init::<int64>(16i64);
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
         if (!(raw is_eh_frame(s, sec))) { continue; }

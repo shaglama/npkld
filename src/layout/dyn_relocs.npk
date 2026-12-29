@@ -70,10 +70,10 @@ func:table_pos = int64(Session->:s, Made:which) never fails {
 
 // Write the tables. The relocations of the sections must have been applied.
 pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
-    List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.count + 1i64);
+    List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.len + 1i64);
     int64:plt_pos = raw table_pos(s, Made.RelaPlt);
     int64:iplt_pos = raw table_pos(s, Made.RelaIplt);
-    for (int64:i in 0i64...s.dyn_relocs.count) {
+    for (int64:i in 0i64...s.dyn_relocs.len) {
         DynReloc->:dr = @s.dyn_relocs[i];
         pick (dr.table) {
             (DynTable.RelaDyn)  { drop list_push(@order, SortItem{ key: raw target_vaddr(s, dr), val: i }); },

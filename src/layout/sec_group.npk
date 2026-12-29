@@ -13,6 +13,7 @@ use "../resolve/intern.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/sort.npk".*;
+use "../io/region.npk".*;
 
 // --- names -------------------------------------------------------------------
 
@@ -232,7 +233,7 @@ pub func:choose_pool = bool(Session->:s, int64:si) never fails {
         pass false;
     }
     InputSec:made = raw no_input_sec();
-    made.id = SecId{ i: s.input_secs.count + 1i64 };
+    made.id = SecId{ i: s.input_secs.len + 1i64 };
     made.name = sec.name;
     made.sh_type = sec.sh_type;
     made.sh_flags = sec.sh_flags & kind;
@@ -242,7 +243,7 @@ pub func:choose_pool = bool(Session->:s, int64:si) never fails {
     made.live = true;
     made.out_sec = sec.out_sec;
     drop list_push(@s.pools, made.id);
-    drop list_push(@s.input_secs, made);
+    s.input_secs = raw table_push::<InputSec>(@s.sec_map, made);
     s.input_secs[si].pool = made.id;
     pass true;
 };
@@ -328,7 +329,7 @@ pub func:renumber_out_secs = List<OutSecId>(Session->:s, List<int64>->:order) ne
     }
     s.out_secs = move(sorted);
     for (int64:i in 0i64...s.out_secs.count) { drop enter_name(s, s.out_secs[i].id); }
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         OutSecId:was = s.input_secs[i].out_sec;
         if (was.i > 0i64) { s.input_secs[i].out_sec = new_id[was.i]; }
     }
@@ -371,7 +372,7 @@ func:sort_by_priority = NIL(Session->:s, OutSecId:id) never fails {
 func:list_members = NIL(Session->:s) never fails {
     int64:n = 0i64;
     for (int64:i in 0i64...s.out_secs.count) { s.out_secs[i].member_count = 0i64; }
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.out_sec.i <= 0i64 || sec.body == SecBody.Pieces) { continue; }
         OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
@@ -387,7 +388,7 @@ func:list_members = NIL(Session->:s) never fails {
     drop list_clear(@s.members);
     drop list_reserve(@s.members, n);
     for (int64:i in 0i64...n) { drop list_push(@s.members, 0i64); }
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.out_sec.i <= 0i64 || sec.body == SecBody.Pieces) { continue; }
         OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
@@ -441,7 +442,7 @@ func:place_members = bool(Session->:s) never fails {
 
 // The standard layout, without a linker script. False after an error.
 pub func:group_sections = bool(Session->:s) never fails {
-    int64:n = s.input_secs.count; // the pools come behind
+    int64:n = s.input_secs.len; // the pools come behind
     for (int64:i in 0i64...n) {
         if (!(raw goes_out(s, @s.input_secs[i]))) { continue; }
         StrId:name = raw standard_name(s, @s.input_secs[i]);

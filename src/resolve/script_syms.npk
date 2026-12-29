@@ -44,8 +44,8 @@ func:is_dot = bool(Session->:s, ScrItem->:it) never fails {
 pub func:seed_script_refs = NIL(Session->:s) never fails {
     if (!s.script.given) { pass NIL; }
     List<StrId>:names = raw list_init::<StrId>(16i64);
-    List<bool>:own = raw list_init::<bool>(s.strings.count + 1i64);
-    for (int64:i in 0i64...s.strings.count) { drop list_push(@own, false); }
+    List<bool>:own = raw list_init::<bool>(s.strings.len + 1i64);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@own, false); }
     for (int64:i in 0i64...s.script.items.count) {
         ScrItem:it = s.script.items[i];
         if (it.kind == ScrItemKind.ItemAssign && !it.provide) { own[it.name.i] = true; }

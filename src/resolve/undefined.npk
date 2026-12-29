@@ -38,8 +38,8 @@ pub func:report_undefined = NIL(Session->:s) never fails {
     // Chain the uses of each symbol, and note the first use of every one.
     List<int64>:next = raw list_init::<int64>(n);
     for (int64:i in 0i64...n) { drop list_push(@next, none); }
-    List<int64>:last = raw list_init::<int64>(s.symbols.count + 1i64);
-    for (int64:i in 0i64...(s.symbols.count + 1i64)) { drop list_push(@last, none); }
+    List<int64>:last = raw list_init::<int64>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...(s.symbols.len + 1i64)) { drop list_push(@last, none); }
     List<int64>:firsts = raw list_init::<int64>(16i64);
     for (int64:i in 0i64...n) {
         int64:sym = s.undef_uses[i].sym.i;
@@ -74,8 +74,8 @@ pub func:report_undefined = NIL(Session->:s) never fails {
 // --- shared libraries --------------------------------------------------------
 
 func:flags_by_name = List<bool>(Session->:s) never fails {
-    List<bool>:flags = raw list_init::<bool>(s.strings.count + 1i64);
-    for (int64:i in 0i64...s.strings.count) { drop list_push(@flags, false); }
+    List<bool>:flags = raw list_init::<bool>(s.strings.len + 1i64);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@flags, false); }
     pass move(flags);
 };
 

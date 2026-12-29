@@ -155,7 +155,7 @@ def report_with_odd_names(t):
 def out_of_memory(t):
     """Running out of memory is reported, with exit code 3."""
     t.obj("a.c", MAIN)
-    r = t.command(["bash", "-c", f"ulimit -v 100000; exec {t.ld_path} -e main -o out a.o"])
+    r = t.command(["bash", "-c", f"ulimit -v 40000; exec {t.ld_path} -e main -o out a.o"])
     expect(r.rc, 3, "exit code")
     expect_in("NPKLD-GEN-001", r.err)
     expect_in("out of memory", r.err)

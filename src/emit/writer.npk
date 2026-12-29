@@ -62,7 +62,7 @@ func:copy_pieces = NIL(Session->:s, uint8[]:img, InputSec->:sec) never fails {
 };
 
 func:copy_sections = NIL(Session->:s, uint8[]:img) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || sec.file.i <= 0i64 || sec.out_sec.i <= 0i64) { continue; }
         if (sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { continue; }
@@ -212,7 +212,8 @@ func:entry_address = uint64(Session->:s) never fails {
     if (raw parse_number(s.opts.entry, @number)) { pass number; }
     if (s.opts.mode == LinkMode.SharedDso && !s.opts.entry_given) { pass 0u64; }
     discard(raw diag_simple(s, LAY_NO_ENTRY, s.opts.entry));
-    OutSecId:text = s.strings[(raw intern_str(s, ".text")).i].out;
+    StrId:text_name = raw intern_str(s, ".text");
+    OutSecId:text = s.strings[text_name.i].out;
     if (text.i > 0i64) { pass s.out_secs[text.i - 1i64].vaddr; }
     for (int64:i in 0i64...s.out_secs.count) {
         if ((s.out_secs[i].sh_flags & SHF_EXECINSTR) != 0u64) { pass s.out_secs[i].vaddr; }
@@ -222,7 +223,7 @@ func:entry_address = uint64(Session->:s) never fails {
 
 // Unique symbols and IFUNCs are GNU extensions, and the file says so.
 func:has_gnu_symbols = bool(Session->:s) never fails {
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];
         if (g.def == DefKind.None || g.def == DefKind.SharedDef) { continue; }
         if (g.is_unique || g.def_type == STT_GNU_IFUNC) { pass true; }

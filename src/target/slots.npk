@@ -12,9 +12,10 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../layout/made_secs.npk".*;
+use "../io/region.npk".*;
 
 pub func:add_dyn_reloc = NIL(Session->:s, DynReloc:dr) never fails {
-    drop list_push(@s.dyn_relocs, dr);
+    s.dyn_relocs = raw table_push::<DynReloc>(@s.dynrel_map, dr);
     pick (dr.table) {
         (DynTable.RelaDyn)  { s.slot_plan.rela_dyn_count = s.slot_plan.rela_dyn_count + 1i64; },
         (DynTable.RelaPlt)  { s.slot_plan.rela_plt_count = s.slot_plan.rela_plt_count + 1i64; },

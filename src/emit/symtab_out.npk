@@ -154,24 +154,24 @@ pub struct:SymtabPlace = {
 // Append the symbol table to the image, and enter its names in `names`.
 pub func:emit_symtab = SymtabPlace(Session->:s, StrTable->:names) never fails {
     // Room for every symbol there could be. What stays empty is given back.
-    int64:most = s.input_syms.count + s.symbols.count + 1i64;
+    int64:most = s.input_syms.len + s.symbols.len + 1i64;
     int64:used = s.img_map.used;
     int64:first = (used + 7i64) & (~7i64);
     if (!(raw region_grow(@s.img_map, (first - used) + (most * 24i64)))) { !!! HeapOom; }
-    SymtabOut:o = SymtabOut{ first: first, count: 1i64, listed: raw list_init::<bool>(s.symbols.count + 1i64) };
-    for (int64:i in 0i64...s.symbols.count) { drop list_push(@o.listed, false); }
+    SymtabOut:o = SymtabOut{ first: first, count: 1i64, listed: raw list_init::<bool>(s.symbols.len + 1i64) };
+    for (int64:i in 0i64...s.symbols.len) { drop list_push(@o.listed, false); }
 
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         if (s.symbols[i].def_file.i > 0i64) { continue; }
         if (raw is_listed_private(s, @s.symbols[i])) { drop put_global(s, @o, names, i, true); }
     }
     for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, names, fi); }
     // What --defsym put in a file's section isn't among the file's symbols.
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         if (!o.listed[i] && (raw is_listed_private(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, true); }
     }
     int64:locals = o.count;
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         if (!o.listed[i] && (raw is_listed_global(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, false); }
     }
     s.img_map.used = first + (o.count * 24i64);

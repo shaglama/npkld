@@ -138,7 +138,7 @@ pub func:apply_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
 pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
     bool:ok = true;
     uint64:got_base = raw got_base_vaddr(s);
-    for (int64:si in 0i64...s.input_secs.count) {
+    for (int64:si in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64 || sec.out_sec.i == 0i64 ||
             (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_type == SHT_NOBITS) {
@@ -209,7 +209,7 @@ func:apply_debug_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri
 // Apply the relocations of the sections that aren't loaded.
 pub func:apply_debug_relocs = bool(Session->:s, uint8[]:img) never fails {
     bool:ok = true;
-    for (int64:si in 0i64...s.input_secs.count) {
+    for (int64:si in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64 || sec.out_sec.i == 0i64 ||
             (sec.sh_flags & SHF_ALLOC) != 0u64 || sec.sh_type == SHT_NOBITS) {

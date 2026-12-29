@@ -239,7 +239,7 @@ func:main = int32(cstring[]:argv) {
             }
             NioW:out = raw nio_stdout();
             string:line = string_concat("cies=", int_to_string(s.eh_cies.count));
-            line = string_concat(line, string_concat(" fdes=", int_to_string(s.eh_fdes.count)));
+            line = string_concat(line, string_concat(" fdes=", int_to_string(s.eh_fdes.len)));
             line = string_concat(line, string_concat(" fallback=", is (s.eh_fallback_raw) : "1" : "0"));
             nio_line(@out, line) ?! E9;
             nio_end(@out) ?! E9;

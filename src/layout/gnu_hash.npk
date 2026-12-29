@@ -79,7 +79,7 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
 
     bool:is_static_pie = (s.opts.mode == LinkMode.StaticPie);
     if (!is_static_pie) {
-        for (int64:i in 0i64...s.symbols.count) {
+        for (int64:i in 0i64...s.symbols.len) {
             Symbol:gs = s.symbols[i];
             // Skip symbols from discarded sections (GC'd).
             if (gs.def_sec.i > 0i64 && gs.def != DefKind.SharedDef && !gs.needs_copy) {

@@ -12,6 +12,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
 
 // In the order of add_made_sections.
 #[derive(Copy)]
@@ -43,7 +44,7 @@ pub enum:Made = {
 func:add_made = NIL(Session->:s, string:name, uint32:sh_type, uint64:flags,
                     uint64:align, uint64:entsize) never fails {
     InputSec:sec = raw no_input_sec();
-    sec.id = SecId{ i: s.input_secs.count + 1i64 };
+    sec.id = SecId{ i: s.input_secs.len + 1i64 };
     sec.name = raw intern_str(s, name);
     sec.sh_type = sh_type;
     sec.sh_flags = SHF_ALLOC | flags;
@@ -52,14 +53,14 @@ func:add_made = NIL(Session->:s, string:name, uint32:sh_type, uint64:flags,
     sec.body = SecBody.FromLinker;
     sec.live = true;
     sec.discarded = true; // until it has a size
-    drop list_push(@s.input_secs, sec);
+    s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
     pass NIL;
 };
 
 pub func:add_made_sections = NIL(Session->:s) never fails {
     uint64:w = SHF_WRITE;
     uint64:x = SHF_EXECINSTR;
-    s.first_made = s.input_secs.count;
+    s.first_made = s.input_secs.len;
     drop add_made(s, ".interp",            SHT_PROGBITS,    0u64, 1u64,  0u64);
     drop add_made(s, ".note.gnu.property", SHT_NOTE,        0u64, 8u64,  0u64);
     drop add_made(s, ".note.gnu.build-id", SHT_NOTE,        0u64, 4u64,  0u64);

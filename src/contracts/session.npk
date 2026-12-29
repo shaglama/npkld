@@ -199,7 +199,6 @@ pub struct:Options = {
 pub struct:StrEntry = {
     int64:off;
     int64:len;
-    uint64:hash;
     SymId:sym;           // the global symbol of this name, or NO_SYM
     GroupId:group;       // the COMDAT group kept under this signature, or NO_GROUP
     int64:cand;          // the first archive member that defines it (index in
@@ -256,8 +255,9 @@ pub struct:Session = {
     Options:opts;
     // Flat string pool (1-based StrId; index 0 is empty string sentinel)
     Region:str_map;
-    List<StrEntry>:strings;
-    List<int64>:str_ht;        // open-addressing hash table: StrId.i (0 = empty)
+    Region:text_map;           // each of these tables has a region of its own,
+    StrEntry[]:strings;        // so it never moves (io/region.npk)
+    List<uint64>:str_ht;       // hash table of them: the low half of the hash << 32 | StrId.i, or 0
     // Every loaded file, mapped side by side; raw_bytes views what in_map holds.
     Region:in_map;
     uint8[]:raw_bytes;
@@ -267,13 +267,17 @@ pub struct:Session = {
     uint8[]:rel_state;
     // Linker IR tables
     List<InputFile>:files;
-    List<InputSec>:input_secs;
-    List<InputSym>:input_syms;
+    Region:sec_map;
+    InputSec[]:input_secs;
+    Region:isym_map;
+    InputSym[]:input_syms;
     List<ComdatGroup>:groups;
-    List<Piece>:pieces;        // of mergeable sections
+    Region:piece_map;
+    Piece[]:pieces;            // of mergeable sections
     List<SecId>:pools;         // the sections that those went to
     int64:first_made;          // where the linker's own begin in input_secs, or -1
-    List<Symbol>:symbols;
+    Region:sym_map;
+    Symbol[]:symbols;
     List<VersionedSym>:versioned;
     List<SymId>:wanted;        // symbols that an archive member may still define
     List<SymId>:synth_syms;    // the linker's own symbols
@@ -283,11 +287,13 @@ pub struct:Session = {
     List<Phdr>:phdrs;
     List<GotSlot>:got_slots;
     List<PltSlot>:plt_slots;
-    List<DynReloc>:dyn_relocs;
+    Region:dynrel_map;
+    DynReloc[]:dyn_relocs;
     List<SymId>:needy_syms;    // symbols with needs, in the order they first had any
     List<UndefUse>:undef_uses;
     List<EhCie>:eh_cies;
-    List<EhFde>:eh_fdes;
+    Region:fde_map;
+    EhFde[]:eh_fdes;
     bool:eh_fallback_raw;
     // Archives, shared versions, version scripts, and -T linker scripts
     List<Archive>:archives;
@@ -432,32 +438,39 @@ pub func:dyn_tables_empty = DynTables() pure never fails {
 };
 
 pub func:session_init = Session() never fails {
-    List<StrEntry>:strs = raw list_init::<StrEntry>(64i64);
+    // Shares of the address space. An eighth stays free for the lists.
+    int64:room = raw address_room();
+    Region:texts = raw region_reserve(room / 32i64);
     // Index 0 is the empty sentinel for NO_STR.
-    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64, sym: NO_SYM, group: NO_GROUP,
+    StrEntry[]:strs = raw table_push::<StrEntry>(@texts, StrEntry{ off: 0i64, len: 0i64, sym: NO_SYM, group: NO_GROUP,
                                     cand: 0i64 - 1i64, out: NO_OUT_SEC });
-    List<int64>:sht = raw list_init::<int64>(256i64);
-    for (int64:i in 0i64...256i64) { drop list_push(@sht, 0i64); }
-    Region:inputs = raw region_reserve();
-    Region:states = raw region_reserve();
+    List<uint64>:sht = raw list_init::<uint64>(16384i64);
+    for (int64:i in 0i64...16384i64) { drop list_push(@sht, 0u64); }
+    Region:inputs = raw region_reserve(room / 4i64);
+    Region:states = raw region_reserve(room / 64i64);
     pass Session{
         opts: raw options_default(),
-        str_map: raw region_reserve(),
-        strings: move(strs),
+        str_map: raw region_reserve(room / 16i64),
+        text_map: texts,
+        strings: strs,
         str_ht: move(sht),
         in_map: inputs,
         raw_bytes: raw region_view(inputs),
-        img_map: raw region_reserve(),
+        img_map: raw region_reserve(room / 4i64),
         rel_map: states,
         rel_state: raw region_view(states),
         files: raw list_init::<InputFile>(16i64),
-        input_secs: raw list_init::<InputSec>(64i64),
-        input_syms: raw list_init::<InputSym>(128i64),
+        sec_map: raw region_reserve(room / 16i64),
+        input_secs: raw no_table::<InputSec>(),
+        isym_map: raw region_reserve(room / 32i64),
+        input_syms: raw no_table::<InputSym>(),
         groups: raw list_init::<ComdatGroup>(8i64),
-        pieces: raw list_init::<Piece>(16i64),
+        piece_map: raw region_reserve(room / 32i64),
+        pieces: raw no_table::<Piece>(),
         pools: raw list_init::<SecId>(8i64),
         first_made: 0i64 - 1i64,
-        symbols: raw list_init::<Symbol>(128i64),
+        sym_map: raw region_reserve(room / 32i64),
+        symbols: raw no_table::<Symbol>(),
         versioned: raw list_init::<VersionedSym>(4i64),
         wanted: raw list_init::<SymId>(16i64),
         synth_syms: raw list_init::<SymId>(16i64),
@@ -467,11 +480,13 @@ pub func:session_init = Session() never fails {
         phdrs: raw list_init::<Phdr>(16i64),
         got_slots: raw list_init::<GotSlot>(16i64),
         plt_slots: raw list_init::<PltSlot>(16i64),
-        dyn_relocs: raw list_init::<DynReloc>(16i64),
+        dynrel_map: raw region_reserve(room / 32i64),
+        dyn_relocs: raw no_table::<DynReloc>(),
         needy_syms: raw list_init::<SymId>(16i64),
         undef_uses: raw list_init::<UndefUse>(8i64),
         eh_cies: raw list_init::<EhCie>(8i64),
-        eh_fdes: raw list_init::<EhFde>(16i64),
+        fde_map: raw region_reserve(room / 32i64),
+        eh_fdes: raw no_table::<EhFde>(),
         eh_fallback_raw: false,
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),

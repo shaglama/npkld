@@ -11,7 +11,7 @@ pub struct:TextBuf = {
 };
 
 pub func:text_new = TextBuf() never fails {
-    pass TextBuf{ mem: raw region_reserve() };
+    pass TextBuf{ mem: raw region_reserve((raw address_room()) / 4i64) };
 };
 
 // Room for `n` more bytes. Returns the offset of the first.

@@ -314,13 +314,13 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
 // tables, slots and stubs are far below the 1 MiB it starts with.
 func:image_bound = uint64(Session->:s) never fails {
     uint64:n = 1048576u64;
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
             n = n +% sec.sh_size +% sec.sh_addralign;
         }
     }
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];
         if (g.def == DefKind.SharedDef && g.def_type == STT_OBJECT) {
             n = n +% g.def_size +% g.def_align;
@@ -354,7 +354,7 @@ pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
     s.slot_plan.allow_got_relax = !s.opts.no_relax &&
                                   (s.script.given || (raw image_bound(s)) < (raw x86_64_target()).relax_max_img);
     bool:ok = true;
-    for (int64:si in 0i64...s.input_secs.count) {
+    for (int64:si in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[si];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64 ||
             sec.sh_type == SHT_NOBITS || sec.body == SecBody.Records) {
@@ -368,7 +368,7 @@ pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
         if (!c.live || s.input_secs[c.sec.i - 1i64].body != SecBody.Records) { continue; }
         if (!(raw scan_range(s, c.sec, c.first_rel, c.rel_count, c.offset, c.offset + c.length))) { ok = false; }
     }
-    for (int64:i in 0i64...s.eh_fdes.count) {
+    for (int64:i in 0i64...s.eh_fdes.len) {
         EhFde:f = s.eh_fdes[i];
         if (!f.live || s.input_secs[f.sec.i - 1i64].body != SecBody.Records) { continue; }
         if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + f.length))) { ok = false; }

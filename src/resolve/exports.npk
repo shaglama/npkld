@@ -21,7 +21,7 @@ use "../input/version_script.npk".*;
 // section 2.2).
 pub func:check_archive_backrefs = NIL(Session->:s) never fails {
     if (!s.opts.warn_backrefs) { pass NIL; }
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (g.def_file.i <= 0i64 || g.first_ref_file.i <= 0i64) { continue; }
         InputFile:user = s.files[g.first_ref_file.i - 1i64];
@@ -59,15 +59,15 @@ pub func:check_archive_duplicates = NIL(Session->:s) never fails {
 
 // Which symbols the dynamic list and --export-dynamic-symbol name.
 func:listed_symbols = List<bool>(Session->:s) never fails {
-    List<bool>:listed = raw list_init::<bool>(s.symbols.count + 1i64);
-    for (int64:i in 0i64...(s.symbols.count + 1i64)) { drop list_push(@listed, false); }
+    List<bool>:listed = raw list_init::<bool>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...(s.symbols.len + 1i64)) { drop list_push(@listed, false); }
     for (int64:r in 0i64...s.export_rules.count) {
         VerRule:rule = s.export_rules[r];
         if (rule.is_exact) {
             listed[(raw sym_find(s, rule.pattern)).i] = true;
             continue;
         }
-        for (int64:i in 0i64...s.symbols.count) {
+        for (int64:i in 0i64...s.symbols.len) {
             if (raw rule_matches(s, rule, raw sym_base_name(s, s.symbols[i].name))) { listed[i + 1i64] = true; }
         }
     }
@@ -120,7 +120,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
     List<bool>:excluded = raw excluded_archives(s);
     List<int64>:exact = raw exact_version_rules(s);
 
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (g.def == DefKind.None || g.def == DefKind.SharedDef) {
             s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT;
@@ -163,7 +163,7 @@ func:find_libraries_in_use = NIL(Session->:s) never fails {
     int64:undecided = 0i64;
     List<bool>:open = raw list_init::<bool>(s.files.count + 1i64);
     for (int64:i in 0i64...s.files.count) { drop list_push(@open, false); }
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         int64:lib = raw open_library(s, SymId{ i: i + 1i64 });
         if (lib < 0i64 || !(raw ref_has_strong(s.symbols[i].refs))) { continue; }
         if (raw ref_has_cli(s.symbols[i].refs)) { s.files[lib].needed = true; }
@@ -172,7 +172,7 @@ func:find_libraries_in_use = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.files.count) {
         if (open[i] && s.files[i].needed) { undecided = undecided - 1i64; }
     }
-    for (int64:si in 0i64...s.input_secs.count) {
+    for (int64:si in 0i64...s.input_secs.len) {
         if (undecided == 0i64) { break; }
         InputSec:sec = s.input_secs[si];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
@@ -201,7 +201,7 @@ pub func:finalize_as_needed = NIL(Session->:s) never fails {
         drop forget_unneeded_libraries(s);
         pass NIL;
     }
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         int64:lib = raw open_library(s, SymId{ i: i + 1i64 });
         if (lib >= 0i64 && (raw ref_has_strong(s.symbols[i].refs))) { s.files[lib].needed = true; }
     }
@@ -209,7 +209,7 @@ pub func:finalize_as_needed = NIL(Session->:s) never fails {
 
     // The loader looks up every name an object mentions, used or not: that's how
     // libstdc++ makes sure that it's new enough.
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];
         if (g.def != DefKind.None && g.def != DefKind.SharedDef) { continue; }
         if (g.preemptible && (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) != 0u8) { g.in_dynsym = true; }

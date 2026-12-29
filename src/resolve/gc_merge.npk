@@ -53,15 +53,15 @@ func:described_by = SecId(Session->:s, int64:fde) never fails {
 };
 
 func:build_graph = Graph(Session->:s) never fails {
-    int64:n = s.input_secs.count;
+    int64:n = s.input_secs.len;
     Graph:g = Graph{
         queue: raw list_init::<int64>(n + 1i64),
-        fde_first: raw chains(n), fde_next: raw chains(s.eh_fdes.count),
+        fde_first: raw chains(n), fde_next: raw chains(s.eh_fdes.len),
         order_first: raw chains(n), order_next: raw chains(n),
         group_first: raw chains(s.groups.count), group_next: raw chains(n),
         kept_names: raw list_init::<StrId>(4i64)
     };
-    for (int64:i in 0i64...s.eh_fdes.count) {
+    for (int64:i in 0i64...s.eh_fdes.len) {
         int64:target = (raw described_by(s, i)).i - 1i64;
         if (target < 0i64) { continue; }
         g.fde_next[i] = g.fde_first[target];
@@ -111,7 +111,7 @@ func:mark_start_stop = NIL(Session->:s, Graph->:g, StrId:name) never fails {
         if (g.kept_names[i].i == sec_name.i) { pass NIL; }
     }
     drop list_push(@g.kept_names, sec_name);
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         if (s.input_secs[i].name.i == sec_name.i) { drop mark_section(s, g, s.input_secs[i].id); }
     }
     pass NIL;
@@ -162,13 +162,13 @@ func:is_root_section = bool(Session->:s, InputSec->:sec) never fails {
 };
 
 func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         if (raw is_root_section(s, @s.input_secs[i])) { drop mark_section(s, g, s.input_secs[i].id); }
     }
     drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.entry)));
     drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.init_sym)));
     drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.fini_sym)));
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         RefFlags:refs = s.symbols[i].refs;
         if (s.symbols[i].is_exported || (raw ref_has_shared(refs)) || (raw ref_has_cli(refs))) {
             drop mark_symbol(s, g, s.symbols[i].id);
@@ -224,7 +224,7 @@ func:follow = NIL(Session->:s, Graph->:g, int64:si) never fails {
 // Pieces of loaded sections stay if something refers to them. Nothing keeps
 // track of references from debug sections, so theirs all stay.
 func:forget_pieces = NIL(Session->:s) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.body != SecBody.Pieces || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
         for (int64:k in sec.first_piece...(sec.first_piece + sec.piece_count)) { s.pieces[k].live = false; }
@@ -235,7 +235,7 @@ func:forget_pieces = NIL(Session->:s) never fails {
 // Drop what nothing has reached.
 func:sweep = NIL(Session->:s) never fails {
     TextBuf:t = raw text_new();
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[i];
         if (sec.live || sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
         s.input_secs[i].discarded = true;
@@ -267,11 +267,11 @@ pub func:run_gc_and_merge = NIL(Session->:s) never fails {
         }
         drop sweep(s);
     } else {
-        for (int64:i in 0i64...s.input_secs.count) {
+        for (int64:i in 0i64...s.input_secs.len) {
             InputSec->:sec = @s.input_secs[i];
             if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) { sec.live = true; }
         }
-        for (int64:i in 0i64...s.eh_fdes.count) {
+        for (int64:i in 0i64...s.eh_fdes.len) {
             SecId:target = raw described_by(s, i);
             if (target.i > 0i64 && s.input_secs[target.i - 1i64].live) { drop keep_fde(s, i); }
         }

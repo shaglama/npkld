@@ -52,7 +52,7 @@ pub func:sym_address = uint64(Session->:s, SymId:id) never fails {
 // or -1. Both lists are in order of section and offset.
 func:eh_record_at = int64(Session->:s, bool:fdes, SecId:sec, uint64:off) never fails {
     int64:lo = 0i64;
-    int64:hi = is (fdes) : s.eh_fdes.count : s.eh_cies.count;
+    int64:hi = is (fdes) : s.eh_fdes.len : s.eh_cies.count;
     while (lo < hi) decreases hi - lo {
         int64:mid = lo + ((hi - lo) / 2i64);
         SecId:msec = is (fdes) : s.eh_fdes[mid].sec : s.eh_cies[mid].sec;

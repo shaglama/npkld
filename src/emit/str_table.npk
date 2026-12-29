@@ -15,7 +15,7 @@ pub struct:StrTable = {
 
 pub func:str_table_new = StrTable(Session->:s) never fails {
     pass StrTable{
-        at: raw list_init::<uint32>(s.strings.count + 64i64),
+        at: raw list_init::<uint32>(s.strings.len + 64i64),
         names: raw list_init::<StrId>(64i64),
         size: 1i64 // offset 0 is the empty name
     };

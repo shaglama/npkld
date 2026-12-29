@@ -83,7 +83,8 @@ pub func:define_cli_aliases = bool(Session->:s) never fails {
         if (d.target.i <= 0i64) { continue; }
         SymId:sid = raw sym_get_or_create(s, d.name);
         Symbol:g = s.symbols[sid.i - 1i64];
-        Symbol:t = s.symbols[(raw sym_get_or_create(s, d.target)).i - 1i64];
+        SymId:target = raw sym_get_or_create(s, d.target); // which makes the table longer
+        Symbol:t = s.symbols[target.i - 1i64];
         if (t.def == DefKind.None || t.def == DefKind.SharedDef) {
             Place:p = raw no_place();
             p.symbol = d.name;

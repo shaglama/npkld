@@ -75,7 +75,7 @@ pub func:output_name = StrId(Session->:s, int64:si) never fails {
 // identifier.
 func:make_start_stop = NIL(Session->:s) never fails {
     List<bool>:is_section = raw list_init::<bool>(0i64); // by StrId, filled on first use
-    int64:n = s.symbols.count;
+    int64:n = s.symbols.len;
     for (int64:i in 0i64...n) {
         SymId:sid = SymId{ i: i + 1i64 };
         if (!(raw is_missing(s, sid))) { continue; }
@@ -83,9 +83,9 @@ func:make_start_stop = NIL(Session->:s) never fails {
         if (section.i <= 0i64) { continue; }
         if (is_section.count == 0i64) {
             // Names interned from here on aren't those of any section.
-            drop list_reserve(@is_section, s.strings.count);
-            for (int64:k in 0i64...s.strings.count) { drop list_push(@is_section, false); }
-            for (int64:k in 0i64...s.input_secs.count) {
+            drop list_reserve(@is_section, s.strings.len);
+            for (int64:k in 0i64...s.strings.len) { drop list_push(@is_section, false); }
+            for (int64:k in 0i64...s.input_secs.len) {
                 InputSec->:sec = @s.input_secs[k];
                 if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
                 is_section[(raw output_name(s, k)).i] = true;

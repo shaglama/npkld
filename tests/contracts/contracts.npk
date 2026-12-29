@@ -25,7 +25,7 @@ func:main = int32(cstring[]:_~argv) {
     Session:s = raw session_init();
     if (s.opts.max_page_size != 4096u64) { exit 1i32; }
     if (!s.opts.relro || !s.opts.bind_now || s.opts.execstack) { exit 2i32; }
-    if (s.strings.count != 1i64) { exit 3i32; }
+    if (s.strings.len != 1i64) { exit 3i32; }
 
     // Verify canonical diagnostic codes named in the plan docs.
     if (!(raw str_eq(raw diag_code_str(SYM_DUPLICATE), "NPKLD-SYM-001"))) { exit 4i32; }

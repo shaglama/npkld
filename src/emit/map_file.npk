@@ -56,23 +56,23 @@ func:global_section = SecId(Session->:s, Symbol->:g) never fails {
 // The symbols that have a section, in the order of sections and addresses. A
 // value below Session.symbols.count is a global symbol, and above it a local one.
 func:symbols_by_section = List<SortItem>(Session->:s) never fails {
-    List<SortItem>:items = raw list_init::<SortItem>(s.symbols.count + 1i64);
-    for (int64:i in 0i64...s.symbols.count) {
+    List<SortItem>:items = raw list_init::<SortItem>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...s.symbols.len) {
         if (!(raw is_listed_global(s, @s.symbols[i]))) { continue; }
         if ((raw global_section(s, @s.symbols[i])).i <= 0i64) { continue; }
         drop list_push(@items, SortItem{ key: s.symbols[i].final_vaddr, val: i });
     }
-    for (int64:k in 0i64...s.input_syms.count) {
+    for (int64:k in 0i64...s.input_syms.len) {
         InputSym->:isym = @s.input_syms[k];
         if (isym.bind != STB_LOCAL || isym.sec.i <= 0i64) { continue; }
         if (!(raw is_listed_local(s, isym))) { continue; }
-        drop list_push(@items, SortItem{ key: raw input_vaddr(s, isym.sec, isym.value), val: s.symbols.count + k });
+        drop list_push(@items, SortItem{ key: raw input_vaddr(s, isym.sec, isym.value), val: s.symbols.len + k });
     }
     drop sort_items(@items);
     for (int64:i in 0i64...items.count) {
         int64:v = items[i].val;
-        SecId:sec = is (v < s.symbols.count) : (raw global_section(s, @s.symbols[v])) :
-                                               (raw shown_section(s, s.input_syms[v - s.symbols.count].sec));
+        SecId:sec = is (v < s.symbols.len) : (raw global_section(s, @s.symbols[v])) :
+                                               (raw shown_section(s, s.input_syms[v - s.symbols.len].sec));
         items[i].key = sec.i =>! uint64;
     }
     drop sort_items(@items);
@@ -83,12 +83,12 @@ func:put_symbol_line = NIL(Session->:s, TextBuf->:t, int64:v, uint64:lma_offset)
     uint64:at = 0u64;
     uint64:size = 0u64;
     StrId:name = NO_STR;
-    if (v < s.symbols.count) {
+    if (v < s.symbols.len) {
         at = s.symbols[v].final_vaddr;
         size = s.symbols[v].def_size;
         name = s.symbols[v].name;
     } else {
-        InputSym:isym = s.input_syms[v - s.symbols.count];
+        InputSym:isym = s.input_syms[v - s.symbols.len];
         at = raw input_vaddr(s, isym.sec, isym.value);
         size = isym.size;
         name = isym.name;
@@ -104,9 +104,9 @@ func:put_symbol_line = NIL(Session->:s, TextBuf->:t, int64:v, uint64:lma_offset)
 
 func:put_sections = NIL(Session->:s, TextBuf->:t) never fails {
     List<SortItem>:symbols = raw symbols_by_section(s);
-    List<int64>:first = raw list_init::<int64>(s.input_secs.count + 2i64); // by SecId
+    List<int64>:first = raw list_init::<int64>(s.input_secs.len + 2i64); // by SecId
     int64:at = 0i64;
-    for (int64:i in 0i64...(s.input_secs.count + 2i64)) {
+    for (int64:i in 0i64...(s.input_secs.len + 2i64)) {
         while (at < symbols.count && symbols[at].key < (i =>! uint64)) decreases symbols.count - at { at = at + 1i64; }
         drop list_push(@first, at);
     }
@@ -143,7 +143,7 @@ func:put_name_line = NIL(TextBuf->:t, string:kind, string:name) never fails {
 // makes, and those of shared libraries.
 func:put_other_symbols = NIL(Session->:s, TextBuf->:t) never fails {
     drop text_put(t, "\n# Symbols without an input section\n");
-    for (int64:i in 0i64...s.symbols.count) {
+    for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (!(raw is_listed_global(s, @g)) || (raw global_section(s, @g)).i > 0i64) { continue; }
         string:name = raw str_text(s, g.name);

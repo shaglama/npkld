@@ -14,10 +14,12 @@ mod:region;
 use "../../.nitpick/lib/nsys.npk".*;
 
 pub fixed int64:REGION_PAGE = 4096i64;
+fixed int64:HUGE_PAGE = 2097152i64;
 
 func:NR_READ = int64() pure never fails { pass 0i64; };
 func:NR_WRITE = int64() pure never fails { pass 1i64; };
 func:NR_LSEEK = int64() pure never fails { pass 8i64; };
+func:NR_MADVISE = int64() pure never fails { pass 28i64; };
 
 #[derive(Copy)]
 pub struct:Region = {
@@ -31,6 +33,10 @@ func:page_up = int64(int64:n) pure never fails {
     pass (n + (REGION_PAGE - 1i64)) & (~(REGION_PAGE - 1i64));
 };
 
+func:huge_up = int64(int64:n) pure never fails {
+    pass (n + (HUGE_PAGE - 1i64)) & (~(HUGE_PAGE - 1i64));
+};
+
 func:map_at = bool(int64:addr, int64:len, prot:pr, mflags:fl, int64:file, int64->:out) never fails {
     int32:pf = pr => int32;
     int32:mf = fl => int32;
@@ -40,22 +46,63 @@ func:map_at = bool(int64:addr, int64:len, prot:pr, mflags:fl, int64:file, int64-
     pass true;
 };
 
-// Reserve address space without committing memory. A limit on address space
-// (`ulimit -v`) only makes the range smaller.
-pub func:region_reserve = Region() never fails {
-    int64:cap = 1099511627776i64; // 1 TiB
+func:reserve = bool(int64:len, int64->:at) never fails {
+    pass raw map_at(0i64, len, PROT_NONE, (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_NORESERVE, 0i64 - 1i64, at);
+};
+
+// How much address space there is to share out: a power of two, 16 TiB unless
+// there's a limit (`ulimit -v`).
+pub func:address_room = int64() never fails {
+    int64:room = 17592186044416i64;
     int64:at = 0i64;
-    while (cap >= 67108864i64) decreases cap {
-        if (raw map_at(0i64, cap, PROT_NONE, (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_NORESERVE, 0i64 - 1i64, @at)) {
-            pass Region{ base: at, cap: cap, mapped: 0i64, used: 0i64 };
+    while (room > HUGE_PAGE) decreases room {
+        if (raw reserve(room, @at)) {
+            Result<int64>:undone = sys(raw SYS_MUNMAP(), at, room);
+            if (undone.is_error) { }
+            pass room;
         }
-        cap = cap / 4i64;
+        room = room / 2i64;
     }
-    pass Region{ base: 0i64, cap: 0i64, mapped: 0i64, used: 0i64 };
+    pass room;
+};
+
+// Reserve address space without committing memory. A region can't grow beyond
+// `cap` bytes.
+pub func:region_reserve = Region(int64:cap) never fails {
+    int64:at = 0i64;
+    if (!(raw reserve(cap + HUGE_PAGE, @at))) {
+        pass Region{ base: 0i64, cap: 0i64, mapped: 0i64, used: 0i64 };
+    }
+    pass Region{ base: raw huge_up(at), cap: raw page_up(cap), mapped: 0i64, used: 0i64 };
 };
 
 pub func:region_view = uint8[](Region:r) never fails {
     pass #wild_slice<uint8>(#wild_ptr<uint8>(r.base), r.used);
+};
+
+// Map memory for at least `need` more bytes. A region that gets long asks for
+// huge pages: that is one page fault instead of 512, which counts when hundreds
+// of megabytes are written once.
+func:region_extend = bool(Region->:r, int64:need) never fails {
+    int64:more = raw page_up(need);
+    if (more < (HUGE_PAGE / 2i64)) { more = HUGE_PAGE / 2i64; }
+    bool:is_long = (r.mapped + more) > HUGE_PAGE;
+    if (is_long) {
+        if (more < (r.mapped / 2i64)) { more = r.mapped / 2i64; }
+        more = (raw huge_up(r.mapped + more)) - r.mapped;
+    }
+    if (more > (r.cap - r.mapped)) { more = r.cap - r.mapped; }
+    int64:at = 0i64;
+    if (!(raw map_at(r.base + r.mapped, more, PROT_READ | PROT_WRITE,
+                     (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_FIXED, 0i64 - 1i64, @at))) {
+        pass false;
+    }
+    if (is_long) {
+        Result<int64>:advised = sys(raw NR_MADVISE(), at, more, 14i64); // MADV_HUGEPAGE
+        if (advised.is_error) { } // it was a wish
+    }
+    r.mapped = r.mapped + more;
+    pass true;
 };
 
 // Append `n` zero bytes. False when the range or the memory is exhausted.
@@ -63,17 +110,7 @@ pub func:region_grow = bool(Region->:r, int64:n) never fails {
     if (n <= 0i64) { pass n == 0i64; }
     if (n > (r.cap - r.used)) { pass false; }
     int64:want = r.used + n;
-    if (want > r.mapped) {
-        int64:more = raw page_up(want - r.mapped);
-        if (more < 1048576i64) { more = 1048576i64; }
-        if (more > (r.cap - r.mapped)) { more = r.cap - r.mapped; }
-        int64:at = 0i64;
-        if (!(raw map_at(r.base + r.mapped, more, PROT_READ | PROT_WRITE,
-                         (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_FIXED, 0i64 - 1i64, @at))) {
-            pass false;
-        }
-        r.mapped = r.mapped + more;
-    }
+    if (want > r.mapped && !(raw region_extend(r, want - r.mapped))) { pass false; }
     r.used = want;
     pass true;
 };
@@ -305,24 +342,29 @@ pub func:bytes_put_string = NIL(uint8[]:dst, int64:dst_off, string:txt) never fa
     pass NIL;
 };
 
-// Length of the NUL-terminated string at `off`, or -1 when no NUL comes before `lim`.
-pub func:bytes_cstr_len = int64(uint8[]:b, int64:off, int64:lim) never fails {
-    if (off >= lim) { pass 0i64 - 1i64; }
-    drop check_range(b.len, off, lim - off);
-    int64:n = lim - off;
+// Where the first byte `c` stands in the `n` bytes at `off`, or -1.
+pub func:bytes_find = int64(uint8[]:b, int64:off, int64:n, uint8:c) never fails {
+    drop check_range(b.len, off, n);
     uint64:ones = 01010101hexu64 | (01010101hexu64 << 32u64);
     uint64:tops = ones << 7u64;
+    uint64:pattern = ones *% (c => uint64);
     int64:k = 0i64;
     while ((k + 8i64) <= n) decreases n - k {
-        uint64:w = raw load_u64(b, off + k);
-        if (((w -% ones) & (~w) & tops) != 0u64) { break; }
+        uint64:w = (raw load_u64(b, off + k)) ^ pattern;
+        if (((w -% ones) & (~w) & tops) != 0u64) { break; } // one of its bytes is 0
         k = k + 8i64;
     }
     while (k < n) decreases n - k {
-        if (b[off + k] == 0u8) { pass k; }
+        if (b[off + k] == c) { pass k; }
         k = k + 1i64;
     }
     pass 0i64 - 1i64;
+};
+
+// Length of the NUL-terminated string at `off`, or -1 when no NUL comes before `lim`.
+pub func:bytes_cstr_len = int64(uint8[]:b, int64:off, int64:lim) never fails {
+    if (off >= lim) { pass 0i64 - 1i64; }
+    pass raw bytes_find(b, off, lim - off, 0u8);
 };
 
 // A string that shows `n` bytes of a region without owning them. The region is
@@ -331,6 +373,35 @@ pub func:region_string = string(Region:r, int64:off, int64:n) never fails {
     drop check_range(r.used, off, n);
     if (n == 0i64) { pass ""; }
     pass string_from_bytes(#wild_ptr<int8>(r.base + off), n);
+};
+
+// --- tables ------------------------------------------------------------------
+//
+// A table that may get long has a region of its own instead of a List. It grows
+// without being copied, and nothing in it ever moves. The slice that comes back
+// shows all of it.
+
+pub func:no_table<T> = T[]() never fails {
+    pass #wild_slice<T>(#wild_ptr<T>(REGION_PAGE), 0i64);
+};
+
+func:table_rows<T> = T[](Region->:mem) never fails {
+    if (mem.used == 0i64) { pass raw no_table::<T>(); }
+    pass #wild_slice<T>(#wild_ptr<T>(mem.base), mem.used / #size_of<T>());
+};
+
+pub func:table_push<T> = T[](Region->:mem, move T:row) never fails {
+    if (!(raw region_grow(mem, #size_of<T>()))) { !!! HeapOom; }
+    T[]:rows = raw table_rows::<T>(mem);
+    rows[rows.len - 1i64] = move(row);
+    pass rows;
+};
+
+// Drop all rows but the first `n`.
+pub func:table_cut<T> = T[](Region->:mem, int64:n) never fails {
+    if (n < 0i64 || (n * #size_of<T>()) > mem.used) { !!! OutOfBounds; }
+    mem.used = n * #size_of<T>();
+    pass raw table_rows::<T>(mem);
 };
 
 // --- little-endian loads and stores ------------------------------------------

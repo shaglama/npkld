@@ -282,13 +282,11 @@ func:member_at = int64(Session->:s, Archive:arc, int64:off) never fails {
 
 // The name an index entry stands for: foo@@V is what a plain foo refers to.
 func:offered_name = StrId(Session->:s, StrId:name) never fails {
+    int64:at = raw str_at_sign(s, name);
+    if (at <= 0i64) { pass name; }
     string:text = raw str_text(s, name);
-    for (int64:i in 1i64...(text.len - 1i64)) {
-        if (text.ptr[i] != 64u8) { continue; }
-        if (text.ptr[i + 1i64] != 64u8) { pass name; }
-        pass raw intern_str(s, raw str_slice_safe(text, 0i64, i));
-    }
-    pass name;
+    if ((at + 1i64) >= text.len || text.ptr[at + 1i64] != 64u8) { pass name; }
+    pass raw intern_str(s, raw str_slice_safe(text, 0i64, at));
 };
 
 // An archive member defines `name`. The first offer of a name counts, and it's

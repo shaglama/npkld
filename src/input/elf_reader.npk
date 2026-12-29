@@ -66,13 +66,9 @@ pub func:has_elf_magic = bool(Session->:s, int64:off, int64:len) never fails {
 func:split_symver = StrId(Session->:s, StrId:raw_name, StrId->:out_ver, bool->:out_def) never fails {
     (<-out_ver) = NO_STR;
     (<-out_def) = true;
-    if (raw_name.i <= 0i64) { pass raw_name; }
-    string:txt = raw str_text(s, raw_name);
-    int64:at = 0i64 - 1i64;
-    for (int64:i in 0i64...txt.len) {
-        if (txt.ptr[i] == 64u8) { at = i; break; } // '@'
-    }
+    int64:at = raw str_at_sign(s, raw_name);
     if (at <= 0i64) { pass raw_name; }
+    string:txt = raw str_text(s, raw_name);
     string:base = raw str_slice_safe(txt, 0i64, at);
     if ((at + 1i64) < txt.len && txt.ptr[at + 1i64] == 64u8) {
         (<-out_def) = true;
@@ -140,7 +136,6 @@ func:section_at = InputSec(Session->:s, FileScan->:fs, int64:shndx) never fails 
 func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
     BinCursor:cur = fs.cur;
     int64:table = cur.base + (vh.shoff =>! int64);
-    drop list_reserve(@s.input_secs, fs.sec_count);
     for (int64:si in 0i64...fs.sec_count) {
         int64:hdr = table + (si * 64i64);
         uint8[]:raw_b = s.raw_bytes;
@@ -151,8 +146,9 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         uint64:sh_size = raw load_u64(raw_b, hdr + 32i64);
         uint64:align = raw load_u64(raw_b, hdr + 48i64);
 
+        // Nothing asks for the name of a relocation section, and there are many.
         StrId:sname = NO_STR;
-        if (si > 0i64) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
+        if (si > 0i64 && sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
         if (!fs.is_dso) {
             if ((sh_flags & SHF_COMPRESSED) != 0u64) {
                 pass raw refuse(s, fs, ELF_COMPRESSED, raw str_text(s, sname));
@@ -191,7 +187,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
 
         if (align == 0u64) { align = 1u64; }
         InputSec:sec = raw no_input_sec();
-        sec.id = SecId{ i: s.input_secs.count + 1i64 };
+        sec.id = SecId{ i: s.input_secs.len + 1i64 };
         sec.file = fs.fid;
         sec.shndx = si;
         sec.name = sname;
@@ -205,7 +201,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         sec.sh_addralign = align;
         sec.sh_entsize = raw load_u64(raw_b, hdr + 56i64);
         sec.discarded = si == 0i64 || fs.is_dso;
-        drop list_push(@s.input_secs, sec);
+        s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
     }
     pass true;
 };
@@ -304,7 +300,7 @@ func:read_soname = bool(Session->:s, FileScan->:fs, StrId:path_id, bool:from_das
 };
 
 func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
-    fs.first_sym = s.input_syms.count;
+    fs.first_sym = s.input_syms.len;
     if (fs.dynsym < 0i64) { pass true; }
     InputSec:ds = raw section_at(s, fs, fs.dynsym);
     if (ds.sh_entsize != ELF64_SYM_SIZE || (ds.sh_size % ELF64_SYM_SIZE) != 0u64 ||
@@ -330,7 +326,6 @@ func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
         has_versym = true;
     }
     BinCursor:table = relay cur_sub(fs.cur, ds.sh_offset, ds.sh_size);
-    drop list_reserve(@s.input_syms, n);
     for (int64:k in 0i64...n) {
         int64:at = table.base + (k * 24i64);
         uint8[]:raw_b = s.raw_bytes;
@@ -364,7 +359,7 @@ func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
         if (shndx > 0u32 && shndx < SHN_LORESERVE && (shndx => int64) < fs.sec_count) {
             ssec = SecId{ i: fs.first_sec + (shndx => int64) + 1i64 };
         }
-        drop list_push(@s.input_syms, InputSym{
+        s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
             name: nm, version: ver, ver_default: ver_def,
             bind: bind, typ: raw elf64_st_type(st_info), vis: vis,
             shndx: shndx, sec: ssec,
@@ -414,7 +409,7 @@ func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uin
 
 // Read .symtab and its optional SHT_SYMTAB_SHNDX.
 func:read_symbols = bool(Session->:s, FileScan->:fs) {
-    fs.first_sym = s.input_syms.count;
+    fs.first_sym = s.input_syms.len;
     if (fs.symtab < 0i64) { pass true; }
     InputSec:st = raw section_at(s, fs, fs.symtab);
     if (st.sh_entsize != ELF64_SYM_SIZE || (st.sh_size % ELF64_SYM_SIZE) != 0u64) {
@@ -440,7 +435,6 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
     }
 
     BinCursor:table = relay cur_sub(fs.cur, st.sh_offset, st.sh_size);
-    drop list_reserve(@s.input_syms, n);
     for (int64:k in 0i64...n) {
         int64:at = table.base + (k * 24i64);
         uint8[]:raw_b = s.raw_bytes;
@@ -457,7 +451,7 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
         uint32:shndx = (raw load_u16(raw_b, at + 6i64)) => uint32;
         SecId:sec = NO_SEC;
         if (!(raw locate_symbol(s, fs, xindex, k, value, size, @shndx, @sec))) { pass false; }
-        drop list_push(@s.input_syms, InputSym{
+        s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
             name: nm, version: ver, ver_default: ver_def,
             bind: bind, typ: raw elf64_st_type(st_info),
             vis: raw elf64_st_vis(raw_b[at + 5i64]), shndx: shndx, sec: sec,
@@ -564,7 +558,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     FileScan:fs = FileScan{
         cur: cur, fid: FileId{ i: s.files.count + 1i64 }, place: fp,
         is_dso: (vh.e_type == ET_DYN),
-        first_sec: s.input_secs.count, sec_count: vh.shnum =>! int64,
+        first_sec: s.input_secs.len, sec_count: vh.shnum =>! int64,
         first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
@@ -574,7 +568,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     if (!(relay read_sections(s, @fs, vh))) { pass NO_FILE; }
     if (fs.is_dso) {
         if (relay read_soname(s, @fs, path_id, from_dash_l)) {
-            drop list_truncate(@s.input_secs, fs.first_sec);
+            s.input_secs = raw table_cut::<InputSec>(@s.sec_map, fs.first_sec);
             drop list_truncate(@s.lib_needs, fs.first_need);
             pass fs.fid;
         }

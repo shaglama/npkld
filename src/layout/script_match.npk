@@ -53,13 +53,13 @@ func:new_matcher = Matcher(Session->:s) never fails {
     Matcher:m = Matcher{
         literal: raw list_init::<int64>(s.script.pats.count + 1i64),
         rest: raw list_init::<bool>(s.script.pats.count + 1i64),
-        first: raw list_init::<int64>(s.strings.count + 1i64),
+        first: raw list_init::<int64>(s.strings.len + 1i64),
         fitting: raw list_init::<int64>(256i64),
-        globs: raw list_init::<int64>(s.strings.count + 1i64),
+        globs: raw list_init::<int64>(s.strings.len + 1i64),
         rows: 0i64,
         files: raw list_init::<uint8>(256i64)
     };
-    for (int64:i in 0i64...s.strings.count) {
+    for (int64:i in 0i64...s.strings.len) {
         drop list_push(@m.first, none);
         drop list_push(@m.globs, none);
     }
@@ -169,7 +169,7 @@ func:home_of = int64(Session->:s, Matcher->:m, int64:si) never fails {
 func:match_all = NIL(Session->:s) never fails {
     Matcher:m = raw new_matcher(s);
     drop list_clear(@s.script.homes);
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         bool:counts = !s.input_secs[i].discarded &&
                       (s.input_secs[i].body == SecBody.Records || (raw goes_out(s, @s.input_secs[i])));
         int64:home = is (counts) : (raw home_of(s, @m, i)) : HOME_NONE;
@@ -245,11 +245,11 @@ func:is_vital = bool(int64:n) pure never fails {
 // stay empty, unless they are vital (see check_needed_sections).
 pub func:match_made_sections = NIL(Session->:s) never fails {
     if (!s.script.has_sections) { pass NIL; }
-    while (s.script.homes.count < s.input_secs.count) decreases s.input_secs.count - s.script.homes.count {
+    while (s.script.homes.count < s.input_secs.len) decreases s.input_secs.len - s.script.homes.count {
         drop list_push(@s.script.homes, HOME_NONE);
     }
     Matcher:m = raw new_matcher(s);
-    for (int64:si in s.first_made...s.input_secs.count) {
+    for (int64:si in s.first_made...s.input_secs.len) {
         int64:home = raw home_of(s, @m, si);
         if (home >= 0i64) {
             ScrOutSec:o = s.script.out_secs[s.script.pats[home].out];
@@ -268,7 +268,7 @@ pub func:match_made_sections = NIL(Session->:s) never fails {
 // False if something in the output needs a section that the script throws away.
 pub func:check_needed_sections = bool(Session->:s) never fails {
     bool:ok = true;
-    for (int64:i in s.first_made...s.input_secs.count) {
+    for (int64:i in s.first_made...s.input_secs.len) {
         if (s.script.homes[i] != HOME_DISCARD || s.input_secs[i].discarded) { continue; }
         discard(raw diag_simple(s, SCR_DISCARD, raw str_text(s, s.input_secs[i].name)));
         ok = false;

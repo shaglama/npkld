@@ -78,7 +78,7 @@ fixed uint64:HDR_WITHOUT_TABLE = 8u64;
 // .eh_frame sections that hold something this linker can't take apart are
 // copied whole.
 func:has_copied_records = bool(Session->:s) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || sec.body != SecBody.FromFile || sec.sh_size == 0u64) { continue; }
         if ((sec.sh_flags & SHF_ALLOC) != 0u64 && (raw is_eh_frame(s, sec))) { pass true; }
@@ -90,7 +90,7 @@ func:has_copied_records = bool(Session->:s) never fails {
 // fixes the size of both sections.
 pub func:plan_eh_frame = NIL(Session->:s) never fails {
     bool:in_records = false;
-    for (int64:i in 0i64...s.eh_fdes.count) {
+    for (int64:i in 0i64...s.eh_fdes.len) {
         if (s.input_secs[s.eh_fdes[i].sec.i - 1i64].body == SecBody.Records) { in_records = true; break; }
     }
     if (!in_records) {
@@ -127,7 +127,7 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     }
 
     // Assign output offsets to every live FDE.
-    for (int64:fi in 0i64...s.eh_fdes.count) {
+    for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
         live_fdes = live_fdes + 1i64;
@@ -211,7 +211,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
 
     // The FDEs, by the address of the code they describe.
     List<SortItem>:table = raw list_init::<SortItem>(s.dyn_tbls.eh_live_fdes + 1i64);
-    for (int64:fi in 0i64...s.eh_fdes.count) {
+    for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
         if (!(raw emit_record(s, img, eh_os, got_base, fde.sec, fde.offset, fde.length, fde.out_offset,

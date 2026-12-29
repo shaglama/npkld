@@ -10,20 +10,28 @@ use "../contracts/handles.npk".*;
 use "../contracts/session.npk".*;
 use "../io/region.npk".*;
 
+// A slot of the table has half of the hash next to the number, so that most
+// lookups that meet another string don't have to look at it.
+func:slot_id = int64(uint64:slot) pure never fails {
+    pass (slot & 0FFFFFFFFhexu64) =>! int64;
+};
+
 func:str_ht_grow = NIL(Session->:s) never fails {
-    int64:new_cap = s.str_ht.count * 2i64;
-    if (new_cap < 256i64) { new_cap = 256i64; }
-    List<int64>:ht = raw list_init::<int64>(new_cap);
-    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0i64); }
+    int64:new_cap = s.str_ht.count * 4i64;
+    if (new_cap > 4294967296i64) { !!! HeapOom; } // the half of the hash wouldn't do
+    List<uint64>:ht = raw list_init::<uint64>(new_cap);
+    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0u64); }
     int64:mask = new_cap - 1i64;
-    for (int64:id in 1i64...s.strings.count) {
-        int64:slot = (s.strings[id].hash =>! int64) & mask;
+    for (int64:i in 0i64...s.str_ht.count) {
+        uint64:entry = s.str_ht[i];
+        if (entry == 0u64) { continue; }
+        int64:slot = ((entry >> 32u64) =>! int64) & mask;
         int64:steps = 0i64;
-        while (ht[slot] != 0i64 && steps < new_cap) decreases new_cap - steps {
+        while (ht[slot] != 0u64 && steps < new_cap) decreases new_cap - steps {
             slot = (slot + 1i64) & mask;
             steps = steps + 1i64;
         }
-        ht[slot] = id;
+        ht[slot] = entry;
     }
     s.str_ht = move(ht);
     pass NIL;
@@ -34,16 +42,19 @@ func:str_ht_grow = NIL(Session->:s) never fails {
 func:find_slot = int64(Session->:s, uint64:h, bool:from_raw, int64:off, int64:len, string:text) never fails {
     int64:mask = s.str_ht.count - 1i64;
     int64:slot = (h =>! int64) & mask;
+    uint64:tag = h & 0FFFFFFFFhexu64;
     uint8[]:pool = raw region_view(s.str_map);
     while (true) unbounded { // the table is never more than half full
-        int64:cur = s.str_ht[slot];
-        if (cur == 0i64) { pass slot; }
-        StrEntry->:e = @s.strings[cur];
-        if (e.hash == h && e.len == len) {
-            bool:same = false;
-            if (from_raw) { same = raw bytes_equal(pool, e.off, s.raw_bytes, off, len); }
-            else { same = raw bytes_equal_string(pool, e.off, text); }
-            if (same) { pass slot; }
+        uint64:cur = s.str_ht[slot];
+        if (cur == 0u64) { pass slot; }
+        if ((cur >> 32u64) == tag) {
+            StrEntry->:e = @s.strings[raw slot_id(cur)];
+            if (e.len == len) {
+                bool:same = false;
+                if (from_raw) { same = raw bytes_equal(pool, e.off, s.raw_bytes, off, len); }
+                else { same = raw bytes_equal_string(pool, e.off, text); }
+                if (same) { pass slot; }
+            }
         }
         slot = (slot + 1i64) & mask;
     }
@@ -54,20 +65,20 @@ func:find_slot = int64(Session->:s, uint64:h, bool:from_raw, int64:off, int64:le
 func:add_entry = StrId(Session->:s, int64:slot, uint64:h, int64:len) never fails {
     int64:off = s.str_map.used;
     if (!(raw region_grow(@s.str_map, len))) { !!! HeapOom; }
-    int64:id = s.strings.count;
-    drop list_push(@s.strings, StrEntry{ off: off, len: len, hash: h, sym: NO_SYM, group: NO_GROUP,
+    int64:id = s.strings.len;
+    s.strings = raw table_push::<StrEntry>(@s.text_map, StrEntry{ off: off, len: len, sym: NO_SYM, group: NO_GROUP,
                                          cand: 0i64 - 1i64, out: NO_OUT_SEC });
-    s.str_ht[slot] = id;
+    s.str_ht[slot] = (h << 32u64) | (id =>! uint64);
     pass StrId{ i: id };
 };
 
 pub func:intern_str = StrId(Session->:s, string:txt) never fails {
     if (txt.len == 0i64) { pass NO_STR; }
-    if ((s.strings.count * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    if ((s.strings.len * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
     uint64:h = raw string_hash(txt);
     int64:slot = raw find_slot(s, h, false, 0i64, txt.len, txt);
-    int64:cur = s.str_ht[slot];
-    if (cur != 0i64) { pass StrId{ i: cur }; }
+    uint64:cur = s.str_ht[slot];
+    if (cur != 0u64) { pass StrId{ i: raw slot_id(cur) }; }
     StrId:id = raw add_entry(s, slot, h, txt.len);
     drop bytes_put_string(raw region_view(s.str_map), s.strings[id.i].off, txt);
     pass id;
@@ -76,11 +87,11 @@ pub func:intern_str = StrId(Session->:s, string:txt) never fails {
 // Intern bytes of an input file.
 pub func:intern_raw = StrId(Session->:s, int64:off, int64:len) never fails {
     if (len <= 0i64) { pass NO_STR; }
-    if ((s.strings.count * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    if ((s.strings.len * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
     uint64:h = raw bytes_hash(s.raw_bytes, off, len);
     int64:slot = raw find_slot(s, h, true, off, len, "");
-    int64:cur = s.str_ht[slot];
-    if (cur != 0i64) { pass StrId{ i: cur }; }
+    uint64:cur = s.str_ht[slot];
+    if (cur != 0u64) { pass StrId{ i: raw slot_id(cur) }; }
     StrId:id = raw add_entry(s, slot, h, len);
     drop bytes_copy(raw region_view(s.str_map), s.strings[id.i].off, s.raw_bytes, off, len);
     pass id;
@@ -88,18 +99,25 @@ pub func:intern_raw = StrId(Session->:s, int64:off, int64:len) never fails {
 
 // The text of an interned string: a view that stays valid for the whole link.
 pub func:str_text = string(Session->:s, StrId:id) never fails {
-    if (id.i <= 0i64 || id.i >= s.strings.count) { pass ""; }
+    if (id.i <= 0i64 || id.i >= s.strings.len) { pass ""; }
     StrEntry:e = s.strings[id.i];
     pass raw region_string(s.str_map, e.off, e.len);
 };
 
 pub func:str_len = int64(Session->:s, StrId:id) never fails {
-    if (id.i <= 0i64 || id.i >= s.strings.count) { pass 0i64; }
+    if (id.i <= 0i64 || id.i >= s.strings.len) { pass 0i64; }
     pass s.strings[id.i].len;
 };
 
+// Where the first '@' of a name stands, or -1. A version follows it.
+pub func:str_at_sign = int64(Session->:s, StrId:id) never fails {
+    if (id.i <= 0i64 || id.i >= s.strings.len) { pass 0i64 - 1i64; }
+    StrEntry->:e = @s.strings[id.i];
+    pass raw bytes_find(raw region_view(s.str_map), e.off, e.len, 64u8);
+};
+
 pub func:str_eq_lit = bool(Session->:s, StrId:id, string:lit) never fails {
-    if (id.i <= 0i64 || id.i >= s.strings.count) { pass lit.len == 0i64; }
+    if (id.i <= 0i64 || id.i >= s.strings.len) { pass lit.len == 0i64; }
     StrEntry->:e = @s.strings[id.i];
     if (e.len != lit.len) { pass false; }
     pass raw bytes_equal_string(raw region_view(s.str_map), e.off, lit);
@@ -107,7 +125,7 @@ pub func:str_eq_lit = bool(Session->:s, StrId:id, string:lit) never fails {
 
 pub func:str_starts_lit = bool(Session->:s, StrId:id, string:prefix) never fails {
     if (prefix.len == 0i64) { pass true; }
-    if (id.i <= 0i64 || id.i >= s.strings.count) { pass false; }
+    if (id.i <= 0i64 || id.i >= s.strings.len) { pass false; }
     StrEntry->:e = @s.strings[id.i];
     if (e.len < prefix.len) { pass false; }
     pass raw bytes_equal_string(raw region_view(s.str_map), e.off, prefix);

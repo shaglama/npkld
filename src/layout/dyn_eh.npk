@@ -99,7 +99,7 @@ func:dt_function = NIL(Session->:s, uint64:tag, string:name) never fails {
 
 // Whether the output will have a section `name`, one of those for functions to call.
 func:has_array = bool(Session->:s, string:name) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
+    for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_size == 0u64) { continue; }
         if (s.script.has_sections) {

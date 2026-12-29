@@ -126,7 +126,7 @@ With `--emit-relocs` they are gone over once more, by the same code as for [join
 1. `src/layout/script_match.npk` finds the pattern that takes each input section.
 2. `src/layout/script_group.npk` puts them in order, and finds a place for those that the script doesn't mention.
 3. `src/layout/script_layout.npk` goes over the statements from top to bottom, again and again until nothing moves any more, with `src/layout/script_expr.npk` for the values of expressions.
-4. A last round reports errors and notes what goes into the file.
+4. A last round reports errors and notes what goes into the file. Then `src/layout/cross_refs.npk` looks for references that `NOCROSSREFS` forbids.
 
 `-Ttext`, `--section-start` and the like use the same way, with a script that is built in (`src/input/default_script.npk`).
 
@@ -250,6 +250,7 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/layout/script_group.npk` | the order that a script asks for, and the sections it doesn't mention |
 | `src/layout/script_layout.npk` | addresses, loads and file offsets with a script |
 | `src/layout/script_expr.npk` | values of expressions |
+| `src/layout/cross_refs.npk` | references that `NOCROSSREFS` forbids |
 | `src/layout/dyn_eh.npk` | `.dynamic`, `.dynsym`, `.dynstr`, versions |
 | `src/layout/gnu_hash.npk` | the order of `.dynsym`, `.gnu.hash`, `.hash` |
 | `src/layout/dyn_relocs.npk` | `.rela.dyn`, `.rela.plt`, `.rela.iplt` |

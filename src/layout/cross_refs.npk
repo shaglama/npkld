@@ -1,0 +1,81 @@
+// References between output sections that NOCROSSREFS keeps apart, such as those of an OVERLAY,
+// of which only one is in memory at a time (plan doc 01 section 3.2).
+
+mod:cross_refs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../input/reloc_view.npk".*;
+use "../io/diag_json.npk".*;
+
+// What an output section is to a list of them.
+#[derive(Copy)]
+enum:Part = {
+    Outside;
+    First;
+    Other;
+};
+
+// By output section.
+func:parts_of = List<Part>(Session->:s, ScrApart:set) never fails {
+    List<Part>:parts = raw list_init::<Part>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) {
+        Part:part = Part.Outside;
+        for (int64:k in 0i64...set.count) {
+            if (part != Part.Outside || s.script.apart_names[set.first + k].i != s.out_secs[i].name.i) { continue; }
+            part = is (k == 0i64) : Part.First : Part.Other;
+        }
+        drop list_push(@parts, part);
+    }
+    pass move(parts);
+};
+
+// The output section with the symbol of a relocation of `sec`, or NO_OUT_SEC.
+func:section_of_symbol = OutSecId(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
+    InputSym:isym = s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
+    SecId:home = isym.sec;
+    if (isym.global_sym.i > 0i64) {
+        Symbol:g = s.symbols[isym.global_sym.i - 1i64];
+        if (g.def == DefKind.None || g.def == DefKind.SharedDef) { pass NO_OUT_SEC; }
+        if (g.is_synth) { pass is (g.def_shndx == SEC_ABS) : NO_OUT_SEC : (OutSecId{ i: g.def_shndx => int64 }); }
+        home = g.def_sec;
+    }
+    if (home.i <= 0i64 || s.input_secs[home.i - 1i64].discarded) { pass NO_OUT_SEC; }
+    pass s.input_secs[home.i - 1i64].out_sec;
+};
+
+// Report what `sec` refers to and mustn't.
+func:check_section = NIL(Session->:s, List<Part>->:parts, bool:to_first, InputSec->:sec) never fails {
+    Part:own = (<-parts)[sec.out_sec.i - 1i64];
+    if (own == Part.Outside || (to_first && own == Part.First)) { pass NIL; }
+    for (int64:ri in 0i64...sec.reloc_count) {
+        OutSecId:to = raw section_of_symbol(s, sec, raw reloc_get(s, sec, ri));
+        if (to.i <= 0i64 || to.i > s.out_secs.count || to.i == sec.out_sec.i) { continue; }
+        Part:part = (<-parts)[to.i - 1i64];
+        if (part == Part.Outside || (to_first && part != Part.First)) { continue; }
+        string:from = string_concat("from ", raw str_text(s, s.out_secs[sec.out_sec.i - 1i64].name));
+        string:what = string_concat(from, string_concat(" to ", raw str_text(s, s.out_secs[to.i - 1i64].name)));
+        discard(raw diag_record(s, SCR_CROSS_REF, what, raw reloc_place(s, sec, ri)));
+    }
+    pass NIL;
+};
+
+// False if there is a reference that NOCROSSREFS or NOCROSSREFS_TO forbids.
+pub func:check_cross_refs = bool(Session->:s) never fails {
+    for (int64:k in 0i64...s.script.aparts.count) {
+        ScrApart:set = s.script.aparts[k];
+        List<Part>:parts = raw parts_of(s, set);
+        for (int64:i in 0i64...s.input_secs.len) {
+            InputSec:sec = s.input_secs[i];
+            // Unwind records are gone if what they describe is.
+            if (sec.discarded || sec.out_sec.i <= 0i64 || sec.file.i <= 0i64 || sec.body == SecBody.Records) { continue; }
+            drop check_section(s, @parts, set.to_first, @sec);
+        }
+    }
+    pass s.error_count == 0i64;
+};

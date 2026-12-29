@@ -289,6 +289,8 @@ pub struct:Script = {
     List<ScrItem>:items;
     List<ScrPat>:pats;
     List<ScrGlob>:excluded;
+    List<ScrApart>:aparts;
+    List<StrId>:apart_names;
     // For this link:
     List<int64>:homes;         // by input section: its pattern, or HOME_NONE, or HOME_DISCARD
     List<ScrSym>:syms;
@@ -323,6 +325,8 @@ func:script_empty = Script() never fails {
         items: raw list_init::<ScrItem>(64i64),
         pats: raw list_init::<ScrPat>(64i64),
         excluded: raw list_init::<ScrGlob>(8i64),
+        aparts: raw list_init::<ScrApart>(2i64),
+        apart_names: raw list_init::<StrId>(4i64),
         homes: raw list_init::<int64>(64i64),
         syms: raw list_init::<ScrSym>(16i64),
         sym_of: raw list_init::<int64>(16i64),

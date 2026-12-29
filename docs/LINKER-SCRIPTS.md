@@ -11,6 +11,7 @@ npkld understands the language of GNU ld's linker scripts, including the default
 - [Which input sections go where](#which-input-sections-go-where)
 - [Expressions](#expressions)
 - [Memory regions and load addresses](#memory-regions-and-load-addresses)
+- [Overlays](#overlays)
 - [Program headers](#program-headers)
 - [What npkld adds](#what-npkld-adds)
 - [Flat images](#flat-images)
@@ -118,6 +119,8 @@ These stand outside of all braces:
 | `PROVIDE(symbol = expression)` | Define it only if something refers to it and nothing else defines it. |
 | `HIDDEN(symbol = expression)`, `PROVIDE_HIDDEN(...)` | The same, but don't export it. |
 | `VERSION { ... }` | What a [version script](OPTIONS.md#version-scripts) has in it, for a library. |
+| `NOCROSSREFS(section ...)` | It's an error (`NPKLD-SCR-021`) if one of these output sections refers to another one of them, for instance because they are never in memory together. |
+| `NOCROSSREFS_TO(section other ...)` | The same if one of the others refers to the first. |
 | `FORCE_GROUP_ALLOCATION` | Like `--force-group-allocation`: with `-r`, section groups end. |
 
 `LD_FEATURE` and `FORCE_COMMON_ALLOCATION` are accepted and do nothing.
@@ -227,14 +230,55 @@ MEMORY {
 }
 ```
 
-`org`, `o`, `len` and `l` are short for the two words. A section goes into the region that `>` names. If it names none but there are regions, the first one whose attributes fit takes it: `r` for read-only, `w` for writable, `x` for code, `a`, `i` and `l` for anything loaded, and `!` in front of those that must not apply. Without such a region, that's an error (`NPKLD-SCR-015`). A section that sticks out of its region is one too (`NPKLD-SCR-008`), and the message says by how much.
+`org`, `o`, `len` and `l` are short for the two words. A section goes into the region that `>` names. If it names none but there are regions, the first one whose attributes fit takes it: `r` for read-only, `w` for writable, `x` for code, `a`, `i` and `l` for anything loaded, and `!` in front of those that must not apply. Without such a region, that's an error (`NPKLD-SCR-015`), except for empty sections like the `.data` and `.bss` that an assembler adds to every object. A section that sticks out of its region is one too (`NPKLD-SCR-008`), and the message says by how much.
 
 Every region remembers how far it is filled, so sections can alternate between regions. The load address of a section, which is where a boot loader finds its contents, is
 
 1. the value of `AT(...)`,
-2. the next free place in the region that `AT>` names,
+2. the next free place in the region that `AT>` names, aligned as the section needs,
 3. as far from the address as for the section before, if both are in the same region, that one had no `AT>` and the addresses don't go back, or
 4. the address itself.
+
+## Overlays
+
+If there's too little memory for all of a program, several parts of it can use the same addresses, one after the other. `OVERLAY` describes such sections. It stands among the others in `SECTIONS`:
+
+```
+OVERLAY [address] : [NOCROSSREFS] [AT(address)] [SUBALIGN(n)] {
+    name { statements } [:header ...] [= fill]
+    ...
+} [> region] [AT> region] [:header ...] [= fill]
+```
+
+All of its sections begin at one address, and are loaded one directly behind the other. Without an address, that's the next free one, aligned for the first section. `.` goes on behind the longest section, and only that one counts for the region. What stands behind the last brace is for all sections that don't say something else.
+
+For each section there are two symbols if something refers to them: `__load_start_NAME` and `__load_stop_NAME` tell where it's loaded, and where that ends. What C doesn't allow in names is left out of `NAME`. With these, a program brings a section to the place where it's used:
+
+```ld
+MEMORY {
+    ROM (rx) : ORIGIN = 0x100000, LENGTH = 512K
+    RAM (rw) : ORIGIN = 0x800000, LENGTH = 64K
+}
+
+SECTIONS {
+    .text : { *(.text .text.*) *(.rodata .rodata.*) } > ROM
+    OVERLAY : NOCROSSREFS {
+        .menu { *(.menu) }
+        .game { *(.game) }
+    } > RAM AT> ROM
+    stage = ADDR(.menu);
+    .data : { *(.data .data.*) } > RAM AT> ROM
+    .bss : { *(.bss .bss.* COMMON) } > RAM
+}
+```
+
+```c
+extern char __load_start_game[], __load_stop_game[], stage[];
+
+memcpy(stage, __load_start_game, __load_stop_game - __load_start_game);
+```
+
+`NOCROSSREFS` makes sure that no section of the overlay refers to another one, which isn't there at that time. Nothing else gets between its sections: orphans go behind all of them, and `INSERT` beside one of them means beside all.
 
 ## Program headers
 
@@ -262,7 +306,7 @@ SECTIONS {
 }
 ```
 
-A `:name` behind an output section puts it into this header, and the following sections as well until the next one. A section can be in several headers, but only in one `PT_LOAD`, and `:NONE` stands for none. A `PT_LOAD` goes from the lowest to the highest address of its sections, and no others may stand between them. `FILEHDR` and `PHDRS` put the ELF header and the table of headers in front of the first section of a load; `AT(address)` sets its load address, and `FLAGS(n)` its permissions: 4 to read, 2 to write, 1 to execute.
+A `:name` behind an output section puts it into this header, and the following sections as well until the next one. A section can be in several headers, but only in one `PT_LOAD`, and `:NONE` stands for none. A `PT_LOAD` goes from the lowest to the highest address of its sections, and no others may stand between them. But if they're not all equally far from their load addresses, as in an [overlay](#overlays), one header can't be right for both. Then it goes by the load addresses, and so does the place of the sections in the file. `FILEHDR` and `PHDRS` put the ELF header and the table of headers in front of the first section of a load; `AT(address)` sets its load address, and `FLAGS(n)` its permissions: 4 to read, 2 to write, 1 to execute.
 
 The types are `PT_LOAD`, `PT_PHDR`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`, `PT_NOTE`, `PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_GNU_EH_FRAME`, `PT_GNU_PROPERTY`, `PT_SHLIB`, `PT_NULL`, or a number. A dynamic program needs a `PT_INTERP` for `.interp` and a `PT_DYNAMIC` for `.dynamic`, thread-local variables need a `PT_TLS` for `.tdata` and `.tbss`, and exceptions a `PT_GNU_EH_FRAME` for `.eh_frame_hdr`.
 
@@ -289,4 +333,4 @@ If the options leave no room for the headers in front of the sections, or put a 
 
 ## Not supported
 
-These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `NOCROSSREFS`, `NOCROSSREFS_TO`, `INHIBIT_COMMON_ALLOCATION`, `ASCII` and `SPECIAL`.
+These are refused by name (`NPKLD-SCR-003`): `INHIBIT_COMMON_ALLOCATION`, `ASCII` and `SPECIAL`.

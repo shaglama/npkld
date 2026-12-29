@@ -75,11 +75,27 @@ func:take_built_in = bool(Session->:s) never fails {
 
 // --- INSERT ------------------------------------------------------------------
 
-// Where another section goes behind the one of statement number `at`. Symbols that mark its end
-// stay with it, and so does all that follows if that's no section.
+// The statement with the last section of the OVERLAY that the one of statement `at` is part of,
+// or with the first one if `step` is -1. If that's in none, `at`.
+func:end_of_overlay = int64(Session->:s, int64:at, int64:step) never fails {
+    int64:overlay = s.script.out_secs[s.script.stmts[at].out].overlay;
+    int64:found = at;
+    int64:i = at + step;
+    while (overlay != NONE && i >= 0i64 && i < s.script.stmts.count) unbounded { // it goes one way
+        int64:k = s.script.stmts[i].out;
+        if (k != NONE && s.script.out_secs[k].overlay != overlay) { break; }
+        if (k != NONE) { found = i; }
+        i = i + step;
+    }
+    pass found;
+};
+
+// Where another section goes behind the one of statement number `at`, or behind the OVERLAY that
+// it's part of. Symbols that mark its end stay with it, and so does all that follows if that's
+// no section.
 pub func:behind_section = int64(Session->:s, int64:at) never fails {
     int64:place = NONE;
-    for (int64:i in (at + 1i64)...s.script.stmts.count) {
+    for (int64:i in ((raw end_of_overlay(s, at, 1i64)) + 1i64)...s.script.stmts.count) {
         ScrStmt:st = s.script.stmts[i];
         bool:is_mark = st.item != NONE && st.insert == s.script.stmts[at].insert &&
                        !(raw str_eq_lit(s, s.script.items[st.item].name, "."));
@@ -96,7 +112,7 @@ func:insertion_point = int64(Session->:s, int64:n) never fails {
     for (int64:i in 0i64...s.script.stmts.count) {
         int64:k = s.script.stmts[i].out;
         if (k == NONE || s.script.stmts[i].insert >= n || s.script.out_secs[k].name.i != to.beside.i) { continue; }
-        pass is (to.behind) : (raw behind_section(s, i)) : i;
+        pass is (to.behind) : (raw behind_section(s, i)) : (raw end_of_overlay(s, i, -1i64));
     }
     pass NONE;
 };

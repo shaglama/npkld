@@ -722,6 +722,7 @@ pub struct:ScrOutSec = {
     int64:subalign_expr; // SUBALIGN(...)
     StrId:region;        // >region, or NO_STR
     StrId:load_region;   // AT>region, or NO_STR
+    int64:overlay;       // the first section of the OVERLAY that it's part of, or -1
     int64:first_phdr;    // range in Script.phdr_names: ":text :note"
     int64:phdr_count;
     ScrFill:fill;        // =0x90
@@ -756,6 +757,14 @@ pub struct:ScrInsert = {
     bool:behind;         // AFTER
     StrId:file;          // where it stands
     int64:line;
+};
+
+// Output sections that must not refer to each other: NOCROSSREFS, or NOCROSSREFS_TO.
+#[derive(Copy)]
+pub struct:ScrApart = {
+    int64:first;         // range in Script.apart_names
+    int64:count;
+    bool:to_first;       // only the first one must not be referred to
 };
 
 // A symbol that the script assigns to.

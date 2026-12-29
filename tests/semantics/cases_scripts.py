@@ -1,5 +1,6 @@
 """Links with a -T linker script."""
 
+import struct
 import subprocess
 
 from harness import (LINKERS, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
@@ -300,6 +301,18 @@ def full_region_is_refused(t):
         MEMORY { rom : ORIGIN = 0, LENGTH = 1K  small : ORIGIN = 0x10000, LENGTH = 90 }
         SECTIONS { .text : { *(.text) } > rom  .data : { *(.data) } > small }"""))
     t.refused(r, "NPKLD-SCR-008", "small, by 10 bytes, beginning with .data")
+
+
+@case(differs={"lld": "wants a region for every section"})
+def empty_sections_need_no_region(t):
+    """Assemblers add an empty .data and .bss to every object, and nobody has to say where they go."""
+    a = t.obj("a.s", RET)
+    for data in "", ".data : { *(.data) } .bss : { *(.bss) }":
+        elf = t.elf(t.ld("p", a, script(t, "MEMORY { ram : ORIGIN = 0x7000, LENGTH = 1K } SECTIONS { .text 0x7c00 : { *(.text) } " + data + " }")))
+        expect(elf.section(".text")["sh_addr"], 0x7c00, "address")
+    b = t.obj("b.s", RET + bytes_in(".data", [1], RW))
+    r = t.ld_try("-o", "p", b, script(t, "MEMORY { ram : ORIGIN = 0x7000, LENGTH = 1K } SECTIONS { .text 0x7c00 : { *(.text) } }"))
+    t.refused(r, "NPKLD-SCR-015", ".data")
 
 
 @case(differs={"bfd": "only warns about a region that doesn't exist"})
@@ -732,6 +745,18 @@ def script_can_write_data(t):
 
 
 @case
+def fill_in_front_of_discarded_sections(t):
+    """The name /DISCARD/ behind a pattern isn't a division."""
+    a = t.obj("a.s", RET + bytes_in(".gone", [1]))
+    for pattern, byte in ("0x90909090", 0x90), ("0x24242424 / 2", 0x12), ("(0x90909090)", 0x90):
+        if t.linker == "lld" and "/" in pattern:
+            continue  # does take the name for one there
+        elf = t.elf(t.ld("p", a, script(t, "SECTIONS { .text 0x1000 : { *(.text) . = ALIGN(4); } =%s /DISCARD/ : { *(.gone) } }" % pattern)))
+        expect(elf.content(".text")[-1], byte, "the last byte with =" + pattern)
+        expect(".gone" in elf.section_names(), False, "the discarded section is there")
+
+
+@case
 def gaps_are_filled(t):
     """=pattern for a whole section, FILL from its place on."""
     a = t.obj("a.s", RET + bytes_in(".one", [1]) + section(".two", " .p2align 2\n .byte 2") + bytes_in(".three", [3]))
@@ -947,6 +972,25 @@ def kernel_with_phdrs_and_relocations(t):
     expect(elf.sym("kernel_end")["value"], elf.section(".bss")["sh_addr"] + elf.section(".bss")["sh_size"], "kernel_end")
 
 
+@case(differs={"lld": "lets the header say where its sections are loaded, whatever the script says"})
+def header_with_sections_loaded_elsewhere(t):
+    """One header can't be right for addresses and for load addresses if the distances differ. Then the latter count."""
+    a = t.obj("a.s", RET + bytes_in(".one", [1] * 14) + bytes_in(".two", [2] * 5) + bytes_in(".three", [3] * 4, RW) + section(".bss", " .zero 8", BSS))
+    text = "PHDRS { text PT_LOAD; data PT_LOAD; } SECTIONS { .text 0x1000 : %s { *(.text) } :text %s .three : { *(.three) } .bss : { *(.bss) } }"
+    for where, sections, vaddr, paddr, contents in (
+            ("", "OVERLAY 0x2000 : AT(0x4000) { .one { *(.one) } .two { *(.two) } } :data", 0x2000, 0x4000, b"\1" * 14 + b"\2" * 5),
+            ("", ".one 0x2000 : AT(0x4000) { *(.one) } :data .two 0x3000 : AT(0x4010) { *(.two) }", 0x2000, 0x4000, b"\1" * 14 + bytes(2) + b"\2" * 5),
+            ("", ".one 0x2000 : AT(0x4010) { *(.one) } :data .two 0x3000 : AT(0x4000) { *(.two) }", 0x3000, 0x4000, b"\2" * 5 + b"\3" * 4)):
+        elf = t.elf(t.ld("p", a, script(t, text % (where, sections))))
+        data = elf.segments(PT_LOAD)[1]
+        expect((data["p_vaddr"], data["p_paddr"]), (vaddr, paddr), f"{sections}: p_vaddr, p_paddr")
+        expect(elf.data[data["p_offset"]:][:len(contents)], contents, f"{sections}: contents")
+        expect([elf.content(n) for n in (".one", ".two", ".three")], [b"\1" * 14, b"\2" * 5, b"\3" * 4], "contents of the sections")
+    r = t.ld_try("-o", "p", a, script(t, text % ("AT(0x4005)", ".one 0x2000 : AT(0x4010) { *(.one) } :data .two 0x3000 : AT(0x4000) { *(.two) }")))
+    if t.npkld:  # GNU ld loads zeros over the code
+        t.refused(r, "NPKLD-SCR-016", "other sections are loaded between those of data")
+
+
 @case
 def wrong_phdrs_are_refused(t):
     """Unknown names, and headers without room for what they should hold."""
@@ -992,6 +1036,185 @@ def thread_local_data_takes_no_room(t):
     expect([elf.section(n)["sh_addr"] for n in (".tdata", ".tbss", ".data")], [0x2000, 0x2004, 0x2004], "addresses")
     tls = elf.segments(PT_TLS)
     expect([(p["p_vaddr"], p["p_filesz"], p["p_memsz"]) for p in tls], [(0x2000, 4, 44)], "PT_TLS")
+
+
+# --- overlays ----------------------------------------------------------------
+
+def overlay_parts(t):
+    """An object with sections for an OVERLAY: 14 bytes, 5 bytes and 21 bytes."""
+    names = [f"__load_{end}_{name}" for name in ("one", "two", "x3", "none") for end in ("start", "stop")]
+    return t.obj("parts.s", RET + bytes_in(".one", [1] * 14, RX) + bytes_in(".two", [2] * 5, RX) + bytes_in(".x-3", [3] * 21, RX) +
+                 bytes_in(".data", [4] * 4, RW) + section(".refs", "".join(f" .weak {n}\n .quad {n}\n" for n in names)))
+
+
+def loaded_from(elf, address):
+    """Where the sections at an address are loaded from, and how many bytes."""
+    return [(p["p_paddr"], p["p_filesz"]) for p in elf.segments(PT_LOAD) if p["p_vaddr"] == address]
+
+
+@case(differs={"lld": "defines no symbols for the load addresses"})
+def overlay_shares_an_address(t):
+    """The sections of an OVERLAY begin at one address, and are loaded one behind the other."""
+    a = overlay_parts(t)
+    elf = t.elf(t.ld("p", a, script(t, """
+        SECTIONS { .text 0x1000 : { *(.text .refs) }
+          OVERLAY 0x2000 : AT(0x5001) { .one { *(.one) } .none { *(.none) } .two { *(.two) } .x-3 { *(.x-3) } }
+          after = .;
+          .data 0x3000 : { *(.data) } }""")))
+    names = [".one", ".two", ".x-3"]
+    expect([elf.section(n)["sh_addr"] for n in names], [0x2000] * 3, "addresses")
+    expect([elf.content(n) for n in names], [b"\1" * 14, b"\2" * 5, b"\3" * 21], "contents")
+    expect(loaded_from(elf, 0x2000), [(0x5001, 14), (0x500f, 5), (0x5014, 21)], "load addresses and sizes")
+    expect(elf.sym("after")["value"], 0x2000 + 21, "`.` behind the overlay, which goes to the end of its longest section")
+    words = list(struct.unpack("<8Q", elf.content(".text")[1:65]))
+    expect(words[:6], [0x5001, 0x500f, 0x500f, 0x5014, 0x5014, 0x5029], "__load_start_ and __load_stop_ of all sections")
+    expect(words[6], words[7], "__load_start_ and __load_stop_ of an empty section")
+
+
+@case(differs={"lld": "gives the first section no alignment either"})
+def overlay_begins_at_dot(t):
+    """Without an address, an OVERLAY begins where its first section may."""
+    a = t.obj("a.s", RET + section(".one", " .p2align 4\n .quad 1, 2", RX) + bytes_in(".two", [3] * 3, RX))
+    text = "SECTIONS { .text 0x1000 : { *(.text) } OVERLAY : { .one { *(.one) } .none { *(.none) } .two { *(.two) } .three { *(.three) } } }"
+    elf = t.elf(t.ld("p", a, script(t, text)))
+    expect([elf.section(n)["sh_addr"] for n in (".one", ".two")], [0x1010] * 2, "addresses")
+    expect(loaded_from(elf, 0x1010)[-1], (0x1020, 3), "where the second section is loaded")
+    if t.npkld:  # GNU ld pads the third section to the address that it needs
+        b = t.obj("b.s", section(".three", " .p2align 5\n .quad 4", RX))
+        r = t.ld_try("-o", "p", a, b, script(t, text))
+        expect((r.rc, t.elf("p").section(".three")["sh_addr"]), (0, 0x1010), "exit code, address of the third section")
+        expect_in("NPKLD-SCR-018 [Warning]", r.err, "warning")
+        expect_in(".three", r.err, "warning")
+
+
+@case(differs={"lld": "knows no regions for overlays"})
+def overlays_in_regions(t):
+    """In a region, only the longest section of an OVERLAY counts. All of them need room where they're loaded from."""
+    a = overlay_parts(t)
+    text = """
+        MEMORY { rom : ORIGIN = 0x8000, LENGTH = %d  ram : ORIGIN = 0x100, LENGTH = %d }
+        SECTIONS { .text : { *(.text) BYTE(0) BYTE(0) } > rom
+                   OVERLAY : { .one { *(.one) } .two { *(.two) } } > ram AT> rom
+                   OVERLAY : { .x-3 { *(.x-3) } .data { *(.data) } } > ram AT> rom
+                   /DISCARD/ : { *(.refs) } }"""
+    elf = t.elf(t.ld("p", a, script(t, text % (47, 35))))
+    expect([elf.section(n)["sh_addr"] for n in (".one", ".two", ".x-3", ".data")], [0x100, 0x100, 0x10e, 0x10e], "addresses")
+    expect(loaded_from(elf, 0x100) + loaded_from(elf, 0x10e), [(0x8003, 14), (0x8011, 5), (0x8016, 21), (0x802b, 4)], "load addresses")
+    t.refused(t.ld_try("-o", "p", a, script(t, text % (47, 34))), "NPKLD-SCR-008", "ram, by 1 bytes, beginning with .x-3")
+    t.refused(t.ld_try("-o", "p", a, script(t, text % (46, 35))), "NPKLD-SCR-008", "rom, by 1 bytes, beginning with .data")
+
+
+@case(differs={"lld": "knows only an address and AT for overlays"})
+def overlay_has_options_for_all(t):
+    """What stands behind the brace of an OVERLAY is for the sections that say nothing else."""
+    elf = t.elf(t.ld("p", overlay_parts(t), script(t, """
+        PHDRS { text PT_LOAD; one PT_LOAD; rest PT_LOAD; }
+        SECTIONS { .text 0x1000 : { *(.text) } :text
+          OVERLAY 0x2000 : AT(0x5000) SUBALIGN(8) { .one { *(.one) . = 18; } :one =0xaabb  .two { *(.two) *(.x-3) } } :rest =0xcc
+          /DISCARD/ : { *(.refs .data) } }""")))
+    expect(elf.content(".one"), b"\1" * 14 + b"\xaa\xbb" * 2, "a section with a fill of its own")
+    expect(elf.content(".two"), b"\2" * 5 + b"\xcc" * 3 + b"\3" * 21, "a section without")
+    expect([(p["p_vaddr"], p["p_paddr"], p["p_filesz"]) for p in elf.segments(PT_LOAD)],
+           [(0x1000, 0x1000, 1), (0x2000, 0x5000, 18), (0x2000, 0x5012, 29)], "loads")
+
+
+@case(differs={"bfd": "lets other sections overlap those of an overlay, and finds none of these for INSERT",
+               "lld": "has no INSERT for all of an overlay"})
+def overlay_keeps_together(t):
+    """Nothing else may stand at the addresses of an OVERLAY, and INSERT puts nothing between its sections."""
+    a = overlay_parts(t)
+    text = "SECTIONS { .text 0x1000 : { *(.text .refs) } OVERLAY 0x2000 : { .x-3 { *(.x-3) } .one { *(.one) } .two { *(.two) } } .data %s : { *(.data) } }"
+    t.refused(t.ld_try("-o", "p", a, script(t, text % "0x2010")), "NPKLD-SCR-014", ".x-3 and .data at 0x2010")
+    base = script(t, text % "")
+    for where, address in ("BEFORE .one", 0x1041), ("BEFORE .x-3", 0x1041), ("AFTER .x-3", 0x2015), ("AFTER .two", 0x2015):
+        elf = t.elf(t.ld("p", a, base, script(t, "SECTIONS { .new : { BYTE(9) } } INSERT " + where + ";", "new.ld")))
+        expect(elf.section(".new")["sh_addr"], address, where)
+        expect([elf.section(n)["sh_addr"] for n in (".x-3", ".one", ".two")], [0x2000] * 3, "addresses of the overlay")
+
+
+@case(differs={"lld": "defines no symbols for the load addresses"})
+def program_swaps_its_overlays(t):
+    """A flat image that brings one section of its OVERLAY after the other to where it runs."""
+    image = t.obj("image.c", """
+        extern char __load_start_ov1[], __load_stop_ov1[], __load_start_ov2[], __load_stop_ov2[], area[];
+        int first(int), second(int);
+        static void bring(const char *from, const char *stop) { volatile char *to = area; while (from < stop) *to++ = *from++; }
+        __attribute__((section(".entry"))) int entry(int x) {
+            bring(__load_start_ov1, __load_stop_ov1);
+            x = first(x);
+            bring(__load_start_ov2, __load_stop_ov2);
+            return second(x);
+        }
+        __attribute__((section(".ov1"))) int first(int x) { return x * 3; }
+        __attribute__((section(".ov2"))) int second(int x) { return x + 7; }
+        """, "-O1", "-ffreestanding", "-fno-pic", "-fno-stack-protector", "-fcf-protection=none", "-fno-asynchronous-unwind-tables")
+    t.ld("image.bin", image, "--oformat=binary", script(t, """
+        ENTRY(entry)
+        SECTIONS { .text 0x10000000 : { *(.entry .text) }
+          OVERLAY 0x10010000 : AT(LOADADDR(.text) + SIZEOF(.text)) { .ov1 { *(.ov1) } .ov2 { *(.ov2) } }
+          area = ADDR(.ov1);
+          /DISCARD/ : { *(.note* .comment) } }"""))
+    host = t.obj("host.c", """
+        #include <stdio.h>
+        #include <sys/mman.h>
+        int main(void) {
+            int all = PROT_READ | PROT_WRITE | PROT_EXEC, how = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE;
+            char *p = mmap((void *)0x10000000, 0x20000, all, how, -1, 0);
+            FILE *f = fopen("image.bin", "rb");
+            if (p == MAP_FAILED || !f || !fread(p, 1, 0x10000, f)) return 1;
+            printf("%d\\n", ((int (*)(int))p)(5));
+        }""", "-fPIE")
+    t.prints(t.link("host", host, "-pie"), "22")
+
+
+@case(differs={"lld": "overlooks references to symbols that a script defines"})
+def nocrossrefs_keeps_sections_apart(t):
+    """No section of NOCROSSREFS may refer to another one, and only the first of NOCROSSREFS_TO mustn't be referred to."""
+    a = t.obj("a.s", """
+        .globl _start, two
+        .comm big, 8
+        .text
+        _start: call one
+         call two
+        .section .one,"ax"
+        one: lea inner(%rip), %rax
+         ret
+        .section .two,"ax"
+        two: ret
+        inner: ret
+        .section .three,"ax"
+         mov two@GOTPCREL(%rip), %rax
+         call begin_one
+         ret
+        .section .four,"ax"
+         lea big(%rip), %rax
+        """)
+    layout = """SECTIONS { .text 0x1000 : { *(.text) } .one : { begin_one = .; *(.one) } .two : { *(.two) } .three : { *(.three) }
+                           .four : { *(.four) } .got : { *(.got*) } .bss : { *(.bss COMMON) } }\n"""
+    for command, wrong in (("NOCROSSREFS(.one .two)", (".one", ".two")), ("NOCROSSREFS(.nowhere .two .three)", (".three", ".two")),
+                           ("NOCROSSREFS(.one .three)", (".three", ".one")), ("NOCROSSREFS(.bss .four)", (".four", ".bss")),
+                           ("NOCROSSREFS_TO(.two .one)", (".one", ".two")), ("NOCROSSREFS_TO(.two .three)", (".three", ".two")),
+                           ("NOCROSSREFS(.one .four) NOCROSSREFS(.two .four) NOCROSSREFS(.nowhere .one)", None),
+                           ("NOCROSSREFS_TO(.one .two .four) NOCROSSREFS_TO(.three .one .two)", None)):
+        for option in [], ["-r"]:
+            if option and "bss" in command:
+                continue  # -r leaves common symbols without a place
+            r = t.ld_try("-o", "p", a, script(t, layout + command), *option)
+            if wrong is None:
+                expect(r.rc, 0, f"{command} {option}: exit code")
+                continue
+            t.refused(r, "NPKLD-SCR-021", "from {} to {}".format(*wrong))
+            if not t.npkld:
+                expect_in("cross reference", r.err, f"{command} {option}")
+
+
+@case
+def overlay_without_cross_references(t):
+    """NOCROSSREFS behind the colon of an OVERLAY is about all of its sections."""
+    a = t.obj("a.s", RET + section(".one", " call two\n ret", RX) + section(".two", " .globl two\ntwo: ret", RX))
+    text = "SECTIONS { .text 0x1000 : { *(.text) } OVERLAY 0x2000 : %s { .one { *(.one) } .two { *(.two) } } }"
+    t.ld("p", a, script(t, text % ""))
+    t.refused(t.ld_try("-o", "p", a, script(t, text % "NOCROSSREFS AT(0x5000)")), "NPKLD-SCR-021", "from .one to .two")
 
 
 # --- checks ------------------------------------------------------------------
@@ -1040,6 +1263,11 @@ def wrong_syntax_is_refused_with_its_line(t):
             ("SECTIONS {\n .text : { *(.text) }\n\n x = ; }", "NPKLD-SCR-002", "line 4"),
             ("SECTIONS { .text : { *(.text) }", "NPKLD-SCR-002", "line 1"),
             ("MEMORY { rom (rq) : ORIGIN = 0, LENGTH = 1K }", "NPKLD-SCR-002", "line 1"),
+            ("SECTIONS { OVERLAY 0x1000 :\n { .a : { *(.a) } } }", "NPKLD-SCR-002", "line 2: expected '{' behind the output section .a"),
+            ("SECTIONS { OVERLAY 0x1000 :\n ALIGN(8) { .a { *(.a) } } }", "NPKLD-SCR-002", "line 2: expected '{' before ALIGN"),
+            ("SECTIONS { OVERLAY 0x1000 : {\n . = 5; } }", "NPKLD-SCR-002", "line 2"),
+            ("SECTIONS { OVERLAY 0x1000 : { .a { *(.a) }", "NPKLD-SCR-002", "line 1: expected '}' behind the sections of an OVERLAY"),
+            ("NOCROSSREFS(.a", "NPKLD-SCR-002", "line 1: expected ')' behind NOCROSSREFS"),
             ("/* never closed", "NPKLD-SCR-002", "line 1"),
             ("x = 1;\nFROBNICATE(x)", "NPKLD-SCR-003", "line 2: FROBNICATE"),
             ("x = 1;\nFROBNICATE\n\n\n(x)", "NPKLD-SCR-003", "line 2: FROBNICATE")):
@@ -1053,8 +1281,7 @@ def unsupported_commands_are_named(t):
     a = t.obj("a.s", RET)
     if not t.npkld:
         return
-    for text, what in (("SECTIONS { OVERLAY 0x1000 : { .a { *(.a) } } }", "OVERLAY"),
-                       ("NOCROSSREFS(.a .b)", "NOCROSSREFS"), ("NOCROSSREFS_TO(.a .b)", "NOCROSSREFS_TO"),
+    for text, what in (("INHIBIT_COMMON_ALLOCATION", "INHIBIT_COMMON_ALLOCATION"),
                        ("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
                        ("SECTIONS { .text : SPECIAL { *(.text) } }", "SPECIAL")):
         t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", what)

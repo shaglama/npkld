@@ -101,6 +101,9 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
 - The `SECTIONS` of a script among the inputs only add to the layout, with a warning, as one may have forgotten `-T`. ld.lld takes them for all of the layout.
 - `INSERT` moves assignments along with the sections. ld.lld leaves them where they are, so that they get other values.
+- An `OVERLAY` has symbols for the load addresses of its sections, and it can have regions, headers, a fill, `SUBALIGN` and `NOCROSSREFS`. ld.lld knows an address and `AT`. Without an address, it doesn't align the sections.
+- Empty sections need no region. ld.lld wants one for all.
+- If the sections of a header in `PHDRS` are at different distances from their load addresses, they stand in the file as they're loaded. ld.lld goes by the addresses, and what's loaded isn't where `LOADADDR` says.
 
 Where npkld isn't like GNU ld:
 
@@ -113,6 +116,9 @@ Where npkld isn't like GNU ld:
 - Files that `INCLUDE` or a pattern names are looked for beside the script too, if they're nowhere else.
 - A file is linked once, even if the script has two names for it. GNU ld links it for each of them.
 - `STARTUP` in a script among the inputs is refused. GNU ld ignores it there.
+- `AT>` aligns the load address as the section needs, as GNU ld's manual says. GNU ld itself packs the sections. ld.lld also leaves the room that is between their addresses.
+- The sections of an `OVERLAY` are always loaded one behind the other. GNU ld loads one that has other flags than the one before, or no contents, at the address where it's used, and warns that the dot moved backwards.
+- What overlaps an `OVERLAY` is an error, and `INSERT` finds its sections. GNU ld doesn't notice the first, and refuses the second.
 - `INSERT` may stand in any of several scripts, and in one among the inputs. For GNU ld its script has to be the first.
 - `-Ttext=0x401000` works although the image starts at 0x400000. In GNU ld's script, stubs already stand there.
 - A flat image has just the bytes from the lowest to the highest load address. GNU ld rounds to pages between sections of its own script; ld.lld counts sections without contents for the lowest address.

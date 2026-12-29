@@ -479,6 +479,18 @@ func:takes_flags = bool(ScrMemory->:m, uint64:flags) never fails {
     pass (flags & m.takes_set) != 0u64 || ((~flags) & m.takes_clear) != 0u64;
 };
 
+// Whether anything in an output section takes room, or may do so.
+func:may_take_room = bool(Session->:s, ScrOutSec->:o) never fails {
+    if (o.out.i <= 0i64) { pass false; }
+    Inside:has = raw look_inside(s, o);
+    if (has.data || has.moves) { pass true; }
+    OutSec:os = s.out_secs[o.out.i - 1i64];
+    for (int64:i in os.first_member...(os.first_member + os.member_count)) {
+        if (s.input_secs[s.members[i]].sh_size > 0u64) { pass true; }
+    }
+    pass false;
+};
+
 func:region_error = NIL(Session->:s, ScrOutSec->:o, string:what) never fails {
     string:text = string_concat(raw str_text(s, o.name), what);
     if (o.line > 0i64) { text = raw at_line(o.line, text); }
@@ -487,7 +499,8 @@ func:region_error = NIL(Session->:s, ScrOutSec->:o, string:what) never fails {
 };
 
 // Find the regions of every output section: those it names, or else the first one
-// that is for sections like it. An orphan stays in the region of the one before it.
+// that is for sections like it. An orphan stays in the region of the one before it, and
+// empty ones, which every assembler makes, can do without.
 func:choose_regions = bool(Session->:s) never fails {
     if (s.script.memories.count == 0i64 || s.opts.mode == LinkMode.Relocatable) { pass true; }
     bool:ok = true;
@@ -513,7 +526,7 @@ func:choose_regions = bool(Session->:s) never fails {
             for (int64:m in 0i64...s.script.memories.count) {
                 if (o.memory == NONE && raw takes_flags(@s.script.memories[m], flags)) { o.memory = m; }
             }
-            if (o.memory == NONE && o.out.i > 0i64) {
+            if (o.memory == NONE && raw may_take_room(s, @o)) {
                 drop region_error(s, @o, " names none, and no region is for sections like it");
                 ok = false;
             }

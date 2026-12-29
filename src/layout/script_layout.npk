@@ -38,6 +38,10 @@ struct:Walk = {
     uint64:load_offset;  // from its address to its load address
     bool:has_tls;        // thread-local sections without contents came before
     uint64:tls_at;       // and end here
+    int64:overlay;       // the OVERLAY of the last section, or -1
+    uint64:shared_at;    // where all of its sections begin
+    uint64:shared_stop;  // where the longest one ends so far
+    uint64:next_load;    // where the next one is loaded
 };
 
 // --- gaps and data -----------------------------------------------------------
@@ -126,13 +130,15 @@ func:run_items = NIL(Session->:s, Eval->:ev, ScrOutSec:o, OutSecId:id) never fai
 
 // Where output section `o` goes: at the address it asks for, or behind the last one
 // in its region of MEMORY, or else at `.`. In an object every section begins at 0.
-func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:align, bool:tls_zeros) never fails {
+// In an OVERLAY that `goes_on`, it's where the first section went.
+func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:align, bool:tls_zeros, bool:goes_on) never fails {
     if (s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
     uint64:at = ev.dot;
     if (tls_zeros) { at = is (w.has_tls) : w.tls_at : ev.dot; }
     else if (o.memory != NONE) { at = s.script.memories[o.memory].pos; }
-    if (o.addr_expr == NONE) { pass raw align_addr(at, align); }
-    at = (raw eval_expr(s, ev, o.addr_expr)).v;
+    if (goes_on) { at = w.shared_at; }
+    else if (o.addr_expr == NONE) { pass raw align_addr(at, align); }
+    else { at = (raw eval_expr(s, ev, o.addr_expr)).v; }
     if (o.align_expr != NONE) { pass raw align_addr(at, align); }
     if ((at & (align - 1u64)) != 0u64 && ev.report) {
         string:what = string_concat(raw str_text(s, o.name), string_concat(" at ", raw hex_text(at)));
@@ -142,8 +148,9 @@ func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:a
 };
 
 // The distance from its address to its load address.
-func:load_offset_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:at, uint64:align) never fails {
+func:load_offset_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:at, uint64:align, bool:goes_on) never fails {
     if (s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
+    if (goes_on) { pass w.next_load -% at; }
     if (o.at_expr != NONE) {
         uint64:before = ev.dot;
         ev.dot = at;
@@ -173,9 +180,11 @@ func:use_region = NIL(Session->:s, Eval->:ev, int64:m, StrId:name, uint64:from, 
 func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails {
     ScrOutSec:o = s.script.out_secs[k];
     if (o.off || o.thrown_out) { pass NIL; }
-    // One that isn't in the output moves nothing, unless it sets symbols.
+    // One that isn't in the output moves nothing, unless it sets symbols. In an OVERLAY there
+    // are symbols for its load address.
     OutSecId:id = o.out;
-    if (id.i <= 0i64 && !o.has_symbols) { pass NIL; }
+    bool:overlaid = o.overlay != NONE;
+    if (id.i <= 0i64 && !o.has_symbols && !overlaid) { pass NIL; }
     ev.line = o.line;
     ev.file = o.file;
     OutSec:os = is (id.i > 0i64) : s.out_secs[id.i - 1i64] : (raw absent_section(o.name));
@@ -186,8 +195,9 @@ func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails 
     if (least > align) { align = least; }
 
     uint64:before = ev.dot;
-    uint64:at = is (loaded) : (raw start_of(s, ev, w, @o, align, tls_zeros)) : 0u64;
-    uint64:load_offset = is (loaded) : (raw load_offset_of(s, ev, w, @o, at, align)) : 0u64;
+    bool:goes_on = overlaid && w.overlay == o.overlay && !tls_zeros;
+    uint64:at = is (loaded) : (raw start_of(s, ev, w, @o, align, tls_zeros, goes_on)) : 0u64;
+    uint64:load_offset = is (loaded) : (raw load_offset_of(s, ev, w, @o, at, align, goes_on)) : 0u64;
     if (id.i > 0i64) {
         s.out_secs[id.i - 1i64].vaddr = at;
         s.out_secs[id.i - 1i64].lma = at +% load_offset;
@@ -212,7 +222,7 @@ func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails 
         if (ev.report) { discard(raw diag_simple(s, LAY_TOO_BIG, raw str_text(s, o.name))); ev.ok = false; }
         pass NIL;
     }
-    if (!loaded) { ev.dot = before; pass NIL; }
+    if (!loaded || (overlaid && id.i <= 0i64)) { ev.dot = before; pass NIL; }
     if (tls_zeros) {
         // Every thread has its own, so it takes no addresses from what follows.
         w.has_tls = true;
@@ -228,6 +238,11 @@ func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails 
     w.load_memory = o.load_memory;
     w.load_offset = load_offset;
     w.last_vaddr = at;
+    w.shared_stop = is (goes_on && w.shared_stop > stop) : w.shared_stop : stop;
+    w.overlay = o.overlay;
+    w.shared_at = at;
+    w.next_load = stop +% load_offset;
+    if (overlaid) { ev.dot = w.shared_stop; }
     pass NIL;
 };
 
@@ -266,7 +281,10 @@ func:run_script = NIL(Session->:s, Eval->:ev, uint64:origin) never fails {
     ev.file = NO_STR;
     ev.line = 0i64;
     drop set_regions(s, ev);
-    Walk:w = Walk{ memory: NONE, load_memory: NONE, last_vaddr: 0u64, load_offset: 0u64, has_tls: false, tls_at: 0u64 };
+    Walk:w = Walk{
+        memory: NONE, load_memory: NONE, last_vaddr: 0u64, load_offset: 0u64, has_tls: false, tls_at: 0u64,
+        overlay: NONE, shared_at: 0u64, shared_stop: 0u64, next_load: 0u64
+    };
     for (int64:i in 0i64...s.script.stmts.count) {
         ScrStmt:st = s.script.stmts[i];
         ev.stmt = i;
@@ -562,17 +580,40 @@ func:takes_room = bool(Session->:s, int64:first, int64:stop) never fails {
     pass false;
 };
 
+func:has_contents = bool(OutSec->:os) never fails {
+    pass os.size > 0u64 && os.sh_type != SHT_NOBITS && (os.sh_flags & SHF_ALLOC) != 0u64;
+};
+
+// The section of header `h` with the lowest load address, if their distances to that differ, as
+// in an OVERLAY. One load can't be right for both addresses then, and those that the script
+// gives for loading count. Otherwise NONE.
+func:first_loaded = int64(Session->:s, List<Range>->:of, int64:h, int64:first_load) never fails {
+    int64:lowest = NONE;
+    bool:differ = false;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec:os = s.out_secs[i];
+        if (!(raw has_contents(@os)) || !(raw is_in_header(s, (<-of)[i], h, first_load))) { continue; }
+        if (lowest == NONE) { lowest = i; continue; }
+        OutSec:low = s.out_secs[lowest];
+        if ((os.lma -% os.vaddr) != (low.lma -% low.vaddr)) { differ = true; }
+        if (os.lma < low.lma) { lowest = i; }
+    }
+    pass is (differ) : lowest : NONE;
+};
+
 // What the header number `h` covers: from its first section to its last one. With
 // PHDRS and FILEHDR it begins at the start of the image.
 func:covered = Load(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:first_load) never fails {
     ScrPhdr:p = s.script.phdrs[h];
     Load:ld = raw new_load(0i64, 0u32, 1u64);
+    int64:lowest = is (p.p_type == PT_LOAD) : (raw first_loaded(s, of, h, first_load)) : NONE;
+    ld.as_loaded = lowest != NONE;
     for (int64:k in 0i64...s.script.by_address.count) {
         int64:i = s.script.by_address[k];
         OutSec:os = s.out_secs[i];
         if (!(raw is_in_header(s, (<-of)[i], h, first_load))) { continue; }
         if (ld.stop == 0i64) { ld.first = k; ld.stop = k; ld.vaddr = os.vaddr; ld.paddr = os.lma; }
-        if (p.p_type == PT_LOAD && (raw takes_room(s, ld.stop, k))) {
+        if (p.p_type == PT_LOAD && !ld.as_loaded && (raw takes_room(s, ld.stop, k))) {
             string:what = string_concat("other sections stand between those of ", raw str_text(s, p.name));
             drop script_error(s, ev, SCR_PHDRS, what);
         }
@@ -581,6 +622,10 @@ func:covered = Load(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:fir
         if (os.align > ld.align) { ld.align = os.align; }
     }
     if (p.p_type != PT_LOAD) { pass ld; }
+    if (ld.as_loaded) {
+        ld.vaddr = s.out_secs[lowest].vaddr;
+        ld.paddr = s.out_secs[lowest].lma;
+    }
     if (ld.align < (raw page_size(s))) { ld.align = raw page_size(s); }
     if (ld.stop == 0i64) { ld.vaddr = s.base_vaddr; ld.paddr = s.base_vaddr; }
     if (p.file_header || p.table) {
@@ -589,6 +634,40 @@ func:covered = Load(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:fir
         if ((ld.vaddr & (ld.align - 1u64)) != 0u64) { ld.align = raw page_size(s); }
     }
     pass ld;
+};
+
+// As place_load, for a load whose sections stand in the file as they're loaded: those of
+// header `h`. Sections without contents belong to it if they have the same distance to their
+// load address as the one before.
+func:place_as_loaded = uint64(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:first_load, Load->:ld, uint64:at) never fails {
+    ld.file_off = is (at == 0u64) : 0u64 : (raw align_vaddr_to_off(at, ld.vaddr, ld.align));
+    uint64:size = 0u64;
+    uint64:room = 0u64;
+    uint64:shift = 0u64;
+    for (int64:k in ld.first...ld.stop) {
+        int64:i = s.script.by_address[k];
+        OutSec->:os = @s.out_secs[i];
+        if (!(raw is_in_header(s, (<-of)[i], h, first_load))) { continue; }
+        uint64:offset = os.lma -% ld.paddr;
+        if (raw has_contents(os)) {
+            shift = os.lma -% os.vaddr;
+            size = raw larger(size, offset +% os.size);
+        } else if (os.size == 0u64 || (raw is_tls_nobits(os)) || (os.lma -% os.vaddr) != shift) {
+            os.file_off = ld.file_off +% size;
+            continue;
+        }
+        os.file_off = ld.file_off +% offset;
+        room = raw larger(room, offset +% os.size);
+    }
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if (!(raw has_contents(os)) || (os.lma -% ld.paddr) >= size || raw is_in_header(s, (<-of)[i], h, first_load)) { continue; }
+        string:what = string_concat("other sections are loaded between those of ", raw str_text(s, s.script.phdrs[h].name));
+        drop script_error(s, ev, SCR_PHDRS, what);
+    }
+    ld.file_size = size;
+    ld.mem_size = raw larger(size, room);
+    pass ld.file_off +% size;
 };
 
 // The lowest address of a loaded section, or the highest there is without any.
@@ -635,12 +714,14 @@ func:follow_phdrs = uint64(Session->:s, Eval->:ev) never fails {
         if (p.p_type == PT_LOAD) {
             drop align_load(s, @ld);
             bool:begins_file = p.file_header || p.table;
-            uint64:stop = raw place_load(s, @ld, is (begins_file) : 0u64 : at);
+            uint64:from = is (begins_file) : 0u64 : at;
+            uint64:stop = is (ld.as_loaded) : (raw place_as_loaded(s, ev, @of, h, first_load, @ld, from)) : (raw place_load(s, @ld, from));
             if (begins_file && ld.file_size < headers) { ld.file_size = headers; }
             if (ld.mem_size < ld.file_size) { ld.mem_size = ld.file_size; }
             if (stop > at) { at = stop; }
             for (int64:k in ld.first...ld.stop) {
                 int64:i = s.script.by_address[k];
+                if (ld.as_loaded && !(raw is_in_header(s, of[i], h, first_load))) { continue; }
                 if (in_load[i] && s.out_secs[i].size > 0u64) {
                     string:what = string_concat(raw str_text(s, s.out_secs[i].name), " is in two loads");
                     drop script_error(s, ev, SCR_PHDRS, what);
@@ -752,7 +833,19 @@ func:check_regions = bool(Session->:s) never fails {
     pass ok;
 };
 
-// Whether no two sections have the same address, or load address.
+// By output section: the OVERLAY that it's part of, or -1.
+func:overlays = List<int64>(Session->:s) never fails {
+    List<int64>:out = raw list_init::<int64>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) { drop list_push(@out, NONE); }
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i > 0i64) { out[id.i - 1i64] = s.script.out_secs[k].overlay; }
+    }
+    pass move(out);
+};
+
+// Whether no two sections have the same address, or load address. Those of an OVERLAY
+// share their addresses.
 func:check_overlaps = bool(Session->:s, bool:load) never fails {
     List<SortItem>:order = raw list_init::<SortItem>(s.out_secs.count + 1i64);
     for (int64:i in 0i64...s.out_secs.count) {
@@ -762,11 +855,17 @@ func:check_overlaps = bool(Session->:s, bool:load) never fails {
         drop list_push(@order, SortItem{ key: is (load) : os.lma : os.vaddr, val: i });
     }
     drop sort_items(@order);
+    List<int64>:overlay_of = raw overlays(s);
     bool:ok = true;
+    int64:far = 0i64; // the one that reaches furthest so far
     for (int64:k in 1i64...order.count) {
-        OutSec:a = s.out_secs[order[k - 1i64].val];
+        OutSec:a = s.out_secs[order[far].val];
         OutSec:b = s.out_secs[order[k].val];
-        if ((order[k].key -% order[k - 1i64].key) >= a.size) { continue; }
+        uint64:apart = order[k].key -% order[far].key;
+        int64:overlay = overlay_of[order[k].val];
+        bool:shares = !load && overlay != NONE && overlay == overlay_of[order[far].val];
+        if ((apart +% b.size) > a.size) { far = k; }
+        if (apart >= a.size || shares) { continue; }
         string:both = string_concat(raw str_text(s, a.name), string_concat(" and ", raw str_text(s, b.name)));
         string:at = string_concat(is (load) : " at the load address " : " at ", raw hex_text(order[k].key));
         discard(raw diag_simple(s, SCR_OVERLAP, string_concat(both, at)));

@@ -192,6 +192,8 @@ pub func:next_term = string(string:src, Lex->:lx) never fails {
         while (p < lx.len && (raw is_name_char(src.ptr[p]))) decreases lx.len - p { p = p + 1i64; }
         pass raw take(src, lx, p - lx.pos);
     }
+    // Behind the fill of the section before it, this isn't a division.
+    if (raw str_eq(raw str_slice_safe(src, lx.pos, lx.pos + 9i64), "/DISCARD/")) { pass raw take(src, lx, 9i64); }
     if ((lx.pos + 1i64) < lx.len) {
         uint8:d = src.ptr[lx.pos + 1i64];
         bool:compares = d == 61u8 && (c == 60u8 || c == 62u8 || c == 61u8 || c == 33u8); // <= >= == !=

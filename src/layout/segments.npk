@@ -41,12 +41,13 @@ pub struct:Load = {
     uint64:file_size;
     uint64:mem_size;
     uint64:align;
+    bool:as_loaded;      // the file has the sections as they're loaded, not by their addresses
 };
 
 pub func:new_load = Load(int64:first, uint32:flags, uint64:align) pure never fails {
     pass Load{
         first: first, stop: first, flags: flags, file_off: 0u64, vaddr: 0u64, paddr: 0u64,
-        file_size: 0u64, mem_size: 0u64, align: align
+        file_size: 0u64, mem_size: 0u64, align: align, as_loaded: false
     };
 };
 

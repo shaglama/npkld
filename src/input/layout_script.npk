@@ -698,7 +698,7 @@ func:new_out_sec = ScrOutSec(StrId:name, StrId:file, int64:line) never fails {
         name: name, file: file, line: line, orphan: false, thrown_out: false,
         only_if: ScrOnlyIf.Always, off: false, no_contents: false, unloaded: false, read_only: false,
         sh_type: 0u32, addr_expr: NONE, at_expr: NONE, align_expr: NONE, subalign_expr: NONE,
-        region: NO_STR, load_region: NO_STR, first_phdr: 0i64, phdr_count: 0i64, fill: raw no_fill(),
+        region: NO_STR, load_region: NO_STR, overlay: NONE, first_phdr: 0i64, phdr_count: 0i64, fill: raw no_fill(),
         first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, memory: NONE,
         load_memory: NONE, first_tail: 0i64, tail_count: 0i64, vaddr: 0u64,
         lma: 0u64, size: 0u64, align: 1u64
@@ -827,6 +827,114 @@ func:read_out_sec = NIL(Session->:s, string:src, Lex->:lx, string:name, int64:de
     if (o.at_expr != NONE && o.load_region.i > 0i64) { drop syntax(s, lx, "both AT(...) and AT>region"); }
     s.script.out_secs[number] = o;
     drop list_push(@s.script.stmts, ScrStmt{ out: number, item: NONE, insert: NONE });
+    pass NIL;
+};
+
+// PROVIDE(prefix_name = value), for a section named `name`. What C has no place for in names is
+// left out.
+func:provide_mark = NIL(Session->:s, Lex->:lx, string:prefix, string:name, int64:value) never fails {
+    string:text = raw str_copy(prefix);
+    for (int64:i in 0i64...name.len) {
+        if (raw is_c_char(name.ptr[i])) { text = string_concat(text, raw str_slice_safe(name, i, i + 1i64)); }
+    }
+    ScrItem:it = raw new_item(lx, ScrItemKind.ItemAssign);
+    it.name = raw intern_str(s, text);
+    it.provide = true;
+    it.expr = value;
+    int64:item = raw add_item(s, it);
+    drop list_push(@s.script.stmts, ScrStmt{ out: NONE, item: item, insert: NONE });
+    pass NIL;
+};
+
+func:is_c_char = bool(uint8:c) pure never fails {
+    pass (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8;
+};
+
+// name { ... } [:header] [=fill], in an OVERLAY. `whole` is what all of its sections have in
+// common, and `overlay` the number of the first one.
+func:read_overlaid = NIL(Session->:s, string:src, Lex->:lx, ScrOutSec:whole, int64:overlay, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, "OVERLAY"); pass NIL; }
+    string:name = raw next_word(src, lx, false);
+    if (!lx.quoted && (name.len == 0i64 || raw is_brace(name))) {
+        drop syntax(s, lx, "expected '}' behind the sections of an OVERLAY");
+        pass NIL;
+    }
+    ScrOutSec:o = whole;
+    o.name = raw intern_str(s, name);
+    o.line = lx.line;
+    o.overlay = overlay;
+    o.thrown_out = raw str_eq(name, "/DISCARD/");
+    discard(raw expect(s, src, lx, 123u8, string_concat("behind the output section ", name)));
+    o.first_item = s.script.items.count;
+    int64:number = s.script.out_secs.count;
+    drop list_push(@s.script.out_secs, o);
+    drop read_statements(s, src, lx, Level.InSection, number, true, depth - 1i64);
+    o.item_count = s.script.items.count - o.first_item;
+    drop read_destination(s, src, lx, @o);
+    if (o.region.i > 0i64 || o.load_region.i > 0i64) { drop syntax(s, lx, "a region for one section of an OVERLAY"); }
+    s.script.out_secs[number] = o;
+    drop list_push(@s.script.stmts, ScrStmt{ out: number, item: NONE, insert: NONE });
+    if (o.thrown_out) { pass NIL; }
+    int64:from = raw add_named(s, ScrExprKind.ExprLoadAddr, name, NONE);
+    drop provide_mark(s, lx, "__load_start_", name, from);
+    int64:size = raw add_named(s, ScrExprKind.ExprSizeof, name, NONE);
+    drop provide_mark(s, lx, "__load_stop_", name, raw add_expr(s, ScrExprKind.ExprAdd, from, size));
+    pass NIL;
+};
+
+// OVERLAY [address] : [NOCROSSREFS] [AT(..)] [SUBALIGN(..)] { name { ... } ... } and what may
+// stand behind the brace of an output section. All its sections begin at one address, and are
+// loaded one behind the other (layout/script_layout.npk).
+func:read_overlay = NIL(Session->:s, string:src, Lex->:lx, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, "OVERLAY"); pass NIL; }
+    ScrOutSec:whole = raw new_out_sec(NO_STR, lx.file, lx.line);
+    if (!(raw next_is(src, lx, 58u8))) { whole.addr_expr = raw expression(s, src, lx); }
+    discard(raw expect(s, src, lx, 58u8, "behind OVERLAY"));
+    bool:apart = false;
+    while (!lx.bad && !(raw accept(src, lx, 123u8))) unbounded {
+        string:t = raw next_word(src, lx, false);
+        if (raw str_eq(t, "NOCROSSREFS")) { apart = true; }
+        else if (raw str_eq(t, "AT")) { whole.at_expr = raw bracketed(s, src, lx, t); }
+        else if (raw str_eq(t, "SUBALIGN")) { whole.subalign_expr = raw bracketed(s, src, lx, t); }
+        else { drop syntax(s, lx, string_concat("expected '{' before ", t)); }
+    }
+    int64:first = s.script.out_secs.count;
+    while (!lx.bad && !(raw accept(src, lx, 125u8))) unbounded { // every round reads a section
+        drop read_overlaid(s, src, lx, whole, first, depth - 1i64);
+    }
+    drop read_destination(s, src, lx, @whole);
+    if (whole.at_expr != NONE && whole.load_region.i > 0i64) { drop syntax(s, lx, "both AT(...) and AT>region"); }
+    ScrApart:set = ScrApart{ first: s.script.apart_names.count, count: s.script.out_secs.count - first, to_first: false };
+    for (int64:k in first...s.script.out_secs.count) {
+        ScrOutSec:o = s.script.out_secs[k];
+        o.region = whole.region;
+        o.load_region = whole.load_region;
+        if (o.phdr_count == 0i64) {
+            o.first_phdr = whole.first_phdr;
+            o.phdr_count = whole.phdr_count;
+        }
+        if (o.fill.len == 0i64 && o.fill.expr == NONE) { o.fill = whole.fill; }
+        s.script.out_secs[k] = o;
+        if (apart) { drop list_push(@s.script.apart_names, o.name); }
+    }
+    if (apart) { drop list_push(@s.script.aparts, set); }
+    pass NIL;
+};
+
+// NOCROSSREFS(section ...), and NOCROSSREFS_TO(section others ...).
+func:read_apart = NIL(Session->:s, string:src, Lex->:lx, string:word) never fails {
+    int64:first = s.script.apart_names.count;
+    discard(raw expect(s, src, lx, 40u8, string_concat("behind ", word)));
+    while (!lx.bad && !(raw accept(src, lx, 41u8))) unbounded { // every round reads a name
+        string:name = raw next_name(src, lx);
+        if (lx.quoted || !(raw str_eq(name, ","))) {
+            if (name.len == 0i64) { drop syntax(s, lx, string_concat("expected ')' behind ", word)); }
+            drop list_push(@s.script.apart_names, raw intern_str(s, name));
+        }
+    }
+    drop list_push(@s.script.aparts, ScrApart{
+        first: first, count: s.script.apart_names.count - first, to_first: raw str_eq(word, "NOCROSSREFS_TO")
+    });
     pass NIL;
 };
 
@@ -1105,6 +1213,10 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
         pass true;
     }
     if (raw str_eq(word, "INSERT")) { drop read_insert(s, src, lx); pass true; }
+    if (raw str_eq(word, "NOCROSSREFS") || raw str_eq(word, "NOCROSSREFS_TO")) {
+        drop read_apart(s, src, lx, word);
+        pass true;
+    }
     if (raw str_eq(word, "LD_FEATURE")) { discard(raw bracketed_name(s, src, lx, word)); pass true; }
     pass raw str_eq(word, "FORCE_COMMON_ALLOCATION");
 };
@@ -1185,11 +1297,8 @@ func:read_statements = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64
         if (level == Level.InMemory) { drop read_region(s, src, lx, word); continue; }
         if (level == Level.InPhdrs) { drop read_header(s, src, lx, word); continue; }
         if (!quoted && raw read_shared(s, src, lx, word)) { continue; }
-        if (raw str_eq(word, "OVERLAY")) {
-            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
-            continue;
-        }
-        drop read_out_sec(s, src, lx, word, depth - 1i64);
+        if (!quoted && raw str_eq(word, "OVERLAY")) { drop read_overlay(s, src, lx, depth - 1i64); }
+        else { drop read_out_sec(s, src, lx, word, depth - 1i64); }
     }
     pass NIL;
 };

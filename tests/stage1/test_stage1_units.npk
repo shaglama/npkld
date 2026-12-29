@@ -164,8 +164,8 @@ func:check_at06 = int32() never fails {
         if (!s.script.has_sections || !s.script.pats[0i64].keep || s.script.pats[1i64].keep) { pass 71i32; }
     }
     // What isn't supported is refused by name.
-    string[7]:refused = [ "SECTIONS { OVERLAY : { .a { *(.a) } } }", "NOCROSSREFS_TO(.a .b)",
-                          "INHIBIT_COMMON_ALLOCATION", "NOCROSSREFS(.a .b)", "SECTIONS { .a : SPECIAL { *(.a) } }", "STARTUP(a.o)",
+    string[7]:refused = [ "MAP(x.map)", "HLL(c)",
+                          "INHIBIT_COMMON_ALLOCATION", "SYSLIB(x)", "SECTIONS { .a : SPECIAL { *(.a) } }", "STARTUP(a.o)",
                           "SECTIONS { .a : { ASCII (8) \"text\" } }" ];
     for (int64:i in 0i64...7i64) {
         Session:s = raw session_init();

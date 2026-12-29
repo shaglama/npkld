@@ -132,12 +132,13 @@ The details begin with the number of the line.
 | `NPKLD-SCR-012` | Error | extern "C++" in version scripts is not supported | Name the mangled symbols, or use a pattern. |
 | `NPKLD-SCR-013` | Error | linker script expression has no value | It divides by zero, names something undefined, or addresses never settle. |
 | `NPKLD-SCR-014` | Error | output sections overlap | `--no-check-sections` allows it. |
-| `NPKLD-SCR-015` | Error | no MEMORY region for output section | The region that `>` names doesn't exist, or there are regions but none is for this kind of section. |
+| `NPKLD-SCR-015` | Error | no MEMORY region for output section | The region that `>` names doesn't exist, or there are regions but none is for this kind of section. Empty sections need none. |
 | `NPKLD-SCR-016` | Error | PHDRS cannot be laid out | The headers in the script contradict the sections, for instance if they have no room in front of them. |
 | `NPKLD-SCR-017` | Error | the output cannot do without a discarded section | `/DISCARD/` took a section of npkld's own to which code refers. |
 | `NPKLD-SCR-018` | Warning | output section is not aligned as its contents need | The script gives an address that isn't aligned. Add `ALIGN`. |
 | `NPKLD-SCR-019` | Error | no such output section to INSERT others beside | `INSERT AFTER` or `INSERT BEFORE` names a section that neither the other scripts nor the [built-in one](LINKER-SCRIPTS.md#the-built-in-script) have. |
 | `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
+| `NPKLD-SCR-021` | Error | reference between output sections that NOCROSSREFS keeps apart | Also for `NOCROSSREFS_TO`, and for `NOCROSSREFS` in an [`OVERLAY`](LINKER-SCRIPTS.md#overlays). Such sections may never be in memory together. Move what both need to a section that always is. |
 
 ### Symbols
 

@@ -47,6 +47,7 @@ use "./layout/dyn_eh.npk".*;
 use "./layout/segments.npk".*;
 use "./layout/script_match.npk".*;
 use "./layout/script_layout.npk".*;
+use "./layout/cross_refs.npk".*;
 use "./emit/writer.npk".*;
 use "./emit/object_out.npk".*;
 use "./emit/dep_file.npk".*;
@@ -232,6 +233,7 @@ func:join_objects = bool(Session->:s) never fails {
     drop match_made_sections(s);
     drop plan_object(s);
     if (!(raw layout_object(s)) || s.error_count > 0i64) { pass false; }
+    if (!(raw check_cross_refs(s))) { pass false; }
     if (!(raw emit_object(s))) { pass false; }
     pass s.opts.dep_file.len == 0i64 || raw write_dep_file(s);
 };
@@ -274,6 +276,7 @@ func:link = bool(Session->:s) never fails {
     // Where it goes. All sizes are known by now.
     drop plan_dynamic_tables(s);
     if (!(raw lay_out(s)) || s.error_count > 0i64 || s.start_over) { pass false; }
+    if (!(raw check_cross_refs(s))) { pass false; }
     if (!(raw emit_output(s))) { pass false; }
     pass s.opts.dep_file.len == 0i64 || raw write_dep_file(s);
 };

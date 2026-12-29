@@ -136,7 +136,7 @@ func:mark_target = NIL(Session->:s, Graph->:g, int64:si, int64:ri) never fails {
         pass NIL;
     }
     uint64:off = isym.value;
-    if (isym.typ == STT_SECTION) { off = raw section_target(@isym, rel.r_type, rel.r_addend); }
+    if (isym.typ == STT_SECTION) { off = off +% (rel.r_addend =>! uint64); }
     drop mark_place(s, g, isym.sec, off);
     pass NIL;
 };

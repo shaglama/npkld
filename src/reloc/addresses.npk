@@ -125,7 +125,7 @@ func:dropped_value = RelocValue() pure never fails {
     pass RelocValue{ sym: 0u64, add: 0u64, size: 0u64, undefined: false, dropped: true };
 };
 
-pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, uint32:r_type, int64:addend) never fails {
+pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, int64:addend) never fails {
     uint64:add = addend =>! uint64;
     if (isym.global_sym.i > 0i64) {
         Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
@@ -144,9 +144,8 @@ pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, uint32:r_type, i
     if (sec.discarded) { pass raw dropped_value(); }
     if (sec.body == SecBody.Pieces && isym.typ == STT_SECTION) {
         // The section stands for the piece the addend selects (doc 01 section 1.3).
-        uint64:bias = is (raw reloc_is_pcrel(r_type)) : 4u64 : 0u64;
-        uint64:at = raw input_vaddr(s, isym.sec, isym.value +% add +% bias);
-        pass RelocValue{ sym: at -% bias, add: 0u64, size: isym.size, undefined: false, dropped: false };
+        pass RelocValue{ sym: raw input_vaddr(s, isym.sec, isym.value +% add), add: 0u64, size: isym.size,
+                         undefined: false, dropped: false };
     }
     pass RelocValue{ sym: raw input_vaddr(s, isym.sec, isym.value), add: add, size: isym.size,
                      undefined: false, dropped: false };

@@ -197,6 +197,43 @@ def equal_strings_are_stored_once(t):
     expect(len(comment), len(set(comment)), "distinct strings in .comment")
 
 
+# Prints the strings that a table of distances refers to, and the one that by_code() finds.
+STRING_TABLE = """
+    #include <stdio.h>
+    extern const int table[3]; int by_code(const char **);
+    int main(void){ for (int i = 0; i < 3; i++) printf("%s ", (const char *)&table[i] + table[i]);
+                    const char *s; int r = by_code(&s); printf("%s %d\\n", s, r); return 0; }"""
+STRINGS = '.section .rodata.str1.1,"aMS",@progbits,1\n'
+DISTANCES = ('.section .rodata.t,"a",@progbits\n.globl table\n.balign 4\ntable:\n'
+             + "".join(f".long .rodata.str1.1 + {at} - .\n" for at in (0, 5, 9)))
+
+
+@case
+def tables_of_distances_find_their_strings(t):
+    """The addend of a distance to a section symbol is taken as it is. Clang writes such tables."""
+    a = t.obj("a.c", STRING_TABLE)
+    b = t.obj("b.s", STRINGS + '.string "a"\n.string "wanted"\n.Ls: .string "gh"\n.text\n.globl by_code\n'
+                     + "by_code: lea .Ls(%rip), %rax\nmov %rax, (%rdi)\nmov $7, %eax\nret\n")
+    c = t.obj("c.s", STRINGS + '.string "x"\n.string "wanted"\n.string "a"\n' + DISTANCES)
+    for flag in ("-pie", "-no-pie", "-static"):
+        t.prints(t.link("p" + flag, a, b, c, flag), "x ted a gh 7")
+        expect(t.elf("p" + flag).data.count(b"\0wanted\0"), 1, "copies of the string in both files")
+
+
+@case(differs={"lld": "refuses it, as the first string is meant by an addend below 0",
+               "bfd": "warns, and refers to somewhere else"})
+def code_refers_to_a_string_by_its_section(t):
+    """NASM refers to strings like this. The addend is less by the bytes up to the end of the
+    instruction, so it doesn't say which string is meant, and the section stays whole."""
+    a = t.obj("a.c", STRING_TABLE)
+    b = t.obj("b.s", STRINGS + '.string "a"\n.string "wanted"\n.string "gh"\n')
+    c = t.obj("c.s", STRINGS + '.string "x"\n.string "wanted"\n.string "a"\n' + DISTANCES
+                     + ".text\n.globl by_code\nby_code: lea .rodata.str1.1 + 2(%rip), %rax\nmov %rax, (%rdi)\n"
+                     + "xor %eax, %eax\ncmpl $0x746e6177, .rodata.str1.1 + 2(%rip)\nsete %al\nret\n")
+    for flag in ("-pie", "-static"):
+        t.prints(t.link("p" + flag, a, b, c, flag), "x ted a wanted 1")
+
+
 @case
 def big_alignment_holds_at_run_time(t):
     """An object may ask for more than a page of alignment."""

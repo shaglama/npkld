@@ -894,11 +894,6 @@ def relas(obj: ElfFile, sh: dict):
         yield r_off, r_info >> 32, r_info & 0xFFFFFFFF, r_add
 
 
-def section_target(isym: dict, r_type: int, addend: int) -> int:
-    """What a relocation against a section symbol selects in its section."""
-    return isym["value"] + addend + (4 if r_type in PCREL_TYPES else 0)
-
-
 def pieces_of(obj: ElfFile, sh: dict) -> list:
     """(start, bytes) of every entry of a mergeable section, or [] if it stays whole."""
     fl, es, raw = sh["sh_flags"], sh["sh_entsize"], obj.section_bytes(sh)
@@ -930,14 +925,14 @@ class Placement:
         dropped = self.dropped_groups(objs)
         members, pools = {}, {}
         for oi, obj in enumerate(objs):
-            overrun = self.overrun(obj)
+            unclear = self.unclear(obj)
             for sh in obj.shdrs[1:]:
                 at = (oi, sh["idx"])
                 if at in dropped or not goes_out(sh):
                     continue
                 fl, al = sh["sh_flags"], sh["sh_addralign"] or 1
                 key = (out_name(sh["name"]), bool(fl & SHF_ALLOC), bool(fl & SHF_TLS))
-                cut = [] if sh["idx"] in overrun else pieces_of(obj, sh)
+                cut = [] if sh["idx"] in unclear else pieces_of(obj, sh)
                 if not cut:
                     members.setdefault(key, []).append((at, sh, al))
                     continue
@@ -991,17 +986,19 @@ class Placement:
         return dropped
 
     @staticmethod
-    def overrun(obj: ElfFile) -> set:
-        """Sections with a reference to outside them, which can't be cut up."""
+    def unclear(obj: ElfFile) -> set:
+        """Sections that can't be cut up: a reference by their section symbol points outside
+        them, or is a distance in code, which doesn't say where its instruction ends."""
         out, syms = set(), obj.read_symtab(SHT_SYMTAB)
         for sh in obj.shdrs[1:]:
             if sh["sh_type"] != SHT_RELA:
                 continue
+            in_code = bool(obj.shdrs[sh["sh_info"]]["sh_flags"] & SHF_EXECINSTR)
             for _, sym, r_type, addend in relas(obj, sh):
                 isym = syms[sym]
                 if isym["type"] == 3 and isym["shndx"] < len(obj.shdrs):
                     size = obj.shdrs[isym["shndx"]]["sh_size"]
-                    if not 0 <= section_target(isym, r_type, addend) < size:
+                    if not 0 <= isym["value"] + addend < size or in_code and r_type in PCREL_TYPES:
                         out.add(isym["shndx"])
         return out
 
@@ -1063,13 +1060,12 @@ def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, fi
     globals_ = {s["name"]: s for s in elf.read_symtab(SHT_SYMTAB) if s["name"] and s["shndx"] != SHN_UNDEF}
     examined = 0
 
-    def value(oi: int, isym: dict, r_type: int, addend: int):
+    def value(oi: int, isym: dict, addend: int):
         """S + A, or None if this model doesn't say."""
         at = (oi, isym["shndx"])
         if isym["type"] == 3 and at in placed.pieces:
-            bias = 4 if r_type in PCREL_TYPES else 0
-            found = placed.find(at, isym["value"] + addend + bias)
-            return headers[found[0]]["sh_addr"] + found[1] - bias if found else None
+            found = placed.find(at, isym["value"] + addend)
+            return headers[found[0]]["sh_addr"] + found[1] if found else None
         if isym["bind"] != STB_LOCAL:
             known = globals_.get(isym["name"]) if static else None
             return known["value"] + addend if known and known["type"] != STT_TLS else None
@@ -1094,7 +1090,7 @@ def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, fi
             if osh["sh_type"] == SHT_NOBITS:
                 continue
             for r_off, sym, r_type, addend in relas(obj, sh):
-                S_A = value(oi, syms[sym], r_type, addend)
+                S_A = value(oi, syms[sym], addend)
                 if S_A is None:
                     continue
                 P, dst = osh["sh_addr"] + base + r_off, osh["sh_offset"] + base + r_off

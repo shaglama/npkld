@@ -262,7 +262,7 @@ def test_at09(td: Path):
 
 
 def test_at10(td: Path):
-    """SHF_MERGE: doc 01 §1.3 fixture (middle of 2nd string via abs & PC-rel section sym),
+    """SHF_MERGE: doc 01 §1.3 fixture (middle of 2nd string by an address & a distance, via the section sym),
     1/2/4-byte strings, 4/8/16/32-byte constants deduplication."""
     # Object 1: .rodata.str1.1 with 3 strings: "aaa\0" (off 0), "hello_world\0" (off 4), "zzz\0" (off 16).
     # Object 2: duplicate "aaa\0", "hello_world\0" so dedup shrinks size, plus duplicate 4/8/16/32-byte constants!
@@ -283,11 +283,16 @@ def test_at10(td: Path):
         '.data\n'
         'abs_ptr:\n'
         '  .quad .rodata.str1.1 + 10\n'  # middle of 2nd string ("world") via abs reloc on section sym!
+        '.section .rodata.tab,"a",@progbits\n'
+        'distance:\n'
+        '  .long .rodata.str1.1 + 10 - .\n'  # the same place via PC32 on section sym, as in Clang's tables
         '.text\n'
         '.globl _start\n'
         '_start:\n'
         '  mov abs_ptr(%rip), %rsi\n'
-        '  lea .rodata.str1.1+10(%rip), %rdi\n'  # middle of 2nd string ("world") via PC32 on section sym!
+        '  lea distance(%rip), %rdi\n'
+        '  movslq (%rdi), %rax\n'
+        '  add %rax, %rdi\n'
         '  cmp %rsi, %rdi\n'
         '  jne fail\n'
         '  mov $1, %eax\n'       # SYS_write(1, "world", 5)
@@ -336,13 +341,13 @@ def test_at10(td: Path):
     # str4.4: 8+8 = 16 -> deduped: 8
     # cst4: 4+4=8->4, cst8: 8+8=16->8, cst16: 16+16=32->16, cst32: 32+32=64->32
     # The sections ask for no alignment, so what is left lies back to back: 94 bytes,
-    # as with ld.lld.
+    # and 4 for the distance, as with ld.lld.
     secs = run(["readelf", "-WS", str(exe)]).stdout
     ro_line = [l for l in secs.splitlines() if " .rodata " in l][0]
     after_name = ro_line.split(".rodata", 1)[1].split()
     # Columns after Name: Type Address Off Size ES Flg Lk Inf Al
     ro_size = int(after_name[3], 16)
-    assert ro_size == 94, f".rodata dedup size mismatch: got {ro_size}, want 94"
+    assert ro_size == 98, f".rodata dedup size mismatch: got {ro_size}, want 98"
 
     print(f"AT-10 pass: SHF_MERGE abs/PC32 section-sym mid-string ('world') & dedup (.rodata={ro_size}B)")
 

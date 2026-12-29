@@ -42,27 +42,25 @@ func:is_zero_unit = bool(Session->:s, int64:pos, int64:entsize) never fails {
     pass true;
 };
 
-// The offset a relocation against a section symbol means. The field of a
-// distance is 4 bytes before the end of its instruction, and the assembler has
-// taken those off the addend.
-pub func:section_target = uint64(InputSym->:isym, uint32:r_type, int64:addend) never fails {
-    pass isym.value +% (addend =>! uint64) +% (is (raw reloc_is_pcrel(r_type)) : 4u64 : 0u64);
-};
-
-// A reference to outside the section can't follow a piece, so such a section
-// stays whole.
-func:keep_whole_if_overrun = NIL(Session->:s, List<bool>->:cut) never fails {
+// Sections stay whole when a reference by their section symbol doesn't say
+// which piece it means (doc 01 section 1.3): it points outside the section, or
+// it's a distance in code, whose addend is less by the bytes up to the end of
+// the instruction, however many those are.
+func:keep_whole_if_unclear = NIL(Session->:s, List<bool>->:cut) never fails {
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64) { continue; }
+        bool:in_code = (sec.sh_flags & SHF_EXECINSTR) != 0u64;
         int64:first_sym = s.files[sec.file.i - 1i64].first_sym;
         for (int64:ri in 0i64...sec.reloc_count) {
             InputReloc:rel = raw reloc_get(s, sec, ri);
             InputSym->:isym = @s.input_syms[first_sym + rel.sym_index];
             if (isym.typ != STT_SECTION || isym.sec.i <= 0i64) { continue; }
             if (!(<-cut)[isym.sec.i - 1i64]) { continue; }
-            uint64:at = raw section_target(isym, rel.r_type, rel.r_addend);
-            if (at >= s.input_secs[isym.sec.i - 1i64].sh_size) { (<-cut)[isym.sec.i - 1i64] = false; }
+            uint64:at = isym.value +% (rel.r_addend =>! uint64);
+            if (at >= s.input_secs[isym.sec.i - 1i64].sh_size || (in_code && (raw reloc_is_pcrel(rel.r_type)))) {
+                (<-cut)[isym.sec.i - 1i64] = false;
+            }
         }
     }
     pass NIL;
@@ -111,7 +109,7 @@ pub func:cut_merge_sections = NIL(Session->:s) never fails {
         drop list_push(@cut, yes);
     }
     if (!found) { pass NIL; }
-    drop keep_whole_if_overrun(s, @cut);
+    drop keep_whole_if_unclear(s, @cut);
     for (int64:i in 0i64...cut.count) {
         if (cut[i]) { drop cut_section(s, i); }
     }

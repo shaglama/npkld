@@ -125,7 +125,7 @@ pub func:apply_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
     SymId:sid = isym.global_sym;
     int64:dst = (sec_off +% rel.r_offset) =>! int64;
     uint64:place = sec_va +% rel.r_offset;
-    RelocValue:v = raw reloc_value(s, isym, rt, rel.r_addend);
+    RelocValue:v = raw reloc_value(s, isym, rel.r_addend);
     if (v.dropped) { pass raw store_value(s, img, sec, ri, rt, dst, 0u64); }
     if (raw reloc_is_tls(rt)) { pass raw apply_tls(s, img, sec, ri, rt, sid, v, dst, place); }
 
@@ -210,7 +210,7 @@ func:apply_debug_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri
     }
     int64:dst = (sec_off + rel.r_offset) =>! int64;
     InputSym->:isym = @s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
-    RelocValue:v = raw reloc_value(s, isym, rt, rel.r_addend);
+    RelocValue:v = raw reloc_value(s, isym, rel.r_addend);
     if (v.dropped) {
         // As much of it as the field holds.
         if (width == 8i64) { drop patch_u64(img, dst, tombstone); }

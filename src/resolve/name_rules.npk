@@ -1,0 +1,295 @@
+// The rules of version scripts and dynamic lists: what a pattern matches, and which rule
+// counts for a symbol that several of them match (plan doc 01 section 4).
+//
+// The first version that has just the name counts. Without one, it's the last version with a
+// pattern for it behind global:, then the last with one behind local:, and then the last with
+// `*`. If one version has the name or `*` twice, global: goes before local:. That's how GNU ld
+// does it. ld.lld lets a pattern behind local: win from those of earlier versions.
+
+mod:name_rules;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/diag_json.npk".*;
+use "./intern.npk".*;
+use "./symtab.npk".*;
+use "./mangled_name.npk".*;
+use "./demangle.npk".*;
+
+// --- patterns ----------------------------------------------------------------
+
+// Whether a pattern matches only one name, with nothing to replace in it.
+pub func:pattern_is_exact = bool(string:pat) pure never fails {
+    for (int64:i in 0i64...pat.len) {
+        uint8:c = pat.ptr[i];
+        if (c == 42u8 || c == 63u8 || c == 91u8 || c == 92u8) { pass false; } // * ? [ backslash
+    }
+    pass true;
+};
+
+// The byte that the pattern has at `i`, or behind a backslash there.
+func:meant_byte = uint8(string:pat, int64:i) pure never fails {
+    if (pat.ptr[i] == 92u8 && (i + 1i64) < pat.len) { pass pat.ptr[i + 1i64]; }
+    pass pat.ptr[i];
+};
+
+func:byte_width = int64(string:pat, int64:i) pure never fails {
+    pass is (pat.ptr[i] == 92u8 && (i + 1i64) < pat.len) : 2i64 : 1i64;
+};
+
+// Where the pattern goes on behind the class [...] at `at`, or -1 if it doesn't match `c`.
+// A `]` that comes first stands for itself, and `!` or `^` there for "not". A `[` without an
+// end is a byte like others.
+func:match_class = int64(string:pat, int64:at, uint8:c) never fails {
+    int64:none = 0i64 - 1i64;
+    int64:n = pat.len;
+    int64:i = at + 1i64;
+    bool:negated = i < n && (pat.ptr[i] == 33u8 || pat.ptr[i] == 94u8);
+    if (negated) { i = i + 1i64; }
+    int64:first = i;
+    bool:hit = false;
+    while (i < n) decreases n - i {
+        if (pat.ptr[i] == 93u8 && i > first) { pass is (hit != negated) : (i + 1i64) : none; }
+        uint8:low = raw meant_byte(pat, i);
+        uint8:high = low;
+        i = i + (raw byte_width(pat, i));
+        if ((i + 1i64) < n && pat.ptr[i] == 45u8 && pat.ptr[i + 1i64] != 93u8) { // a-z
+            high = raw meant_byte(pat, i + 1i64);
+            i = i + 1i64 + (raw byte_width(pat, i + 1i64));
+        }
+        hit = hit || (c >= low && c <= high);
+    }
+    pass is (c == 91u8) : (at + 1i64) : none;
+};
+
+// Whether a pattern matches a whole text: `*` for any bytes, `?` for one, [...] for one of
+// several, and a backslash in front of a byte that stands for itself.
+pub func:glob_match = bool(string:pat, string:txt) never fails {
+    int64:pi = 0i64;
+    int64:ti = 0i64;
+    int64:star_p = 0i64 - 1i64; // where the last `*` stands, and up to where it reaches
+    int64:star_t = 0i64;
+    int64:plen = pat.len;
+    int64:tlen = txt.len;
+    // Every round goes on in the text or in the pattern, or lets the last `*` reach further.
+    int64:budget = (plen + 2i64) * (tlen + 2i64);
+    while (ti < tlen && budget > 0i64) decreases budget {
+        budget = budget - 1i64;
+        int64:next = 0i64 - 1i64; // in the pattern, if it matches the byte at `ti`
+        if (pi < plen) {
+            uint8:c = pat.ptr[pi];
+            if (c == 42u8) {
+                star_p = pi;
+                star_t = ti;
+                pi = pi + 1i64;
+                continue;
+            }
+            if (c == 63u8) { next = pi + 1i64; }
+            else if (c == 91u8) { next = raw match_class(pat, pi, txt.ptr[ti]); }
+            else if ((raw meant_byte(pat, pi)) == txt.ptr[ti]) { next = pi + (raw byte_width(pat, pi)); }
+        }
+        if (next >= 0i64) {
+            pi = next;
+            ti = ti + 1i64;
+            continue;
+        }
+        if (star_p < 0i64) { pass false; }
+        star_t = star_t + 1i64;
+        ti = star_t;
+        pi = star_p + 1i64;
+    }
+    while (pi < plen && pat.ptr[pi] == 42u8) decreases plen - pi { pi = pi + 1i64; }
+    pass pi == plen && ti == tlen;
+};
+
+// --- rules and names ---------------------------------------------------------
+
+// A name of C++ for rules to compare. `> >` and `>>` are the same at the end of template
+// arguments: GNU ld and c++filt write the first, ld.lld the second.
+func:cpp_text = StrId(Session->:s, string:t) never fails {
+    string:out = "";
+    int64:from = 0i64;
+    for (int64:i in 1i64...(t.len - 1i64)) {
+        if (t.ptr[i] != 32u8 || t.ptr[i - 1i64] != 62u8 || t.ptr[i + 1i64] != 62u8) { continue; }
+        out = string_concat(out, raw str_slice_safe(t, from, i));
+        from = i + 1i64;
+    }
+    if (from == 0i64) { pass raw intern_str(s, t); }
+    pass raw intern_str(s, string_concat(out, raw str_slice_safe(t, from, t.len)));
+};
+
+pub func:name_rule = VerRule(Session->:s, string:pattern, bool:quoted, bool:is_cpp, bool:is_local,
+                             int64:node) never fails {
+    pass VerRule{
+        pattern: is (is_cpp) : (raw cpp_text(s, pattern)) : (raw intern_str(s, pattern)),
+        is_cpp: is_cpp, is_local: is_local,
+        is_exact: quoted || (raw pattern_is_exact(pattern)),
+        is_star: !quoted && raw str_eq(pattern, "*"), node_idx: node
+    };
+};
+
+#[derive(Copy)]
+pub struct:RuleName = {
+    StrId:plain;         // as the objects have it, without its version
+    StrId:cpp;           // as C++ has it, for rules of extern "C++"
+};
+
+func:has_cpp_rule = bool(List<VerRule>->:rules) never fails {
+    for (int64:i in 0i64...rules.count) {
+        if ((<-rules)[i].is_cpp) { pass true; }
+    }
+    pass false;
+};
+
+// For every symbol the names that rules ask for. Nothing if there are no rules.
+pub func:rule_names = List<RuleName>(Session->:s) never fails {
+    int64:n = s.symbols.len;
+    List<RuleName>:names = raw list_init::<RuleName>(n + 1i64);
+    if (s.ver_rules.count == 0i64 && s.export_rules.count == 0i64) { pass move(names); }
+    bool:cpp = raw has_cpp_rule(@s.ver_rules) || raw has_cpp_rule(@s.export_rules);
+    Demangler:p = raw demangler_new();
+    for (int64:i in 0i64...n) {
+        StrId:plain = s.symbols[i].name;
+        if ((raw str_at_sign(s, plain)) >= 0i64) { plain = raw intern_str(s, raw sym_base_name(s, plain)); }
+        RuleName:name = RuleName{ plain: plain, cpp: plain };
+        if (cpp) {
+            string:text = raw demangle(@p, raw str_text(s, plain));
+            if (text.len > 0i64) { name.cpp = raw cpp_text(s, text); }
+        }
+        drop list_push(@names, name);
+    }
+    pass move(names);
+};
+
+// Whether a rule matches a symbol. `*` matches all.
+pub func:rule_matches = bool(Session->:s, VerRule:r, RuleName:name) never fails {
+    StrId:text = is (r.is_cpp) : name.cpp : name.plain;
+    if (r.is_exact) { pass r.pattern.i == text.i; }
+    pass r.is_star || (raw glob_match(raw str_text(s, r.pattern), raw str_text(s, text)));
+};
+
+// --- rules with just one name ------------------------------------------------
+
+#[derive(Copy)]
+pub struct:RulePair = { int64:first; int64:other; };
+
+pub struct:ExactRules = {
+    List<int64>:plain;     // for every interned string the rule with this name that counts, or -1
+    List<int64>:cpp;       // the same for rules of extern "C++"
+    List<RulePair>:twice;  // the rule that counts, and another one with the name that says something else
+};
+
+// Which of two rules with the same name counts. Those behind global: have the higher numbers
+// in their version.
+func:rules_differ = RulePair(Session->:s, int64:a, int64:b) never fails {
+    int64:low = is (a < b) : a : b;
+    int64:high = is (a < b) : b : a;
+    bool:one_version = s.ver_rules[low].node_idx == s.ver_rules[high].node_idx;
+    if (one_version) { pass RulePair{ first: high, other: low }; }
+    pass RulePair{ first: low, other: high };
+};
+
+func:says_the_same = bool(Session->:s, RulePair:p) never fails {
+    VerRule:a = s.ver_rules[p.first];
+    VerRule:b = s.ver_rules[p.other];
+    pass a.node_idx == b.node_idx && a.is_local == b.is_local;
+};
+
+func:no_rules = List<int64>(int64:n) never fails {
+    List<int64>:none = raw list_init::<int64>(n + 1i64);
+    for (int64:i in 0i64...n) { drop list_push(@none, 0i64 - 1i64); }
+    pass move(none);
+};
+
+func:enter_rule = NIL(Session->:s, List<int64>->:table, List<RulePair>->:twice, int64:rule) never fails {
+    int64:id = s.ver_rules[rule].pattern.i;
+    int64:known = (<-table)[id];
+    if (known < 0i64) { (<-table)[id] = rule; pass NIL; }
+    RulePair:pair = raw rules_differ(s, known, rule);
+    (<-table)[id] = pair.first;
+    if (!(raw says_the_same(s, pair))) { drop list_push(twice, pair); }
+    pass NIL;
+};
+
+// Every string has to be interned that rule_names() makes.
+pub func:exact_rules = ExactRules(Session->:s) never fails {
+    int64:n = s.strings.len;
+    ExactRules:x = ExactRules{
+        plain: raw no_rules(n), cpp: raw no_rules(n), twice: raw list_init::<RulePair>(4i64)
+    };
+    for (int64:i in 0i64...s.ver_rules.count) {
+        if (!s.ver_rules[i].is_exact) { continue; }
+        if (s.ver_rules[i].is_cpp) { drop enter_rule(s, @x.cpp, @x.twice, i); }
+        else { drop enter_rule(s, @x.plain, @x.twice, i); }
+    }
+    pass move(x);
+};
+
+func:version_text = string(Session->:s, int64:node) never fails {
+    pass raw str_text(s, s.ver_nodes[node].name);
+};
+
+// Say that a script has a name twice, and that this makes a difference.
+func:report_twice = NIL(Session->:s, StrId:name, RulePair:pair) never fails {
+    VerRule:a = s.ver_rules[pair.first];
+    VerRule:b = s.ver_rules[pair.other];
+    string:what = raw str_copy(raw str_text(s, name));
+    string:first = raw version_text(s, a.node_idx);
+    if (first.len > 0i64) { what = string_concat(what, string_concat(" in ", first)); }
+    if (a.node_idx == b.node_idx) { what = string_concat(what, " behind global: and local:"); }
+    else { what = string_concat(what, string_concat(" and ", raw version_text(s, b.node_idx))); }
+    discard(raw diag_simple(s, SCR_VER_TWICE, what));
+    pass NIL;
+};
+
+// The rule that has just the name of a symbol, or -1.
+func:exact_rule = int64(Session->:s, ExactRules->:x, RuleName:name) never fails {
+    int64:rule = x.plain[name.plain.i];
+    int64:cpp = x.cpp[name.cpp.i];
+    if (rule < 0i64) { rule = cpp; }
+    else if (cpp >= 0i64) {
+        RulePair:pair = raw rules_differ(s, rule, cpp);
+        rule = pair.first;
+        if (!(raw says_the_same(s, pair))) { drop report_twice(s, name.plain, pair); pass rule; }
+    }
+    if (rule < 0i64) { pass rule; }
+    for (int64:i in 0i64...x.twice.count) {
+        if (x.twice[i].first == rule) { drop report_twice(s, name.plain, x.twice[i]); break; }
+    }
+    pass rule;
+};
+
+// --- which rule counts -------------------------------------------------------
+
+// The rule of the version script for a symbol (doc 01 section 4), or -1.
+pub func:version_rule = int64(Session->:s, ExactRules->:x, RuleName:name) never fails {
+    int64:exact = raw exact_rule(s, x, name);
+    if (exact >= 0i64) { pass exact; }
+    int64:star = 0i64 - 1i64;
+    int64:hides = 0i64 - 1i64;
+    int64:i = s.ver_rules.count;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        VerRule:r = s.ver_rules[i];
+        if (r.is_star) { if (star < 0i64) { star = i; } continue; }
+        if (r.is_exact || (r.is_local && hides >= 0i64) || !(raw rule_matches(s, r, name))) { continue; }
+        if (!r.is_local) { pass i; }
+        hides = i;
+    }
+    pass is (hides >= 0i64) : hides : star;
+};
+
+// Whether a version keeps a symbol to itself that an object gave this version: its block has
+// the name behind local: and not behind global:.
+pub func:version_hides = bool(Session->:s, int64:node, RuleName:name) never fails {
+    bool:hides = false;
+    for (int64:i in 0i64...s.ver_rules.count) {
+        VerRule:r = s.ver_rules[i];
+        if (r.node_idx != node || !(raw rule_matches(s, r, name))) { continue; }
+        if (!r.is_local) { pass false; }
+        hides = true;
+    }
+    pass hides;
+};

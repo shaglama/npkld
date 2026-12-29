@@ -14,7 +14,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../input/elf_reader.npk".*;
-use "../input/version_script.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 use "./made_secs.npk".*;
 use "./sec_group.npk".*;
@@ -40,7 +40,7 @@ struct:Matcher = {
 };
 
 func:is_wildcard = bool(uint8:c) pure never fails {
-    pass c == 42u8 || c == 63u8 || c == 91u8;
+    pass c == 42u8 || c == 63u8 || c == 91u8 || c == 92u8; // * ? [ backslash
 };
 
 func:glob_number = int64(ScrGlob:g, bool:excludes) pure never fails {

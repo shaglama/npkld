@@ -182,7 +182,7 @@ A section without contents is left out, unless the script gives it data or moves
 
 `file(section ...)` takes the sections whose file and name fit the patterns, in the order of the inputs. The first statement in the script that fits a section gets it. Sections that describe others, such as Clang's lists of patchable functions, stand in the order of what they describe (`SHF_LINK_ORDER`).
 
-- `*`, `?`, `[a-z]` and `[!a-z]` are patterns, also in quotes, which let a name have blanks. A lone file name takes all its sections.
+- `*`, `?`, `[a-z]` and `[!a-z]` are patterns, also in quotes, which let a name have blanks. A backslash makes the next character stand for itself. A lone file name takes all its sections.
 - A file is compared with its path as it is on the command line, and a member of an archive with its own name. So `*boot.o(.text)` finds both `build/boot.o` and a member `boot.o`. A file that a script names has that name too, wherever it was found.
 - `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. All three parts can have wildcards. `archive.a(.text)` without them stands for all members too, but `*archive.a(.text)` is only for files with such a name.
 - `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.

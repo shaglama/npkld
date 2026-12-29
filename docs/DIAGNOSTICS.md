@@ -10,12 +10,14 @@ Every message has a code that stays the same between versions, so scripts can re
 ## What a message looks like
 
 ```
-npkld: NPKLD-SYM-002 [Error] main.o:.text+0x2a 'compress': undefined symbol: compress
-npkld: NPKLD-SYM-001 [Error] b.o:.bss 'init': duplicate symbol definition: init
-  note: previous definition: a.o:.bss 'init'
+npkld: NPKLD-SYM-002 [Error] main.o:.text+0x2a: undefined symbol: compress
+npkld: NPKLD-SYM-001 [Error] b.o:.bss: duplicate symbol definition: init
+  note: previous definition: a.o:.bss
 ```
 
-After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section, the offset in it, and the symbol. Then come the text for the code and the details. Notes name other places that have to do with it.
+After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it. If a symbol belongs to the place that the rest of the message doesn't name, it follows in quotes. Then come the text for the code and the details. Notes name other places that have to do with it.
+
+Names of C++ are shown as its source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
 
 Messages go to standard error at the end of the link. npkld reports everything it finds in a phase, for instance all undefined symbols, before it stops.
 
@@ -57,7 +59,7 @@ If the link fails, an output file from an earlier link is left as it is: npkld w
 }
 ```
 
-`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso`, `FlatBinary` or `Relocatable`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset` and `symbol`. `related` is a list of notes, each with `what` and a `place`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
+`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso`, `FlatBinary` or `Relocatable`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset` and `symbol`. `related` is a list of notes, each with `what` and a `place`. Symbols are always as the objects have them, also in `message`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
 
 The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap/plan/npkld-contracts.schema.json).
 
@@ -129,7 +131,6 @@ The details begin with the number of the line.
 | `NPKLD-SCR-009` | Error | linker script ASSERT failed | The details are the script's own words. |
 | `NPKLD-SCR-010` | Warning | the linker script has no place for this section | `--orphan-handling=warn`. With `error` it is an error. |
 | `NPKLD-SCR-011` | Error | version script syntax error | Also in a dynamic list, and for an unknown parent or a version that is declared twice. |
-| `NPKLD-SCR-012` | Error | extern "C++" in version scripts is not supported | Name the mangled symbols, or use a pattern. |
 | `NPKLD-SCR-013` | Error | linker script expression has no value | It divides by zero, names something undefined, or addresses never settle. |
 | `NPKLD-SCR-014` | Error | output sections overlap | `--no-check-sections` allows it. |
 | `NPKLD-SCR-015` | Error | no MEMORY region for output section | The region that `>` names doesn't exist, or there are regions but none is for this kind of section. Empty sections need none. |
@@ -139,6 +140,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-019` | Error | no such output section to INSERT others beside | `INSERT AFTER` or `INSERT BEFORE` names a section that neither the other scripts nor the [built-in one](LINKER-SCRIPTS.md#the-built-in-script) have. |
 | `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
 | `NPKLD-SCR-021` | Error | reference between output sections that NOCROSSREFS keeps apart | Also for `NOCROSSREFS_TO`, and for `NOCROSSREFS` in an [`OVERLAY`](LINKER-SCRIPTS.md#overlays). Such sections may never be in memory together. Move what both need to a section that always is. |
+| `NPKLD-SCR-022` | Warning | a version script has a name twice, and only one of them counts | It's the one in the first version, and the one behind `global:` if both are in the same one. See [which line counts](OPTIONS.md#version-scripts). |
 
 ### Symbols
 

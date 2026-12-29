@@ -582,14 +582,6 @@ def version_declared_twice(t):
     refuses(t, "NPKLD-SCR-011", "-shared", a, "--version-script=v.map", also="V1")
 
 
-@case(differs={"lld": "supports it", "bfd": "supports it"})
-def version_script_with_cpp_names(t):
-    """extern "C++" in a version script isn't supported."""
-    a = t.obj("a.cpp", "int f() { return 1; }", "-fPIC")
-    t.file("v.map", 'V1 { global: extern "C++" { "f()"; }; local: *; };')
-    refuses(t, "NPKLD-SCR-012", "-shared", a, "--version-script=v.map")
-
-
 @case
 def script_includes_itself(t):
     """A script that includes itself is stopped."""

@@ -485,6 +485,14 @@ pub func:bytes_put_string = NIL(uint8[]:dst, int64:dst_off, string:txt) never fa
     pass NIL;
 };
 
+// Copy `n` bytes of a string, from `at` on, to `dst` at `dst_off`.
+pub func:bytes_put_part = NIL(uint8[]:dst, int64:dst_off, string:txt, int64:at, int64:n) never fails {
+    drop check_range(dst.len, dst_off, n);
+    drop check_range(txt.len, at, n);
+    for (int64:i in 0i64...n) { dst[dst_off + i] = txt.ptr[at + i]; }
+    pass NIL;
+};
+
 // Where the first byte `c` stands in the `n` bytes at `off`, or -1.
 pub func:bytes_find = int64(uint8[]:b, int64:off, int64:n, uint8:c) never fails {
     drop check_range(b.len, off, n);

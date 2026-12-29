@@ -11,10 +11,10 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/paths.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/reloc_view.npk".*;
-use "../input/version_script.npk".*;
 
 // --warn-backrefs: name every symbol that came from an archive although no
 // mention of that archive follows the reference. GNU ld wouldn't find it (doc 01
@@ -61,17 +61,17 @@ pub func:check_archive_duplicates = NIL(Session->:s) never fails {
 // --- exports (doc 02 section 1.4) --------------------------------------------
 
 // Which symbols the dynamic list and --export-dynamic-symbol name.
-func:listed_symbols = List<bool>(Session->:s) never fails {
+func:listed_symbols = List<bool>(Session->:s, List<RuleName>->:names) never fails {
     List<bool>:listed = raw list_init::<bool>(s.symbols.len + 1i64);
     for (int64:i in 0i64...(s.symbols.len + 1i64)) { drop list_push(@listed, false); }
     for (int64:r in 0i64...s.export_rules.count) {
         VerRule:rule = s.export_rules[r];
-        if (rule.is_exact) {
+        if (rule.is_exact && !rule.is_cpp) {
             listed[(raw sym_find(s, rule.pattern)).i] = true;
             continue;
         }
         for (int64:i in 0i64...s.symbols.len) {
-            if (raw rule_matches(s, rule, raw sym_base_name(s, s.symbols[i].name))) { listed[i + 1i64] = true; }
+            if (raw rule_matches(s, rule, (<-names)[i])) { listed[i + 1i64] = true; }
         }
     }
     pass move(listed);
@@ -94,13 +94,13 @@ func:excluded_archives = List<bool>(Session->:s) never fails {
 };
 
 // The version a symbol of this output gets: a node of the version script, or -1.
-func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) never fails {
+func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symbol:g, bool->:hide) never fails {
     int64:none = 0i64 - 1i64;
     if (g.version.i > 0i64) {
         // Named by .symver. Only the block of this version has a say in it.
         for (int64:n in 0i64...s.ver_nodes.count) {
             if (s.ver_nodes[n].name.i != g.version.i) { continue; }
-            (<-hide) = raw version_hides(s, n, raw sym_base_name(s, g.name));
+            (<-hide) = raw version_hides(s, n, name);
             pass n;
         }
         if (s.opts.mode == LinkMode.SharedDso) {
@@ -110,7 +110,7 @@ func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) nev
         pass none;
     }
     if (s.ver_rules.count == 0i64) { pass none; }
-    int64:rule = raw version_rule(s, exact, raw str_text(s, g.name));
+    int64:rule = raw version_rule(s, exact, name);
     if (rule < 0i64) { pass none; }
     if (s.ver_rules[rule].is_local) { (<-hide) = true; pass none; }
     pass s.ver_rules[rule].node_idx;
@@ -118,20 +118,21 @@ func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) nev
 
 // --no-undefined-version: what a version script names, and not only by a pattern, has to
 // be there. A name that's gone may be a mistake in the script or in the library.
-func:check_version_names = NIL(Session->:s) never fails {
-    if (!s.opts.check_version_names) { pass NIL; }
-    List<StrId>:names = raw list_init::<StrId>(64i64);
+func:check_version_names = NIL(Session->:s, List<RuleName>->:names) never fails {
+    if (!s.opts.check_version_names || s.ver_rules.count == 0i64) { pass NIL; }
+    List<bool>:plain = raw list_init::<bool>(s.strings.len); // whether something defined has the name
+    List<bool>:cpp = raw list_init::<bool>(s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@plain, false); drop list_push(@cpp, false); }
     for (int64:i in 0i64...s.symbols.len) {
         DefKind:def = s.symbols[i].def;
         if (def == DefKind.None || def == DefKind.SharedDef) { continue; }
-        drop list_push(@names, raw intern_str(s, raw sym_base_name(s, s.symbols[i].name)));
+        plain[(<-names)[i].plain.i] = true;
+        cpp[(<-names)[i].cpp.i] = true;
     }
-    List<bool>:defined = raw list_init::<bool>(s.strings.len);
-    for (int64:i in 0i64...s.strings.len) { drop list_push(@defined, false); }
-    for (int64:i in 0i64...names.count) { defined[names[i].i] = true; }
     for (int64:i in 0i64...s.ver_rules.count) {
         VerRule:rule = s.ver_rules[i];
-        if (rule.is_local || !rule.is_exact || defined[rule.pattern.i]) { continue; }
+        if (rule.is_local || !rule.is_exact) { continue; }
+        if (is (rule.is_cpp) : cpp[rule.pattern.i] : plain[rule.pattern.i]) { continue; }
         string:what = raw str_copy(raw str_text(s, rule.pattern));
         StrId:node = s.ver_nodes[rule.node_idx].name;
         if (node.i > 0i64) { what = string_concat(what, string_concat(" in ", raw str_text(s, node))); }
@@ -145,10 +146,11 @@ func:check_version_names = NIL(Session->:s) never fails {
 pub func:compute_symbol_exports = NIL(Session->:s) never fails {
     bool:dso = (s.opts.mode == LinkMode.SharedDso);
     bool:loaded = raw has_loader(s);
-    List<bool>:listed = raw listed_symbols(s);
+    List<RuleName>:names = raw rule_names(s);
+    List<bool>:listed = raw listed_symbols(s, @names);
     List<bool>:excluded = raw excluded_archives(s);
-    List<int64>:exact = raw exact_version_rules(s);
-    drop check_version_names(s);
+    ExactRules:exact = raw exact_rules(s);
+    drop check_version_names(s, @names);
 
     for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
@@ -164,7 +166,9 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
             if (from >= 0i64) { if (excluded[from]) { continue; } }
         }
         bool:hide = false;
-        int64:node = raw choose_version(s, exact[g.name.i], g, @hide);
+        RuleName:name = RuleName{ plain: g.name, cpp: g.name };
+        if (names.count > 0i64) { name = names[i]; }
+        int64:node = raw choose_version(s, @exact, name, g, @hide);
         if (hide) { continue; }
         s.symbols[i].ver_node = node;
         s.symbols[i].is_exported = true;

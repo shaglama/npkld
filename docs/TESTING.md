@@ -51,16 +51,18 @@ Two more variables:
 
 ## The gates
 
-The numbers `AT-01` to `AT-29` are those of [the plan](../roadmap/plan/05-MASTER-PARALLEL-EXECUTION-PLAN.md), which says what each of them has to show.
+The numbers `AT-01` to `AT-31` are those of [the plan](../roadmap/plan/05-MASTER-PARALLEL-EXECUTION-PLAN.md), which says what each of them has to show.
 
 | Gate | What it checks |
 | --- | --- |
-| `semantics` | About 350 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
+| `semantics` | About 400 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
 | `semantics-O0` | The same with npkld built without optimization, which would show a fault of the compiler. |
 | `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
 | `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, and every fifth keeps its relocations. |
 | `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output, for some with compressed debug sections or with `--emit-relocs`. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`. |
 | `unpack` | Compressed sections with random contents, and damaged ones. npkld must read what other programs have packed, and they must read what npkld packs. |
+| `versions` | 500 random version scripts whose names and patterns get in each other's way. The library has to export the same as from GNU ld. |
+| `demangle` | What 747 symbols of C++ stand for, and that 50,000 damaged ones do no harm. |
 | `seed`, `nikos` | The rules about ranges, alignment and hashes in `src/contracts`, tried out and proved, and the constants there, compared with those of `elf.h`. |
 | `thin` | The smallest programs there are. |
 | `stage1` | Options, archives, scripts, damaged headers. |
@@ -77,7 +79,7 @@ The numbers `AT-01` to `AT-29` are those of [the plan](../roadmap/plan/05-MASTER
 | `rung6` | The Nitpick compiler, the C compiler npkcee, and the game noom, linked by npkld. |
 | `docs` | These pages: every option and every code is described, links lead somewhere, examples work. |
 
-`stage1` and `stage2` also run two small Nitpick programs that call parts of npkld directly. They are built in `build/units` whenever something in `src/` has changed, which takes a quarter of a minute for each.
+`stage1`, `stage2` and `demangle` also run small Nitpick programs that call parts of npkld directly. They are built in `build/units` whenever something in `src/` has changed, which takes a quarter of a minute for each.
 
 ## Writing a case
 
@@ -121,7 +123,7 @@ If npkld differs from both others on purpose, [DIFFERENCES.md](DIFFERENCES.md) s
 - `-Map=FILE` shows where everything went, `-t` which files were read, `-y SYMBOL` who defines and uses a symbol, and `--print-gc-sections` what was dropped.
 - `python3 tests/elf_audit.py OUTPUT --mode PieExec` looks for faults in an output. The other modes are `StaticExec`, `StaticPie`, `DynamicExec` and `SharedDso`.
 - To see what GCC passes to the linker, add `-###` to its command line.
-- The random inputs of `diff` and `malformed` are numbered, and a number always stands for the same one. `python3 tests/diff_lld.py --first 4711 --count 1 --keep` does number 4711 again, keeps its files and shows the commands if it fails. `malformed` keeps the inputs that npkld failed on in `build/malformed`. Other numbers are other inputs: `python3 tests/malformed_elf.py --first 100000`.
+- The random inputs of `diff`, `malformed` and `versions` are numbered, and a number always stands for the same one. `python3 tests/diff_lld.py --first 4711 --count 1 --keep` does number 4711 again, keeps its files and shows the commands if it fails. `malformed` keeps the inputs that npkld failed on in `build/malformed`. Other numbers are other inputs: `python3 tests/malformed_elf.py --first 100000`.
 
 ## Measuring
 

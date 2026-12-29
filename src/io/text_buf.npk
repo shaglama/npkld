@@ -31,6 +31,13 @@ pub func:text_put = NIL(TextBuf->:t, string:txt) never fails {
     pass NIL;
 };
 
+// `n` bytes of a string, from `at` on.
+pub func:text_put_part = NIL(TextBuf->:t, string:txt, int64:at, int64:n) never fails {
+    int64:to = raw text_extend(t, n);
+    drop bytes_put_part(raw region_view(t.mem), to, txt, at, n);
+    pass NIL;
+};
+
 pub func:text_byte = NIL(TextBuf->:t, uint8:c) never fails {
     int64:at = raw text_extend(t, 1i64);
     uint8[]:mem = raw region_view(t.mem);
@@ -39,7 +46,7 @@ pub func:text_byte = NIL(TextBuf->:t, uint8:c) never fails {
 };
 
 // `v` in base 10 or 16, right-aligned in `width` columns if it has fewer digits.
-func:text_number = NIL(TextBuf->:t, uint64:v, uint64:base, int64:width) never fails {
+inline func:text_number = NIL(TextBuf->:t, uint64:v, uint64:base, int64:width) never fails {
     int64:digits = 1i64;
     uint64:rest = v / base;
     while (rest > 0u64) decreases rest { digits = digits + 1i64; rest = rest / base; }

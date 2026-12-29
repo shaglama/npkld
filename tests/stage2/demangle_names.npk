@@ -1,0 +1,51 @@
+// Reads symbols from standard input, one in each line, and writes what they stand for in
+// C++, or the symbol itself if it isn't one of C++ (tests/demangle.py).
+
+mod:demangle_names;
+
+use "../../.nitpick/lib/nio.npk".*;
+use "../../src/resolve/intern.npk".*;
+use "../../src/resolve/mangled_name.npk".*;
+use "../../src/resolve/demangle.npk".*;
+
+error:E9;
+
+func:main = int32(cstring[]:argv) {
+    string:all = nio_stdin_text() ?! E9;
+    Demangler:p = raw demangler_new();
+    NioW:out = raw nio_stdout();
+    int64:from = 0i64;
+    for (int64:i in 0i64...all.len) {
+        if (all.ptr[i] != 10u8) { continue; }
+        string:name = raw str_slice_safe(all, from, i);
+        string:text = raw demangle(@p, name);
+        if (text.len > 0i64) { nio_line(@out, text) ?! E9; }
+        else { nio_line(@out, name) ?! E9; }
+        from = i + 1i64;
+    }
+    nio_end(@out) ?! E9;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (E9)                     { exit 91i32; },
+        (RequiresViolated)       { exit 93i32; },
+        (EnsuresViolated)        { exit 93i32; },
+        (IntOverflow)            { exit 93i32; },
+        (OutOfBounds)            { exit 94i32; },
+        (LimitViolated)          { exit 95i32; },
+        (DecreasesViolated)      { exit 96i32; },
+        (ShiftRange)             { exit 97i32; },
+        (DivByZero)              { exit 98i32; },
+        (DivOverflow)            { exit 98i32; },
+        (HeapOom)                { exit 98i32; },
+        (HeapBadRequest)         { exit 98i32; },
+        (Unreachable)            { exit 98i32; },
+        (WildLeak)               { exit 98i32; },
+        (StackExhausted)         { exit 98i32; },
+        (MachineFault)           { exit 98i32; },
+        (*)                      { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -104,7 +104,9 @@ For each name, a `Symbol` keeps apart who refers to it, who defines it and how, 
 
 An archive's index is read when the archive is met, and its members are taken when something asks for them, whether that comes before or after the archive. That is how ld.lld does it. An object behind `--start-lib` is entered as an archive with one member. `--warn-backrefs` reports where a linker that reads from left to right wouldn't find a symbol.
 
-`src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output.
+`src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output. Which line of a version script counts for a symbol is up to `src/resolve/name_rules.npk`.
+
+The tables only have symbols as the objects do. What one stands for in C++ is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
 
 ## Relocations
 
@@ -167,7 +169,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## The source files
 
-About 22,000 lines, all in `src/`. Every file begins with a comment that says more.
+About 26,000 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -211,7 +213,7 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/script_inputs.npk` | the files that scripts name, and their places among the inputs |
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
-| `src/input/version_script.npk` | version scripts, dynamic lists, and their patterns |
+| `src/input/version_script.npk` | version scripts and dynamic lists |
 
 ### `resolve`: names, and what is kept
 
@@ -223,9 +225,12 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/script_syms.npk` | names that a linker script assigns or uses |
 | `src/resolve/synth_syms.npk` | names that the linker makes, such as `__bss_start` |
 | `src/resolve/undefined.npk` | undefined symbols and who refers to them |
+| `src/resolve/name_rules.npk` | which line of a version script or list counts for a symbol, and what a pattern matches |
 | `src/resolve/exports.npk` | exports, versions, libraries that are needed |
 | `src/resolve/gc_merge.npk` | `--gc-sections` |
 | `src/resolve/str_merge.npk` | equal strings and constants |
+| `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
+| `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
 
 ### `target`: what x86-64 needs before layout
 

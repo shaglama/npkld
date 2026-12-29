@@ -10,6 +10,8 @@ use "../contracts/elf64_spec.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/mangled_name.npk".*;
+use "../resolve/demangle.npk".*;
 use "./paths.npk".*;
 use "./region.npk".*;
 use "./text_buf.npk".*;
@@ -142,7 +144,53 @@ func:put_name = NIL(Session->:s, TextBuf->:t, bool->:first, string:key, StrId:na
     pass NIL;
 };
 
-pub func:format_place_text = string(Session->:s, Place:p) never fails {
+// --- names of C++ ------------------------------------------------------------
+
+func:in_symbol = bool(uint8:c) pure never fails {
+    if (c >= 48u8 && c <= 57u8) { pass true; }
+    if ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) { pass true; }
+    pass c == 95u8 || c == 36u8 || c == 46u8 || c >= 128u8; // _ $ . and what isn't ASCII
+};
+
+func:symbol_length = int64(string:text) never fails {
+    int64:n = 0i64;
+    while (n < text.len && raw in_symbol(text.ptr[n])) decreases text.len - n { n = n + 1i64; }
+    pass n;
+};
+
+// A text that begins with a symbol, as people are to see it: with what the symbol is in C++,
+// unless --no-demangle. A version may follow the symbol, or an explanation.
+pub func:put_shown_name = NIL(Session->:s, Demangler->:names, TextBuf->:t, string:text) never fails {
+    if (!s.opts.demangle || !(raw str_starts(text, "_Z"))) { drop text_put(t, text); pass NIL; }
+    if ((raw symbol_length(text)) < text.len) { drop text_put(t, raw shown_name(s, names, text)); pass NIL; }
+    string:plain = raw demangle(names, text);
+    if (plain.len > 0i64) { drop text_put(t, plain); } else { drop text_put(t, text); }
+    pass NIL;
+};
+
+func:shown_name = string(Session->:s, Demangler->:names, string:text) never fails {
+    if (!s.opts.demangle) { pass raw str_copy(text); }
+    int64:n = raw symbol_length(text);
+    string:plain = raw demangle(names, raw str_slice_safe(text, 0i64, n));
+    if (plain.len == 0i64) { pass raw str_copy(text); }
+    pass string_concat(plain, raw str_slice_safe(text, n, text.len));
+};
+
+// Whether the details of a message begin with a symbol of an input. Those of other codes may
+// begin with the name of a file.
+func:tells_symbol = bool(int64:code) pure never fails {
+    if (code >= SYM_DUPLICATE && code <= SYM_VERSION_NAME) { pass true; }
+    pass code == SCR_VER_TWICE || code == ARC_DUP_MEMBER || code == REL_SPLIT_STACK;
+};
+
+func:shown_message = string(Session->:s, Demangler->:p, Diag:d) never fails {
+    if (!(raw tells_symbol(d.code))) { pass raw diag_message(s, d); }
+    pass string_concat(raw diag_text(d.code), string_concat(": ", raw shown_name(s, p, raw str_text(s, d.detail))));
+};
+
+// --- places ------------------------------------------------------------------
+
+func:place_text = string(Session->:s, Place:p, string:symbol) never fails {
     string:out = "";
     if (p.file.i > 0i64) {
         out = raw str_text(s, p.file);
@@ -157,11 +205,25 @@ pub func:format_place_text = string(Session->:s, Place:p) never fails {
     if (p.offset >= 0i64) {
         out = string_concat(out, string_concat("+", raw hex_text(p.offset =>! uint64)));
     }
-    if (p.symbol.i > 0i64) {
+    if (symbol.len > 0i64) {
         if (out.len > 0i64) { out = string_concat(out, " "); }
-        out = string_concat(out, string_concat("'", string_concat(raw str_text(s, p.symbol), "'")));
+        out = string_concat(out, string_concat("'", string_concat(symbol, "'")));
     }
     pass out;
+};
+
+pub func:format_place_text = string(Session->:s, Place:p) never fails {
+    pass raw place_text(s, p, raw str_text(s, p.symbol));
+};
+
+// A place as a message shows it. Its symbol is left out if the message names it anyway.
+func:shown_place = string(Session->:s, Demangler->:names, Place:p, Diag:d) never fails {
+    string:symbol = raw str_text(s, p.symbol);
+    if (raw tells_symbol(d.code)) {
+        string:told = raw str_text(s, d.detail);
+        if (raw str_eq(symbol, raw str_slice_safe(told, 0i64, raw symbol_length(told)))) { pass raw place_text(s, p, ""); }
+    }
+    pass raw place_text(s, p, raw shown_name(s, names, symbol));
 };
 
 func:put_place = NIL(Session->:s, TextBuf->:t, Place:p) never fails {
@@ -277,21 +339,19 @@ func:write_report_file = bool(string:path, TextBuf->:t) never fails {
     pass whole && !closed.is_error;
 };
 
-func:print_diag = NIL(Session->:s, NioW->:err, Diag:d) never fails {
+func:print_diag = NIL(Session->:s, Demangler->:names, NioW->:err, Diag:d) never fails {
     string:line = string_concat("npkld: ", raw diag_code_str(d.code));
     line = string_concat(line, string_concat(" [", string_concat(raw severity_name(d.severity), "] ")));
-    if (raw place_has_any(d.place)) {
-        line = string_concat(line, string_concat(raw format_place_text(s, d.place), ": "));
-    }
-    line = string_concat(line, raw diag_message(s, d));
+    string:place = raw shown_place(s, names, d.place, d);
+    if (place.len > 0i64) { line = string_concat(line, string_concat(place, ": ")); }
+    line = string_concat(line, raw shown_message(s, names, d));
     Result<NIL>:said = nio_line(err, line);
     if (said.is_error) { }
     for (int64:i in 0i64...d.related_count) {
         RelatedPlace:rp = s.related_places[d.first_related + i];
         string:note = string_concat("  note: ", raw str_text(s, rp.what));
-        if (raw place_has_any(rp.place)) {
-            note = string_concat(note, string_concat(": ", raw format_place_text(s, rp.place)));
-        }
+        string:there = raw shown_place(s, names, rp.place, d);
+        if (there.len > 0i64) { note = string_concat(note, string_concat(": ", there)); }
         Result<NIL>:noted = nio_line(err, note);
         if (noted.is_error) { }
     }
@@ -317,7 +377,8 @@ pub func:flush_diagnostics = bool(Session->:s, int32:exit_code) never fails {
         }
     }
     NioW:err = raw nio_stderr();
-    for (int64:i in 0i64...s.diags.count) { drop print_diag(s, @err, s.diags[i]); }
+    Demangler:names = raw demangler_new();
+    for (int64:i in 0i64...s.diags.count) { drop print_diag(s, @names, @err, s.diags[i]); }
     Result<NIL>:flushed = nio_end(@err);
     if (flushed.is_error) { }
     pass ok;

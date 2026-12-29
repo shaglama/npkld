@@ -60,6 +60,8 @@ gates=(
     "seed|bash tests/at01_seed.sh|AT-01: the seed program"
     "nikos|bash tests/at02_nikos.sh|AT-02: proofs about the contracts"
     "thin|bash tests/at27_thin.sh|AT-27: the smallest programs"
+    "versions|python3 tests/version_scripts.py --workers $workers|AT-31: version scripts compared with GNU ld"
+    "demangle|python3 tests/demangle.py|AT-30: names of C++"
     "stage1|python3 tests/stage1/run_stage1.py|AT-03 to AT-07: options and inputs"
     "stage4|python3 tests/stage4/run_stage4.py|AT-15, AT-19, AT-20, AT-22: relocations, audit"
     "repeat|python3 tests/repeat.py|AT-21: the same bytes again, build IDs"

@@ -26,13 +26,13 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-04` | `Stage 0` | `src/contracts/ir_link.npk` | `PORT-01, PORT-02 -> NONE` | `InputFile`, `InputSec`, `Symbol` (doc 02 §1.1), `OutSec`, `Phdr`, `SlotPlan`, the script's tables (`AT-01`) |
 | `WP-05` | `Stage 1 / Track A` | `src/driver/cli.npk`, `src/driver/search_paths.npk`, `src/driver/trace.npk` | `PORT-01, PORT-02 -> NONE` | The options of [docs/OPTIONS.md](../../docs/OPTIONS.md); an unknown one is refused (`AT-03`) |
 | `WP-06` | `Stage 1 / Track A` | `src/io/cursor.npk`, `src/io/region.npk`, `src/io/paths.npk`, `src/io/sort.npk`, `src/io/text_buf.npk` | `PORT-01, PORT-02 -> PORT-03` | Bounds-checked `BinCursor`; tables that grow in place; file names, sorting, text (`AT-04`) |
-| `WP-07` | `Stage 1 / Track A` | `src/io/diag_json.npk` | `PORT-02 -> NONE` | `NPKLD-*` diagnostics as text and with `--json-diag` (`AT-03`, `AT-28`) |
+| `WP-07` | `Stage 1 / Track A` | `src/io/diag_json.npk`, `src/resolve/mangled_name.npk`, `src/resolve/demangle.npk` | `PORT-02 -> NONE` | `NPKLD-*` diagnostics as text, with names of C++, and with `--json-diag` (`AT-03`, `AT-28`, `AT-30`) |
 | `WP-08` | `Stage 1 / Track B` | `src/input/elf_validate.npk` | `PORT-03 -> NONE` | ELF64 header, `SHN_XINDEX`, and section bounds (`AT-04`) |
 | `WP-09` | `Stage 1 / Track B` | `src/input/elf_reader.npk`, `src/input/reloc_view.npk`, `src/input/unpack.npk`, `src/input/binary_file.npk`, `src/io/inflate.npk`, `src/io/zstd.npk` | `PORT-02, PORT-03 -> PORT-04` | Objects and libraries: groups, of which the first one counts, `.dynsym`, `.gnu.version*`, compressed sections, any file as data (`AT-04`, `AT-05`, `AT-29`) |
 | `WP-10` | `Stage 1 / Track B` | `src/input/eh_split.npk` | `PORT-04 -> NONE` | `.eh_frame` as records (`AT-05`) |
-| `WP-11` | `Stage 1 / Track B` | `src/input/script_lexer.npk`, `src/input/linker_script.npk`, `src/input/layout_script.npk`, `src/input/default_script.npk` | `PORT-03 -> NONE` | Scripts among the inputs, scripts of `-T`, and the one for `-Ttext` and its like (`AT-06`) |
+| `WP-11` | `Stage 1 / Track B` | `src/input/script_lexer.npk`, `src/input/linker_script.npk`, `src/input/layout_script.npk`, `src/input/default_script.npk`, `src/input/script_order.npk`, `src/input/script_inputs.npk` | `PORT-03 -> NONE` | Scripts among the inputs, scripts of `-T`, and the one for `-Ttext` and its like (`AT-06`) |
 | `WP-12` | `Stage 1 / Track B` | `src/input/archive.npk` | `PORT-03, PORT-04 -> PORT-05` | Archives with an index of 32 or 64 bits, thin ones, and what kind of file an input is (`AT-06`, `AT-07`) |
-| `WP-13` | `Stage 1 / Track B` | `src/input/version_script.npk` | `PORT-03 -> NONE` | `--version-script` and `--dynamic-list` (`AT-07`) |
+| `WP-13` | `Stage 1 / Track B` | `src/input/version_script.npk`, `src/resolve/name_rules.npk` | `PORT-03, WP-07 -> NONE` | `--version-script` and `--dynamic-list`, and which of their rules counts (`AT-07`, `AT-31`) |
 | `WP-14` | `Stage 2 / Track C` | `src/resolve/intern.npk` | `PORT-01, PORT-02 -> NONE` | Every name once (`AT-08`) |
 | `WP-15` | `Stage 2 / Track C` | `src/resolve/exports.npk` | `PORT-04 -> NONE` | What the output exports, what the loader may replace, which libraries are needed (`AT-09`, `AT-22`) |
 | `WP-16` | `Stage 2 / Track C` | `src/resolve/symtab.npk`, `src/resolve/cli_syms.npk`, `src/resolve/undefined.npk` | `PORT-04, PORT-05, WP-14, WP-15 -> PORT-06` | Doc 02 §1.1 to §1.4, common symbols, and the queue of members to take (`AT-08`, `AT-09`) |
@@ -43,8 +43,8 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-21` | `Stage 3 / Track D` | `src/target/tls_ifunc_plan.npk` | `PORT-06, PORT-07 -> NONE` | Which row of doc 02 §3 and §4 applies to each reference (`AT-13`, `AT-19`) |
 | `WP-22` | `Stage 3 / Track D` | `src/target/x86_64_scan.npk`, `src/target/slots.npk` | `PORT-06, PORT-07, WP-20, WP-21 -> PORT-08` | `SlotPlan`: every slot, stub, copy, dynamic relocation and changed instruction, before layout (`AT-12`, `AT-13`) |
 | `WP-23` | `Stage 3 / Track D` | `src/target/plt_stubs.npk` | `PORT-08 -> NONE` | The bytes of `.plt`, `.plt.got`, `.plt.sec` and `.iplt` (`AT-12`) |
-| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, and the order of constructors; the linker's own sections (`AT-14`, `AT-28`) |
-| `WP-25` | `Stage 3 / Track E` | `src/layout/script_match.npk`, `src/layout/script_expr.npk`, `src/layout/script_group.npk`, `src/layout/script_layout.npk` | `PORT-05, PORT-07 -> NONE` | The layout that a script of `-T` asks for (`AT-15`, `AT-28`) |
+| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk`, `src/layout/old_arrays.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, and the order of constructors; the linker's own sections (`AT-14`, `AT-28`) |
+| `WP-25` | `Stage 3 / Track E` | `src/layout/script_match.npk`, `src/layout/script_expr.npk`, `src/layout/script_group.npk`, `src/layout/script_layout.npk`, `src/layout/cross_refs.npk` | `PORT-05, PORT-07 -> NONE` | The layout that a script of `-T` asks for (`AT-15`, `AT-28`) |
 | `WP-26` | `Stage 3 / Track E` | `src/layout/segments.npk` | `PORT-07, PORT-08, WP-24, WP-25 -> PORT-09` | Doc 03 §1 with its worked examples (`AT-14`, `AT-16`) |
 | `WP-27` | `Stage 3 / Track E` | `src/layout/gnu_hash.npk` | `PORT-06, PORT-09 -> NONE` | The order of `.dynsym`, `.gnu.hash` and `.hash` (`AT-17`) |
 | `WP-28` | `Stage 3 / Track E` | `src/layout/eh_frame_hdr.npk` | `PORT-07, PORT-09 -> NONE` | `.eh_frame` without the records of dropped code, and the table to search it (`AT-18`) |
@@ -57,7 +57,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_syms.npk`, `src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), relocations that stay (doc 03 §9), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
 | `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 55 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
-| `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28`, `AT-29`) |
+| `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/demangle.py`, `tests/version_scripts.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28` to `AT-31`) |
 | `WP-39` | `Stage 5` | `tests/trophies/` | `PORT-12 -> NONE` | The six rungs of doc 04 §4 (`AT-26`) |
 
 ## 3. Gates
@@ -95,6 +95,8 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-27` | **The thin path.** A program made by hand exits 7, from one object and from two; a Nitpick program with `npkrt.o` prints its line and exits 0; the audit passes on all | By hand; the line |
 | `AT-28` | The small links of doc 04 §3, with three linkers, and every diagnostic code | By hand; stated differences |
 | `AT-29` | Compressed sections as doc 04 §3 says | The generator |
+| `AT-30` | Names of C++ as doc 04 §3 says | `c++filt`; by hand |
+| `AT-31` | 500 version scripts as doc 04 §3 says | GNU `ld` |
 
 ## 4. What depends on what
 

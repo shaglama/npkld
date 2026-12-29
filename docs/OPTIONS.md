@@ -204,10 +204,21 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 
 ```
 V1 { global: open; close; read_*; local: *; };
-V2 { global: seek; } V1;
+V2 { global: seek; extern "C++" { store::*; "store::Buffer::fill(int)"; }; } V1;
 ```
 
-`V2` follows `V1`, which must stand before it. A block without a name, `{ ... };`, gives no version and only selects the exports; it has to be the only one in its file. A name wins over a pattern, a later pattern over an earlier one, and `*` loses to all others. `*`, `?` and `[...]` are patterns; a name in quotes stands for itself. `extern "C" { ... }` is allowed, `extern "C++"` isn't. The same text may stand in a linker script, as `VERSION { ... }`.
+`V2` follows `V1`, which must stand before it. A block without a name, `{ ... };`, gives no version and only selects the exports; it has to be the only one in its file. The same text may stand in a linker script, as `VERSION { ... }`.
+
+**Names.** `*`, `?`, `[a-z]` and `[!a-z]` are patterns, and a backslash makes the next character stand for itself. So does everything in quotes. Between the braces of `extern "C++"` stand names as C++ has them, functions with the types of their parameters, just as npkld shows them in messages. `extern "C" { ... }` is allowed too, and changes nothing. Dynamic lists have the same names and blocks.
+
+**Which line counts.** If several fit a symbol, it's the first of these that exists:
+
+1. the first version with just its name,
+2. the last version with a pattern for it behind `global:`,
+3. the last version with a pattern for it behind `local:`,
+4. the last version with `*`.
+
+If one version has the name, or `*`, behind both `global:` and `local:`, the former counts. A name that occurs twice and would mean something else each time gives a warning (`NPKLD-SCR-022`).
 
 A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version. The block of the version can still hide it: if `open` matches something behind `local:` there and nothing behind `global:`.
 
@@ -273,6 +284,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-M`, `--print-map` | The same on standard output. |
 | `-t`, `--trace` | Name the input files as they are read. |
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |
+| `--demangle[=HOW]` | Show the names of C++ in messages and in the map as its source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
+| `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
 | `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
@@ -335,7 +348,6 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--plugin=FILE`, `--plugin-opt=TEXT`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
 | `--threads[=N]`, `--no-threads` | npkld uses one thread. |
 | `--color-diagnostics[=WHEN]`, `--no-color-diagnostics` | Messages have no colors. |
-| `--demangle[=STYLE]`, `--no-demangle` | Messages show symbols as they are. |
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
 | `--rosegment`, `--no-rosegment` | Constants and code always are in different loads. |
 | `--secure-plt` | The PLT is never writable. |

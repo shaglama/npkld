@@ -96,7 +96,6 @@ pub fixed int64:SCR_REGION_FULL     = SCR + 8i64;
 pub fixed int64:SCR_ASSERT          = SCR + 9i64;
 pub fixed int64:SCR_ORPHAN          = SCR + 10i64;
 pub fixed int64:SCR_VER_SYNTAX      = SCR + 11i64;
-pub fixed int64:SCR_VER_CPP         = SCR + 12i64;
 pub fixed int64:SCR_EXPR            = SCR + 13i64;
 pub fixed int64:SCR_OVERLAP         = SCR + 14i64;
 pub fixed int64:SCR_NO_REGION       = SCR + 15i64;
@@ -106,6 +105,7 @@ pub fixed int64:SCR_MISALIGNED      = SCR + 18i64;
 pub fixed int64:SCR_INSERT          = SCR + 19i64;
 pub fixed int64:SCR_INPUT_SECTIONS  = SCR + 20i64;
 pub fixed int64:SCR_CROSS_REF       = SCR + 21i64;
+pub fixed int64:SCR_VER_TWICE       = SCR + 22i64;
 
 // Symbol resolution
 pub fixed int64:SYM_DUPLICATE       = SYM + 1i64;  // doc 02 section 1.2: NPKLD-SYM-001
@@ -166,7 +166,7 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
         pass DiagSeverity.Fatal;
     }
     if (code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
-        code == SCR_INPUT_SECTIONS || code == SYM_BACKREF ||
+        code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SYM_BACKREF ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK || code == LAY_NO_CET ||
         code == EHF_UNSUPPORTED_AUG || code == EHF_DUP_FDE) {
         pass DiagSeverity.Warning;
@@ -212,7 +212,6 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_ASSERT)          { pass "linker script ASSERT failed"; }
     if (code == SCR_ORPHAN)          { pass "the linker script has no place for this section"; }
     if (code == SCR_VER_SYNTAX)      { pass "version script syntax error"; }
-    if (code == SCR_VER_CPP)         { pass "extern \"C++\" in version scripts is not supported"; }
     if (code == SCR_EXPR)            { pass "linker script expression has no value"; }
     if (code == SCR_OVERLAP)         { pass "output sections overlap"; }
     if (code == SCR_NO_REGION)       { pass "no MEMORY region for output section"; }
@@ -222,6 +221,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_INSERT)          { pass "no such output section to INSERT others beside"; }
     if (code == SCR_INPUT_SECTIONS)  { pass "a script among the inputs adds its sections behind all others, where -T would make it the layout"; }
     if (code == SCR_CROSS_REF)       { pass "reference between output sections that NOCROSSREFS keeps apart"; }
+    if (code == SCR_VER_TWICE)       { pass "a version script has a name twice, and only one of them counts"; }
     if (code == SYM_DUPLICATE)       { pass "duplicate symbol definition"; }
     if (code == SYM_UNDEFINED)       { pass "undefined symbol"; }
     if (code == SYM_COPY_PROTECTED)  { pass "a program cannot take over a protected symbol of a shared library"; }

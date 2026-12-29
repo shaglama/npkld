@@ -194,6 +194,7 @@ pub struct:Options = {
     Packing:packing;            // --compress-debug-sections
     bool:gc_sections;           // --gc-sections
     bool:print_gc;              // --print-gc-sections
+    bool:demangle;              // --demangle: show symbols as C++ has them
     bool:start_stop_gc;         // -z start-stop-gc
     bool:eh_frame_hdr;          // --eh-frame-hdr
     bool:hash_gnu;              // --hash-style: which tables the loader finds symbols with
@@ -471,6 +472,7 @@ pub func:options_default = Options() never fails {
         packing: Packing.PackingNone,
         gc_sections: false,
         print_gc: false,
+        demangle: true,
         start_stop_gc: false,
         eh_frame_hdr: false,
         hash_gnu: true,

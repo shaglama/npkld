@@ -23,6 +23,7 @@ use "../../src/input/linker_script.npk".*;
 use "../../src/input/layout_script.npk".*;
 use "../../src/input/archive.npk".*;
 use "../../src/input/version_script.npk".*;
+use "../../src/resolve/name_rules.npk".*;
 use "../../src/resolve/symtab.npk".*;
 
 error:E9;
@@ -179,11 +180,12 @@ func:check_at06 = int32() never fails {
 // The version script's rule for a name, as resolve/exports.npk looks it up, or -1.
 func:rule_for = int64(Session->:s, string:name) never fails {
     StrId:id = raw intern_str(s, name);
-    List<int64>:exact = raw exact_version_rules(s);
-    pass raw version_rule(s, exact[id.i], name);
+    ExactRules:exact = raw exact_rules(s);
+    pass raw version_rule(s, @exact, RuleName{ plain: id, cpp: id });
 };
 
-// AT-07 (version script part): precedence (exact > later pattern > earlier > *) + extern "C++" refused.
+// AT-07 (version script part): exact names, then patterns of later versions, global: before
+// local:, and `*` last.
 func:check_at07_ver = int32() never fails {
     {
         Session:s = raw session_init();
@@ -195,10 +197,10 @@ func:check_at07_ver = int32() never fails {
         int64:m1 = raw rule_for(@s, "foo_exact");
         if (m1 < 0i64) { pass 78i32; }
         if (s.ver_rules[m1].is_local || s.ver_rules[m1].node_idx != 0i64) { pass 78i32; }
-        // Later pattern foo_loc* beats earlier foo_*
+        // A pattern behind global: beats one behind local:
         int64:m2 = raw rule_for(@s, "foo_local1");
         if (m2 < 0i64) { pass 79i32; }
-        if (!s.ver_rules[m2].is_local) { pass 79i32; }
+        if (s.ver_rules[m2].is_local || s.ver_rules[m2].node_idx != 0i64) { pass 79i32; }
         // Later pattern foo_new* matches V2
         int64:m3 = raw rule_for(@s, "foo_new_fn");
         if (m3 < 0i64) { pass 80i32; }
@@ -210,11 +212,18 @@ func:check_at07_ver = int32() never fails {
         // Character class glob [...] and ?
         if (!(raw glob_match("fn_[a-c]?", "fn_b9"))) { pass 82i32; }
         if (raw glob_match("fn_[a-c]?", "fn_z9")) { pass 83i32; }
+        // A backslash, a `]` that comes first, and a class without an end
+        if (!(raw glob_match("a\\*b*", "a*bc")) || raw glob_match("a\\*b*", "axbc")) { pass 83i32; }
+        if (!(raw glob_match("x[]a]", "x]")) || raw glob_match("x[!]a]", "x]")) { pass 83i32; }
+        if (!(raw glob_match("x[a*", "x[ab")) || raw glob_match("x[a*", "xab")) { pass 83i32; }
     }
     {
         Session:s = raw session_init();
-        if (raw parse_version_script_text(@s, "{ extern \"C++\" { *; }; };", "cpp.map")) { pass 84i32; }
-        if (s.diags.count == 0i64 || s.diags[0i64].code != SCR_VER_CPP) { pass 85i32; }
+        string:vs = "{ global: extern \"C++\" { ns::*; \"f(int)\" }; local: extern \"C\" { *; }; };";
+        if (!(raw parse_version_script_text(@s, vs, "cpp.map"))) { pass 84i32; }
+        if (s.ver_rules.count != 3i64 || s.ver_rules[0i64].is_cpp || !s.ver_rules[0i64].is_star) { pass 85i32; }
+        if (!s.ver_rules[1i64].is_cpp || s.ver_rules[1i64].is_exact || !s.ver_rules[2i64].is_exact) { pass 85i32; }
+        if (raw parse_version_script_text(@s, "{ extern \"Java\" { x; }; };", "java.map")) { pass 85i32; }
     }
     pass 0i32;
 };

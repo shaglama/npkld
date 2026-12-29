@@ -14,6 +14,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/mangled_name.npk".*;
 use "../reloc/addresses.npk".*;
 use "../layout/made_secs.npk".*;
 use "../io/diag_json.npk".*;
@@ -79,7 +80,7 @@ func:symbols_by_section = List<SortItem>(Session->:s) never fails {
     pass move(items);
 };
 
-func:put_symbol_line = NIL(Session->:s, TextBuf->:t, int64:v, uint64:lma_offset) never fails {
+func:put_symbol_line = NIL(Session->:s, TextBuf->:t, Demangler->:names, int64:v, uint64:lma_offset) never fails {
     uint64:at = 0u64;
     uint64:size = 0u64;
     StrId:name = NO_STR;
@@ -95,14 +96,14 @@ func:put_symbol_line = NIL(Session->:s, TextBuf->:t, int64:v, uint64:lma_offset)
     }
     drop put_columns(t, at, at +% lma_offset, size, 1u64);
     drop text_put(t, "                ");
-    drop text_put(t, raw str_text(s, name));
+    drop put_shown_name(s, names, t, raw str_text(s, name));
     drop text_put(t, "\n");
     pass NIL;
 };
 
 // --- the parts ---------------------------------------------------------------
 
-func:put_sections = NIL(Session->:s, TextBuf->:t) never fails {
+func:put_sections = NIL(Session->:s, TextBuf->:t, Demangler->:names) never fails {
     List<SortItem>:symbols = raw symbols_by_section(s);
     List<int64>:first = raw list_init::<int64>(s.input_secs.len + 2i64); // by SecId
     int64:at = 0i64;
@@ -125,44 +126,37 @@ func:put_sections = NIL(Session->:s, TextBuf->:t) never fails {
             drop text_put(t, raw str_text(s, sec.name));
             drop text_put(t, ")\n");
             for (int64:k in first[sec.id.i]...first[sec.id.i + 1i64]) {
-                drop put_symbol_line(s, t, symbols[k].val, lma_offset);
+                drop put_symbol_line(s, t, names, symbols[k].val, lma_offset);
             }
         }
     }
     pass NIL;
 };
 
-func:put_name_line = NIL(TextBuf->:t, string:kind, string:name) never fails {
-    drop text_put(t, kind);
-    drop text_put(t, name);
-    drop text_put(t, "\n");
-    pass NIL;
-};
-
 // Symbols that no input section holds: numbers, those that the linker or its script
 // makes, and those of shared libraries.
-func:put_other_symbols = NIL(Session->:s, TextBuf->:t) never fails {
+func:put_other_symbols = NIL(Session->:s, TextBuf->:t, Demangler->:names) never fails {
     drop text_put(t, "\n# Symbols without an input section\n");
     for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (!(raw is_listed_global(s, @g)) || (raw global_section(s, @g)).i > 0i64) { continue; }
-        string:name = raw str_text(s, g.name);
-        if (g.def == DefKind.None) {
-            drop put_name_line(t, "           UNDEF ", name);
-        } else if (g.def == DefKind.SharedDef) {
-            drop text_put(t, "          IMPORT ");
-            drop text_put(t, name);
-            drop put_name_line(t, " from ", raw str_text(s, s.files[g.def_file.i - 1i64].soname));
+        if (g.def == DefKind.None) { drop text_put(t, "           UNDEF "); }
+        else if (g.def == DefKind.SharedDef) { drop text_put(t, "          IMPORT "); }
+        else if (g.def == DefKind.CommonDef) { drop text_put(t, "          COMMON "); }
+        else {
+            drop text_hex(t, g.final_vaddr, 16i64);
+            drop text_put(t, is (g.def_shndx == SEC_ABS) : " ABS " : " SYNTH ");
+        }
+        drop put_shown_name(s, names, t, raw str_text(s, g.name));
+        if (g.def == DefKind.SharedDef) {
+            drop text_put(t, " from ");
+            drop text_put(t, raw str_text(s, s.files[g.def_file.i - 1i64].soname));
         } else if (g.def == DefKind.CommonDef) {
-            drop text_put(t, "          COMMON ");
-            drop text_put(t, name);
             drop text_put(t, " of ");
             drop text_dec(t, g.def_size, 0i64);
-            drop text_put(t, " bytes\n");
-        } else {
-            drop text_hex(t, g.final_vaddr, 16i64);
-            drop put_name_line(t, is (g.def_shndx == SEC_ABS) : " ABS " : " SYNTH ", name);
+            drop text_put(t, " bytes");
         }
+        drop text_put(t, "\n");
     }
     pass NIL;
 };
@@ -171,8 +165,9 @@ func:put_other_symbols = NIL(Session->:s, TextBuf->:t) never fails {
 pub func:write_map = bool(Session->:s) never fails {
     TextBuf:t = raw text_new();
     drop text_put(@t, "             VMA              LMA     Size Align Out     In      Symbol\n");
-    drop put_sections(s, @t);
-    drop put_other_symbols(s, @t);
+    Demangler:names = raw demangler_new();
+    drop put_sections(s, @t, @names);
+    drop put_other_symbols(s, @t, @names);
     if (!(raw str_eq(s.opts.map_file, "-"))) {
         pass raw write_out_file(s, OUT_MAP_WRITE, s.opts.map_file, raw text_view(@t), MODE_TEXT);
     }

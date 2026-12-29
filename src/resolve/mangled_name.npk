@@ -1,0 +1,1125 @@
+// The name that C++ hides in a symbol, as a tree: `_ZN3Foo3barEi` is the function `bar` in
+// `Foo`, which takes an `int` (plan doc 01 section 4). demangle.npk makes a text of it.
+//
+// The grammar is that of the Itanium C++ ABI, section 5.1, and there is one function here
+// for each part of it. They read from left to right. `S_` and its like stand for a part that
+// was there before. `T_` stands for an argument of a template; which one depends on where
+// it's written in the end, so it stays in the tree.
+//
+// Symbols come from files that may be damaged, so depth and size have limits. One that isn't
+// understood gives no tree.
+
+mod:mangled_name;
+
+use "../io/text_buf.npk".*;
+use "../io/region.npk".*;
+use "./intern.npk".*;
+
+pub fixed int64:NONE    = 0i64 - 1i64;
+pub fixed int64:DEEPEST = 240i64;    // brackets within brackets
+fixed int64:LONGEST     = 65536i64;  // of a text; repeated parts can make it grow without end
+fixed int64:PATIENCE    = 50000i64;  // Nodes that are made or looked at for one symbol
+
+// A list is an Item for each of its members, or NONE. "Name", "type" and so on are Nodes.
+#[derive(Copy)]
+pub enum:Kind = {
+    Source;      // the identifier at a, of length b
+    Fixed;       // one of the words of word_text
+    Operator;    // whose letters are a and b
+    LiteralName; // operator"" a
+    Conversion;  // operator, and type a
+    Ctor;        // of class a
+    Dtor;
+    Tagged;      // a[abi:b]
+    Friend;      // a, a function that is defined in the class but isn't its member
+    Exported;    // a from the module b
+    Module;      // with name b in the module a, or its partition if c is 1
+    Lambda;      // number b, which takes list a; c lists what it declares as a template
+    Declared;    // one of those: b is its type, concept or list, a its letter, and c is 1 for a pack
+    Unnamed;     // type number b
+    Binding;     // [list a]
+    Nested;      // a::b
+    Local;       // the same in function a
+    DefaultArg;  // number a of a function, and name b in it
+    Template;    // name a with the arguments of list b
+    Item;        // a, and the next Item b
+    Pack;        // list a, which is one argument
+    Param;       // number a of a template
+    Qualified;   // type a with the qualifiers b
+    Marked;      // type a with a vendor's qualifier b
+    Pointer;     // to type a; b is a Mark
+    Member;      // pointer to one of class a that has type b
+    Array;       // of type a; b says how long it is
+    Vector;
+    Digits;      // the characters at a, of length b; c says for which type
+    Function;    // type: returns a, takes list b, with qualifiers c and promise d
+    Entity;      // the function with name a: returns b, takes list c, on the Terms d
+    Terms;       // qualifiers a, and condition b
+    Paired;      // _Complex or _Imaginary a
+    Expansion;   // a...
+    Decltype;    // of a
+    Special;     // something made for a; b says what
+    Vtable;      // the same for class a in c, while an object is made
+    Temporary;   // the same with number c
+    Clone;       // of a, with the characters at b, of length c
+    Literal;     // of type a: the characters at b, of length c
+    Prefix;      // operator a in front of b
+    Postfix;
+    Infix;       // operator a between b and c
+    Choice;      // a ? b : c
+    Call;        // of a with list b
+    Cast;        // to type a of list b
+    Braces;      // list b as type a
+    Around;      // operator with letters a and b, and c in brackets
+    CastTo;      // the same with type c and d in brackets
+    Argument;    // number a of the function
+    Fold;        // operator a over b and c
+    New;         // type c, placed at list b, that begins as d; a is the second letter
+};
+
+#[derive(Copy)]
+pub struct:Node = {
+    Kind:kind;
+    int64:a;
+    int64:b;
+    int64:c;
+    int64:d;
+};
+
+// Qualifiers.
+pub fixed int64:QUAL_RESTRICT = 1i64;
+pub fixed int64:QUAL_VOLATILE = 2i64;
+pub fixed int64:QUAL_CONST    = 4i64;
+pub fixed int64:QUAL_LEFT     = 8i64;   // &
+pub fixed int64:QUAL_RIGHT    = 16i64;  // &&
+pub fixed int64:QUAL_SAFE     = 32i64;  // transaction_safe
+pub fixed int64:QUAL_THIS     = 64i64;  // the first parameter is the object
+
+// Marks of a Pointer.
+pub fixed int64:MARK_POINTER = 0i64;
+pub fixed int64:MARK_LEFT    = 1i64;
+pub fixed int64:MARK_RIGHT   = 2i64;
+
+// Fixed words. A type with a letter goes by that, one with a letter behind D by this and the
+// letter, a part of std with a letter behind S by the next.
+pub fixed int64:WORD_D        = 256i64;
+pub fixed int64:WORD_S        = 512i64;
+pub fixed int64:WORD_STD      = 1024i64;
+pub fixed int64:WORD_NAMELESS = 1025i64;
+pub fixed int64:WORD_STRING   = 1026i64;
+pub fixed int64:WORD_THIS     = 1027i64;
+pub fixed int64:WORD_NOEXCEPT = 1028i64;
+
+pub struct:Demangler = {
+    // reading
+    List<Node>:nodes;
+    List<int64>:parts;   // what S_, S0_ and so on stand for
+    int64:pos;           // how far the symbol is read
+    int64:patience;      // how much is left of it
+    bool:ok;
+    bool:has_args;       // the name that was read last is a template with arguments
+    bool:no_return;      // it's a constructor, destructor or conversion, which says enough
+    int64:quals;         // of the function that it names
+    int64:condition;     // of the arguments that were read last
+    bool:is_conversion;  // the arguments behind T_ belong to the operator
+    // writing
+    TextBuf:text;
+    uint8:last;          // the byte that was written last, even if it was taken back
+    int64:scope;         // whose arguments T_ stands for: an Item with a list and the scope outside
+    int64:lambda;        // whose parameters are written, which may have T_ for their types
+    int64:element;       // which one of a Pack an Expansion is at, or NONE
+    bool:is_rust;
+};
+
+pub func:demangler_new = Demangler() never fails {
+    pass Demangler{
+        nodes: raw list_init::<Node>(64i64), parts: raw list_init::<int64>(32i64), pos: 0i64, patience: 0i64, ok: true,
+        has_args: false, no_return: false, quals: 0i64, condition: NONE, is_conversion: false,
+        text: TextBuf{ mem: raw region_reserve(LONGEST) }, last: 0u8, scope: NONE, lambda: NONE,
+        element: NONE, is_rust: false
+    };
+};
+
+// --- letters
+
+func:peek = uint8(string:src, Demangler->:p, int64:k) never fails {
+    int64:i = p.pos + k;
+    pass is (i < src.len) : src.ptr[i] : 0u8;
+};
+
+func:sees = bool(string:src, Demangler->:p, string:t) never fails {
+    if (t.len > (src.len - p.pos)) { pass false; }
+    for (int64:i in 0i64...t.len) {
+        if (src.ptr[p.pos + i] != t.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+// If `t` comes next, go past it.
+func:takes = bool(string:src, Demangler->:p, string:t) never fails {
+    if (!(raw sees(src, p, t))) { pass false; }
+    p.pos = p.pos + t.len;
+    pass true;
+};
+
+pub func:is_digit = bool(uint8:c) pure never fails {
+    pass c >= 48u8 && c <= 57u8;
+};
+
+pub func:is_lower = bool(uint8:c) pure never fails {
+    pass c >= 97u8 && c <= 122u8;
+};
+
+func:has_byte = bool(string:t, uint8:c) never fails {
+    for (int64:i in 0i64...t.len) {
+        if (t.ptr[i] == c) { pass true; }
+    }
+    pass false;
+};
+
+// Whether the two letters are one of those in `all`, which has a blank between them.
+func:has_pair = bool(string:all, uint8:a, uint8:b) never fails {
+    int64:i = 0i64;
+    while ((i + 1i64) < all.len) decreases all.len - i {
+        if (all.ptr[i] == a && all.ptr[i + 1i64] == b) { pass true; }
+        i = i + 3i64;
+    }
+    pass false;
+};
+
+func:wrong = int64(Demangler->:p) never fails {
+    p.ok = false;
+    pass NONE;
+};
+
+func:need = NIL(string:src, Demangler->:p, string:t) never fails {
+    if (!(raw takes(src, p, t))) { p.ok = false; }
+    pass NIL;
+};
+
+// --- the tree
+
+// Whether there's still time for another Node.
+pub func:has_time = bool(Demangler->:p) never fails {
+    p.patience = p.patience - 1i64;
+    if (p.patience < 0i64) { p.ok = false; }
+    pass p.ok;
+};
+
+pub func:add = int64(Demangler->:p, Kind:kind, int64:a, int64:b, int64:c, int64:d) never fails {
+    if (!(raw has_time(p))) { pass NONE; }
+    drop list_push(@p.nodes, Node{ kind: kind, a: a, b: b, c: c, d: d });
+    pass p.nodes.count - 1i64;
+};
+
+func:add1 = int64(Demangler->:p, Kind:kind, int64:a) never fails {
+    pass raw add(p, kind, a, NONE, NONE, NONE);
+};
+
+func:add2 = int64(Demangler->:p, Kind:kind, int64:a, int64:b) never fails {
+    pass raw add(p, kind, a, b, NONE, NONE);
+};
+
+func:add_operator = int64(Demangler->:p, uint8:a, uint8:b) never fails {
+    pass raw add2(p, Kind.Operator, a => int64, b => int64);
+};
+
+// S_ and its like can stand for n from now on.
+func:keep = int64(Demangler->:p, int64:n) never fails {
+    if (n != NONE) { drop list_push(@p.parts, n); }
+    pass n;
+};
+
+// Append to a list, whose first and last Items are given.
+func:append = NIL(Demangler->:p, int64->:first, int64->:last, int64:n) never fails {
+    int64:item = raw add2(p, Kind.Item, n, NONE);
+    if (item == NONE) { pass NIL; }
+    int64:before = <-last;
+    if (before == NONE) { (<-first) = item; }
+    else { p.nodes[before].b = item; }
+    (<-last) = item;
+    pass NIL;
+};
+
+// --- small parts
+
+// Decimal digits, or NONE if there are none.
+func:read_number = int64(string:src, Demangler->:p) never fails {
+    int64:v = NONE;
+    while (raw is_digit(raw peek(src, p, 0i64))) decreases src.len - p.pos {
+        if (v > 100000000i64) { pass raw wrong(p); }
+        v = (is (v == NONE) : 0i64 : (v * 10i64)) + ((raw peek(src, p, 0i64)) => int64) - 48i64;
+        p.pos = p.pos + 1i64;
+    }
+    pass v;
+};
+
+// The number that ends with `_`: nothing is 0, `0` is 1 and so on, in base 10 or 36.
+func:read_index = int64(string:src, Demangler->:p, int64:base) never fails {
+    int64:v = NONE;
+    while (!(raw takes(src, p, "_"))) decreases src.len - p.pos {
+        uint8:c = raw peek(src, p, 0i64);
+        int64:d = NONE;
+        if (raw is_digit(c)) { d = (c => int64) - 48i64; }
+        else if (base == 36i64 && c >= 65u8 && c <= 90u8) { d = (c => int64) - 55i64; }
+        if (d == NONE || v > 100000000i64) { pass raw wrong(p); }
+        v = ((is (v == NONE) : 0i64 : v) * base) + d;
+        p.pos = p.pos + 1i64;
+    }
+    pass v + 1i64;
+};
+
+func:read_digits = int64(string:src, Demangler->:p, uint8:for_) never fails {
+    int64:at = p.pos;
+    if ((raw read_number(src, p)) == NONE) { pass raw wrong(p); }
+    pass raw add(p, Kind.Digits, at, p.pos - at, for_ => int64, NONE);
+};
+
+func:read_source_name = int64(string:src, Demangler->:p) never fails {
+    int64:n = raw read_number(src, p);
+    if (n <= 0i64 || n > (src.len - p.pos)) { pass raw wrong(p); }
+    int64:at = p.pos;
+    p.pos = at + n;
+    // What compilers call a namespace without a name.
+    if (n >= 10i64 && src.ptr[at] == 95u8 && src.ptr[at + 9i64] == 78u8) { // _GLOBAL_, a byte and N
+        if (raw str_starts(raw str_slice_safe(src, at, at + n), "_GLOBAL_")) { pass raw add1(p, Kind.Fixed, WORD_NAMELESS); }
+    }
+    pass raw add2(p, Kind.Source, at, n);
+};
+
+func:read_qualifiers = int64(string:src, Demangler->:p) never fails {
+    int64:bits = 0i64;
+    if (raw takes(src, p, "r")) { bits = bits | QUAL_RESTRICT; }
+    if (raw takes(src, p, "V")) { bits = bits | QUAL_VOLATILE; }
+    if (raw takes(src, p, "K")) { bits = bits | QUAL_CONST; }
+    pass bits;
+};
+
+func:read_ref_qualifier = int64(string:src, Demangler->:p) never fails {
+    if (raw takes(src, p, "R")) { pass QUAL_LEFT; }
+    pass is (raw takes(src, p, "O")) : QUAL_RIGHT : 0i64;
+};
+
+func:read_tags = int64(string:src, Demangler->:p, int64:n) never fails {
+    int64:tagged = n;
+    while (p.ok && raw takes(src, p, "B")) decreases src.len - p.pos {
+        int64:tag = raw read_source_name(src, p);
+        tagged = raw add2(p, Kind.Tagged, tagged, tag);
+    }
+    pass tagged;
+};
+
+// Behind S: a part that was there before, or one of std that has a letter.
+func:read_part = int64(string:src, Demangler->:p) never fails {
+    uint8:c = raw peek(src, p, 0i64);
+    if (raw has_byte("abisod", c)) {
+        p.pos = p.pos + 1i64;
+        int64:n = raw add1(p, Kind.Fixed, WORD_S + (c => int64));
+        pass is (raw sees(src, p, "B")) : (raw keep(p, raw read_tags(src, p, n))) : n;
+    }
+    int64:i = raw read_index(src, p, 36i64);
+    if (!p.ok || i >= p.parts.count) { pass raw wrong(p); }
+    pass p.parts[i];
+};
+
+// W and a name: a module, or one in `outer`.
+func:read_module = int64(string:src, Demangler->:p, int64:outer) never fails {
+    int64:n = outer;
+    while (p.ok && raw takes(src, p, "W")) decreases src.len - p.pos {
+        int64:is_part = is (raw takes(src, p, "P")) : 1i64 : 0i64;
+        int64:name = raw read_source_name(src, p);
+        n = raw keep(p, raw add(p, Kind.Module, n, name, is_part, NONE));
+    }
+    pass n;
+};
+
+func:is_module = bool(Demangler->:p, int64:n) never fails {
+    pass n != NONE && p.nodes[n].kind == Kind.Module;
+};
+
+// Behind T: a parameter of a template.
+func:read_param = int64(string:src, Demangler->:p) never fails {
+    if (raw takes(src, p, "L")) { // of one that is a parameter itself
+        discard(raw read_index(src, p, 10i64));
+    }
+    pass raw add1(p, Kind.Param, raw read_index(src, p, 10i64));
+};
+
+// --- arguments of templates
+
+// Behind I: up to E. Sets the condition.
+func:read_args = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:first = NONE;
+    int64:last = NONE;
+    int64:condition = NONE;
+    bool:outside = p.is_conversion;
+    p.is_conversion = false;
+    while (p.ok && !(raw takes(src, p, "E"))) unbounded { // reads something or fails
+        if (raw takes(src, p, "Q")) { condition = raw read_expr(src, p, depth - 1i64); continue; }
+        int64:arg = raw read_arg(src, p, depth - 1i64);
+        drop append(p, @first, @last, arg);
+    }
+    p.condition = condition;
+    p.is_conversion = outside;
+    pass first;
+};
+
+func:read_arg = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    if (raw takes(src, p, "X")) {
+        int64:n = raw read_expr(src, p, d);
+        drop need(src, p, "E");
+        pass n;
+    }
+    if (raw takes(src, p, "L")) { pass raw read_literal(src, p, d); }
+    if (raw takes(src, p, "J")) { pass raw add1(p, Kind.Pack, raw read_args(src, p, d)); }
+    if (raw begins_declaration(src, p)) { // of the parameter, where it isn't clear from the argument
+        discard(raw read_declaration(src, p, d));
+        pass is (p.ok) : (raw read_arg(src, p, d)) : NONE;
+    }
+    pass raw read_type(src, p, d);
+};
+
+func:begins_declaration = bool(string:src, Demangler->:p) never fails {
+    pass raw sees(src, p, "T") && raw has_byte("yntpk", raw peek(src, p, 1i64));
+};
+
+// Ty is a type, Tn a value of some type, Tk meets a concept, Tt is a template with
+// declarations up to E, and Tp a pack of one of these.
+func:read_declaration = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    if (raw takes(src, p, "Tp")) {
+        int64:n = raw read_declaration(src, p, d);
+        if (p.ok) { p.nodes[n].c = 1i64; }
+        pass n;
+    }
+    uint8:letter = raw peek(src, p, 1i64);
+    if (!(raw begins_declaration(src, p))) { pass raw wrong(p); }
+    p.pos = p.pos + 2i64;
+    int64:what = NONE;
+    if (letter == 110u8) { what = raw read_type(src, p, d); }
+    if (letter == 107u8) { what = raw read_name(src, p, d); }
+    if (letter == 116u8) {
+        what = raw read_declarations(src, p, d);
+        if (raw takes(src, p, "Q")) { discard(raw read_expr(src, p, d)); }
+        drop need(src, p, "E");
+    }
+    pass raw add2(p, Kind.Declared, letter => int64, what);
+};
+
+func:read_declarations = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:first = NONE;
+    int64:last = NONE;
+    while (p.ok && raw begins_declaration(src, p)) unbounded { // reads something or fails
+        int64:one = raw read_declaration(src, p, depth - 1i64);
+        drop append(p, @first, @last, one);
+    }
+    pass first;
+};
+
+// --- names
+
+// One part of a name, with its tags. `within` is what it belongs to, and `from` the module
+// that S_ stood for in front of it, or NONE.
+func:read_unqualified = int64(string:src, Demangler->:p, int64:within, int64:from, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    p.no_return = false;
+    int64:module = raw read_module(src, p, from);
+    bool:is_friend = raw takes(src, p, "F");
+    discard(raw takes(src, p, "L")); // only seen in one file
+    uint8:c = raw peek(src, p, 0i64);
+    uint8:next = raw peek(src, p, 1i64);
+    int64:n = NONE;
+    if (raw is_digit(c)) { n = raw read_source_name(src, p); }
+    else if (raw takes(src, p, "Ut")) {
+        int64:i = raw read_index(src, p, 10i64);
+        n = raw add2(p, Kind.Unnamed, NONE, i + 1i64);
+    }
+    else if (raw takes(src, p, "Ul")) { n = raw read_lambda(src, p, depth - 1i64); }
+    else if (raw takes(src, p, "DC")) {
+        int64:first = NONE;
+        int64:last = NONE;
+        while (p.ok && !(raw takes(src, p, "E"))) unbounded { // reads something or fails
+            int64:one = raw read_source_name(src, p);
+            drop append(p, @first, @last, one);
+        }
+        n = raw add1(p, Kind.Binding, first);
+    }
+    else if (within != NONE && (c == 67u8 || c == 68u8) && (raw is_digit(next) || next == 73u8)) { // C1, CI1, D1
+        p.pos = p.pos + 2i64;
+        int64:class_ = within;
+        if (next == 73u8) { // inherited from this one
+            p.pos = p.pos + 1i64;
+            class_ = raw read_type(src, p, depth - 1i64);
+        }
+        n = raw add1(p, is (c == 67u8) : Kind.Ctor : Kind.Dtor, class_);
+        p.no_return = true;
+    }
+    else {
+        n = raw read_operator(src, p, depth - 1i64);
+        p.no_return = p.ok && p.nodes[n].kind == Kind.Conversion;
+    }
+    if (p.ok) { n = raw read_tags(src, p, n); }
+    if (is_friend) { n = raw add1(p, Kind.Friend, n); }
+    pass is (module == NONE) : n : (raw add2(p, Kind.Exported, n, module));
+};
+
+func:read_operator = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    if (raw takes(src, p, "cv")) {
+        bool:outside = p.is_conversion;
+        p.is_conversion = true;
+        int64:to = raw read_type(src, p, depth - 1i64);
+        p.is_conversion = outside;
+        pass raw add1(p, Kind.Conversion, to);
+    }
+    if (raw takes(src, p, "li")) { pass raw add1(p, Kind.LiteralName, raw read_source_name(src, p)); }
+    uint8:a = raw peek(src, p, 0i64);
+    uint8:b = raw peek(src, p, 1i64);
+    if ((raw operator_text(a, b)).len == 0i64) { pass raw wrong(p); }
+    p.pos = p.pos + 2i64;
+    pass raw add_operator(p, a, b);
+};
+
+// Behind Ul.
+func:read_lambda = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:declared = raw read_declarations(src, p, depth - 1i64);
+    int64:list = raw read_params(src, p, depth - 1i64);
+    drop need(src, p, "E");
+    int64:i = is (p.ok) : (raw read_index(src, p, 10i64)) : 0i64;
+    pass raw add(p, Kind.Lambda, list, i + 1i64, declared, NONE);
+};
+
+// What a function takes: types up to E, a dot, a condition, the end, or a qualifier that says
+// for which objects it is. `v` alone means nothing.
+func:read_params = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:first = NONE;
+    int64:last = NONE;
+    if (raw takes(src, p, "v")) { pass NONE; }
+    while (p.ok && p.pos < src.len) unbounded { // reads something or fails
+        if (raw has_byte("E.Q", raw peek(src, p, 0i64)) || raw sees(src, p, "RE") || raw sees(src, p, "OE")) { break; }
+        int64:one = raw read_type(src, p, depth - 1i64);
+        drop append(p, @first, @last, one);
+    }
+    if (first == NONE) { p.ok = false; }
+    pass first;
+};
+
+// Any name. Sets has_args, no_return and quals.
+func:read_name = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    if (raw takes(src, p, "N")) { pass raw read_nested(src, p, depth - 1i64); }
+    if (raw takes(src, p, "Z")) { pass raw read_local(src, p, depth - 1i64); }
+    int64:n = NONE;
+    bool:is_part = raw sees(src, p, "S") && !(raw sees(src, p, "St"));
+    if (is_part) {
+        p.pos = p.pos + 1i64;
+        n = raw read_part(src, p);
+        is_part = !(raw is_module(p, n));
+        if (!is_part) { n = raw read_unqualified(src, p, NONE, n, depth - 1i64); }
+        else if (!(raw sees(src, p, "I"))) { p.ok = false; }
+    } else if (raw takes(src, p, "St")) {
+        int64:std = raw add1(p, Kind.Fixed, WORD_STD);
+        n = raw add2(p, Kind.Nested, std, raw read_unqualified(src, p, NONE, NONE, depth - 1i64));
+    } else {
+        n = raw read_unqualified(src, p, NONE, NONE, depth - 1i64);
+    }
+    bool:has_args = p.ok && raw takes(src, p, "I");
+    if (has_args) {
+        if (!is_part) { discard(raw keep(p, n)); }
+        n = raw add2(p, Kind.Template, n, raw read_args(src, p, depth - 1i64));
+    }
+    p.has_args = has_args;
+    p.no_return = false;
+    p.quals = 0i64;
+    pass n;
+};
+
+// Behind N: a name in others, up to E.
+func:read_nested = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    int64:quals = is (raw takes(src, p, "H")) : QUAL_THIS : 0i64;
+    quals = quals | (raw read_qualifiers(src, p));
+    quals = quals | (raw read_ref_qualifier(src, p));
+    int64:n = NONE;
+    bool:has_args = false;
+    bool:no_return = false;
+    bool:is_kept = false; // S_ can stand for n, unless that is all of the name
+    while (p.ok && !(raw takes(src, p, "E"))) unbounded { // reads something or fails
+        if (raw takes(src, p, "M")) { continue; } // n is a member, and what follows is in its value
+        has_args = raw takes(src, p, "I");
+        if (has_args) {
+            if (n == NONE) { pass raw wrong(p); }
+            n = raw keep(p, raw add2(p, Kind.Template, n, raw read_args(src, p, d)));
+            is_kept = true;
+            continue;
+        }
+        no_return = false;
+        is_kept = true;
+        int64:module = NONE;
+        if (raw takes(src, p, "St")) {
+            n = raw add1(p, Kind.Fixed, WORD_STD);
+            is_kept = false;
+            continue;
+        }
+        if (raw takes(src, p, "S")) {
+            module = raw read_part(src, p);
+            if (!(raw is_module(p, module))) { n = module; is_kept = false; continue; }
+        }
+        if (raw takes(src, p, "T")) {
+            n = raw keep(p, raw read_param(src, p));
+        } else if (raw sees(src, p, "Dt") || raw sees(src, p, "DT")) {
+            n = raw read_type(src, p, d);
+        } else {
+            int64:part = raw read_unqualified(src, p, n, module, d);
+            no_return = p.no_return;
+            n = raw keep(p, is (n == NONE) : part : (raw add2(p, Kind.Nested, n, part)));
+        }
+    }
+    if (n == NONE) { pass raw wrong(p); }
+    if (is_kept && p.parts.count > 0i64) { discard(raw list_pop(@p.parts)); }
+    p.has_args = has_args;
+    p.no_return = no_return;
+    p.quals = quals;
+    pass n;
+};
+
+// Behind Z: something in a function.
+func:read_local = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:around = raw read_encoding(src, p, depth - 1i64);
+    drop need(src, p, "E");
+    int64:n = NONE;
+    if (raw takes(src, p, "s")) {
+        n = raw add1(p, Kind.Fixed, WORD_STRING);
+        p.has_args = false;
+        p.no_return = false;
+        p.quals = 0i64;
+    } else if (raw takes(src, p, "d")) {
+        int64:i = raw read_index(src, p, 10i64);
+        n = raw add2(p, Kind.DefaultArg, i + 1i64, raw read_name(src, p, depth - 1i64));
+    } else {
+        n = raw read_name(src, p, depth - 1i64);
+    }
+    // Which of several with that name it is doesn't matter to anybody.
+    if (raw takes(src, p, "__")) {
+        discard(raw read_number(src, p));
+        drop need(src, p, "_");
+    } else if (raw sees(src, p, "_") && raw is_digit(raw peek(src, p, 1i64))) {
+        p.pos = p.pos + 2i64;
+    }
+    pass raw add2(p, Kind.Local, around, n);
+};
+
+// --- types
+
+func:read_type = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    uint8:c = raw peek(src, p, 0i64);
+    uint8:next = raw peek(src, p, 1i64);
+    if (raw begins_function(src, p)) { pass raw keep(p, raw read_function(src, p, 0i64, d)); }
+    if (raw has_byte("rVK", c)) {
+        int64:bits = raw read_qualifiers(src, p);
+        if (raw begins_function(src, p)) { pass raw keep(p, raw read_function(src, p, bits, d)); }
+        pass raw keep(p, raw add2(p, Kind.Qualified, raw read_type(src, p, d), bits));
+    }
+    if (raw is_lower(c) && c != 117u8) { // but not u
+        if ((raw word_text(c => int64)).len == 0i64) { pass raw wrong(p); }
+        p.pos = p.pos + 1i64;
+        pass raw add1(p, Kind.Fixed, c => int64);
+    }
+    if (raw takes(src, p, "u")) {
+        pass raw keep(p, raw read_with_args(src, p, raw read_source_name(src, p), d));
+    }
+    if (raw takes(src, p, "U")) {
+        int64:mark = raw read_with_args(src, p, raw read_source_name(src, p), d);
+        pass raw keep(p, raw add2(p, Kind.Marked, raw read_type(src, p, d), mark));
+    }
+    if (raw takes(src, p, "P")) { pass raw keep(p, raw add2(p, Kind.Pointer, raw read_type(src, p, d), MARK_POINTER)); }
+    if (raw takes(src, p, "R")) { pass raw keep(p, raw add2(p, Kind.Pointer, raw read_type(src, p, d), MARK_LEFT)); }
+    if (raw takes(src, p, "O")) { pass raw keep(p, raw add2(p, Kind.Pointer, raw read_type(src, p, d), MARK_RIGHT)); }
+    if (raw takes(src, p, "C") || raw takes(src, p, "G")) {
+        pass raw keep(p, raw add2(p, Kind.Paired, raw read_type(src, p, d), c => int64));
+    }
+    if (raw takes(src, p, "A")) {
+        int64:size = NONE;
+        if (raw is_digit(next)) { size = raw read_digits(src, p, 0u8); }
+        else if (next != 95u8) { size = raw read_expr(src, p, d); }
+        drop need(src, p, "_");
+        pass raw keep(p, raw add2(p, Kind.Array, raw read_type(src, p, d), size));
+    }
+    if (raw takes(src, p, "M")) {
+        int64:class_ = raw read_type(src, p, d);
+        pass raw keep(p, raw add2(p, Kind.Member, class_, raw read_type(src, p, d)));
+    }
+    if (raw takes(src, p, "Ts") || raw takes(src, p, "Tu") || raw takes(src, p, "Te")) { // struct, union, enum
+        pass raw keep(p, raw read_name(src, p, d));
+    }
+    if (raw takes(src, p, "T")) {
+        int64:n = raw keep(p, raw read_param(src, p));
+        if (!(raw sees(src, p, "I")) || (p.is_conversion && !(raw has_more_args(src, p, d)))) { pass n; }
+        pass raw keep(p, raw read_with_args(src, p, n, d));
+    }
+    if (c == 83u8 && next != 116u8) { // S, but not St
+        p.pos = p.pos + 1i64;
+        int64:n = raw read_part(src, p);
+        if (raw is_module(p, n)) { n = raw keep(p, raw read_unqualified(src, p, NONE, n, d)); }
+        pass is (raw sees(src, p, "I")) : (raw keep(p, raw read_with_args(src, p, n, d))) : n;
+    }
+    if (c == 68u8) { pass raw read_other_type(src, p, next, d); }
+    pass raw keep(p, raw read_name(src, p, d));
+};
+
+// Whether other arguments follow those that come next.
+func:has_more_args = bool(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass false; }
+    int64:at = p.pos;
+    int64:nodes = p.nodes.count;
+    int64:parts = p.parts.count;
+    discard(raw read_with_args(src, p, 0i64, depth - 1i64));
+    bool:more = p.ok && raw sees(src, p, "I");
+    p.ok = true;
+    p.pos = at;
+    drop list_truncate(@p.nodes, nodes);
+    drop list_truncate(@p.parts, parts);
+    pass more;
+};
+
+// n, or if arguments follow, n with those.
+func:read_with_args = int64(string:src, Demangler->:p, int64:n, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    if (!p.ok || !(raw takes(src, p, "I"))) { pass n; }
+    pass raw add2(p, Kind.Template, n, raw read_args(src, p, depth - 1i64));
+};
+
+// A type that begins with D and `next`.
+func:read_other_type = int64(string:src, Demangler->:p, uint8:next, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    p.pos = p.pos + 2i64;
+    if (next == 112u8) { pass raw keep(p, raw add1(p, Kind.Expansion, raw read_type(src, p, d))); } // Dp
+    if (next == 116u8 || next == 84u8) { // Dt, DT
+        int64:what = raw read_expr(src, p, d);
+        drop need(src, p, "E");
+        pass raw keep(p, raw add1(p, Kind.Decltype, what));
+    }
+    if (next == 118u8) { // Dv
+        int64:size = is (raw takes(src, p, "_")) : (raw read_expr(src, p, d)) : (raw read_digits(src, p, 0u8));
+        drop need(src, p, "_");
+        pass raw keep(p, raw add2(p, Kind.Vector, raw read_type(src, p, d), size));
+    }
+    if (next == 70u8 || next == 66u8 || next == 85u8) { // DF16_, DF32x, DF16b, DB8_, DU8_
+        int64:n = raw read_digits(src, p, next);
+        if (p.ok && next == 70u8 && (raw sees(src, p, "b") || raw sees(src, p, "x"))) {
+            uint8:kind = raw peek(src, p, 0i64);
+            p.nodes[n].c = kind => int64;
+            p.pos = p.pos + 1i64;
+        }
+        else { drop need(src, p, "_"); }
+        pass n;
+    }
+    if ((raw word_text(WORD_D + (next => int64))).len == 0i64) { pass raw wrong(p); }
+    pass raw add1(p, Kind.Fixed, WORD_D + (next => int64));
+};
+
+func:begins_function = bool(string:src, Demangler->:p) never fails {
+    if (raw sees(src, p, "D")) { pass raw has_byte("oOwx", raw peek(src, p, 1i64)); }
+    pass raw sees(src, p, "F");
+};
+
+// The type of a function, behind its qualifiers.
+func:read_function = int64(string:src, Demangler->:p, int64:before, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    int64:quals = before;
+    int64:promise = NONE;
+    if (raw takes(src, p, "Do")) { promise = raw add1(p, Kind.Fixed, WORD_NOEXCEPT); }
+    else if (raw takes(src, p, "DO")) {
+        promise = raw add(p, Kind.Around, 110i64, 120i64, raw read_expr(src, p, d), NONE); // nx: noexcept (...)
+        drop need(src, p, "E");
+    } else if (raw takes(src, p, "Dw")) {
+        int64:list = raw add1(p, Kind.Pack, raw read_params(src, p, d));
+        promise = raw add(p, Kind.Around, 116i64, 114i64, list, NONE); // tr: throw (...)
+        drop need(src, p, "E");
+    }
+    if (raw takes(src, p, "Dx")) { quals = quals | QUAL_SAFE; }
+    drop need(src, p, "F");
+    discard(raw takes(src, p, "Y")); // extern "C"
+    int64:returns = is (p.ok) : (raw read_type(src, p, d)) : NONE;
+    int64:list = is (p.ok) : (raw read_params(src, p, d)) : NONE;
+    quals = quals | (raw read_ref_qualifier(src, p));
+    drop need(src, p, "E");
+    pass raw add(p, Kind.Function, returns, list, quals, promise);
+};
+
+// --- expressions
+
+// Behind L: a constant, up to E.
+func:read_literal = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:n = NONE;
+    if (raw takes(src, p, "_Z") || raw takes(src, p, "Z")) { n = raw read_encoding(src, p, depth - 1i64); }
+    else {
+        int64:type_ = raw read_type(src, p, depth - 1i64);
+        int64:at = p.pos;
+        while (p.ok && p.pos < src.len && src.ptr[p.pos] != 69u8) decreases src.len - p.pos { p.pos = p.pos + 1i64; }
+        n = raw add(p, Kind.Literal, type_, at, p.pos - at, NONE);
+    }
+    drop need(src, p, "E");
+    pass n;
+};
+
+// Expressions up to `close`, which is E or _.
+func:read_list = int64(string:src, Demangler->:p, string:close, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:first = NONE;
+    int64:last = NONE;
+    while (p.ok && !(raw takes(src, p, close))) unbounded { // reads something or fails
+        int64:one = raw read_expr(src, p, depth - 1i64);
+        drop append(p, @first, @last, one);
+    }
+    pass first;
+};
+
+func:begins_member = bool(string:src, Demangler->:p) never fails {
+    pass raw is_digit(raw peek(src, p, 0i64)) || raw sees(src, p, "on") || raw sees(src, p, "dn");
+};
+
+// A name in `within`, or NONE, of which nothing is known yet: an identifier, a destructor or
+// an operator, in front of which old compilers wrote no `on`.
+func:read_member = int64(string:src, Demangler->:p, int64:within, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    int64:n = NONE;
+    if (raw is_digit(raw peek(src, p, 0i64))) { n = raw read_tags(src, p, raw read_source_name(src, p)); }
+    else if (raw takes(src, p, "dn")) {
+        int64:class_ = is (raw is_digit(raw peek(src, p, 0i64))) : (raw read_member(src, p, NONE, d)) : (raw read_type(src, p, d));
+        n = raw add1(p, Kind.Dtor, class_);
+    }
+    else {
+        discard(raw takes(src, p, "on"));
+        n = raw read_operator(src, p, d);
+    }
+    if (within != NONE) { n = raw add2(p, Kind.Nested, within, n); }
+    pass raw read_with_args(src, p, n, d);
+};
+
+// Behind sr: a name in something that isn't known yet either.
+func:read_unresolved = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    int64:n = NONE;
+    if (raw is_digit(raw peek(src, p, 0i64))) {
+        // Names up to E, one in the other. Old compilers wrote a type without E.
+        int64:at = p.pos;
+        int64:nodes = p.nodes.count;
+        int64:parts = p.parts.count;
+        while (p.ok && raw is_digit(raw peek(src, p, 0i64))) unbounded { n = raw read_member(src, p, n, d); }
+        if (p.ok && raw takes(src, p, "E") && raw begins_member(src, p)) { pass raw read_member(src, p, n, d); }
+        p.ok = true;
+        p.pos = at;
+        drop list_truncate(@p.nodes, nodes);
+        drop list_truncate(@p.parts, parts);
+    }
+    n = raw read_type(src, p, d);
+    pass is (p.ok) : (raw read_member(src, p, n, d)) : NONE;
+};
+
+// Behind fp or fL0p: a parameter of the function.
+func:read_argument = int64(string:src, Demangler->:p) never fails {
+    if (raw takes(src, p, "T")) { pass raw add1(p, Kind.Fixed, WORD_THIS); }
+    discard(raw read_qualifiers(src, p));
+    pass raw add1(p, Kind.Argument, (raw read_index(src, p, 10i64)) + 1i64);
+};
+
+func:read_expr = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    if (raw takes(src, p, "L")) { pass raw read_literal(src, p, d); }
+    if (raw takes(src, p, "T")) { pass raw read_param(src, p); }
+    if (raw begins_member(src, p)) { pass raw read_member(src, p, NONE, d); }
+    if (raw takes(src, p, "sr")) { pass raw read_unresolved(src, p, d); }
+    if (raw takes(src, p, "gs")) { pass raw add2(p, Kind.Nested, NONE, raw read_expr(src, p, d)); }
+    if (raw takes(src, p, "fp")) { pass raw read_argument(src, p); }
+    uint8:a = raw peek(src, p, 0i64);
+    uint8:b = raw peek(src, p, 1i64);
+    if (a == 102u8 && raw has_byte("lrLR", b)) { // f and L: a parameter if a number follows
+        p.pos = p.pos + 2i64;
+        if ((raw read_number(src, p)) == NONE) { pass raw read_fold(src, p, b, d); }
+        drop need(src, p, "p");
+        pass raw read_argument(src, p);
+    }
+    if (!(raw is_lower(a))) { pass raw wrong(p); }
+    p.pos = p.pos + 2i64;
+    int64:a_ = a => int64;
+    int64:b_ = b => int64;
+    if (raw has_pair("cl cp", a, b)) {
+        int64:called = raw read_expr(src, p, d);
+        pass raw add2(p, Kind.Call, called, raw read_list(src, p, "E", d));
+    }
+    if (raw has_pair("cv", a, b)) {
+        int64:to = raw read_type(src, p, d);
+        if (raw takes(src, p, "_")) { pass raw add(p, Kind.Cast, to, raw read_list(src, p, "E", d), 1i64, NONE); }
+        pass raw add(p, Kind.Cast, to, raw read_expr(src, p, d), 0i64, NONE);
+    }
+    if (raw has_pair("tl il", a, b)) {
+        int64:of = is (a == 116u8) : (raw read_type(src, p, d)) : NONE;
+        pass raw add2(p, Kind.Braces, of, raw read_list(src, p, "E", d));
+    }
+    if (raw has_pair("sp", a, b)) { pass raw add1(p, Kind.Expansion, raw read_expr(src, p, d)); }
+    if (raw has_pair("sP", a, b)) {
+        pass raw add(p, Kind.Around, a_, 90i64, raw add1(p, Kind.Pack, raw read_args(src, p, d)), NONE); // as sZ
+    }
+    if (raw has_pair("tr", a, b)) { pass raw add2(p, Kind.Prefix, raw add_operator(p, a, b), NONE); }
+    if (raw has_pair("st at ti", a, b)) { pass raw add(p, Kind.Around, a_, b_, raw read_type(src, p, d), NONE); }
+    if (raw has_pair("sz az te nx sZ", a, b)) { pass raw add(p, Kind.Around, a_, b_, raw read_expr(src, p, d), NONE); }
+    if (raw has_pair("sc dc rc cc", a, b)) {
+        int64:to = raw read_type(src, p, d);
+        pass raw add(p, Kind.CastTo, a_, b_, to, raw read_expr(src, p, d));
+    }
+    if (raw has_pair("qu", a, b)) {
+        int64:question = raw read_expr(src, p, d);
+        int64:yes = raw read_expr(src, p, d);
+        pass raw add(p, Kind.Choice, question, yes, raw read_expr(src, p, d), NONE);
+    }
+    if (raw has_pair("nw na", a, b)) {
+        int64:place = raw read_list(src, p, "_", d);
+        int64:type_ = is (p.ok) : (raw read_type(src, p, d)) : NONE;
+        int64:start = NONE;
+        if (raw takes(src, p, "pi")) { start = raw add1(p, Kind.Pack, raw read_list(src, p, "E", d)); }
+        else if (raw sees(src, p, "il")) { start = raw read_expr(src, p, d); }
+        else { drop need(src, p, "E"); }
+        pass raw add(p, Kind.New, b_, place, type_, start);
+    }
+    int64:op = raw add_operator(p, a, b);
+    if (raw has_pair("pp mm", a, b) && !(raw takes(src, p, "_"))) { pass raw add2(p, Kind.Postfix, op, raw read_expr(src, p, d)); }
+    if (raw has_pair("pp mm ps ng ad de co nt tw dl da aw", a, b)) { pass raw add2(p, Kind.Prefix, op, raw read_expr(src, p, d)); }
+    if (!(raw is_infix(a, b))) { pass raw wrong(p); }
+    int64:left = raw read_expr(src, p, d);
+    bool:names = raw has_pair("dt pt", a, b) && !(raw sees(src, p, "sr") || raw sees(src, p, "gs"));
+    int64:right = is (names) : (raw read_member(src, p, NONE, d)) : (raw read_expr(src, p, d));
+    pass raw add(p, Kind.Infix, op, left, right, NONE);
+};
+
+func:is_infix = bool(uint8:a, uint8:b) never fails {
+    pass raw has_pair("pl mi ml dv rm an or eo aS pL mI mL dV rM aN oR eO ls rs lS rS eq ne lt gt le ge ss aa oo cm pm ds dt pt ix", a, b);
+};
+
+// Behind fl, fr, fL and fR: an operator between the elements of a pack. With L and R there's
+// another operand.
+func:read_fold = int64(string:src, Demangler->:p, uint8:which, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    uint8:a = raw peek(src, p, 0i64);
+    uint8:b = raw peek(src, p, 1i64);
+    if (!(raw is_infix(a, b))) { pass raw wrong(p); }
+    p.pos = p.pos + 2i64;
+    int64:op = raw add_operator(p, a, b);
+    int64:first = raw read_expr(src, p, depth - 1i64);
+    if (which == 108u8) { pass raw add(p, Kind.Fold, op, NONE, first, NONE); }
+    if (which == 114u8) { pass raw add(p, Kind.Fold, op, first, NONE, NONE); }
+    pass raw add(p, Kind.Fold, op, first, raw read_expr(src, p, depth - 1i64), NONE);
+};
+
+// --- all of it
+
+func:skip_signed = NIL(string:src, Demangler->:p) never fails {
+    discard(raw takes(src, p, "n"));
+    if ((raw read_number(src, p)) == NONE) { p.ok = false; }
+    drop need(src, p, "_");
+    pass NIL;
+};
+
+// By how much a thunk moves the object.
+func:skip_offset = NIL(string:src, Demangler->:p) never fails {
+    if (raw takes(src, p, "v")) { drop skip_signed(src, p); }
+    else { drop need(src, p, "h"); }
+    drop skip_signed(src, p);
+    pass NIL;
+};
+
+// What compilers make for a class, a function or an object. It begins with T or G and says
+// with the next letter what it is.
+func:read_special = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    int64:d = depth - 1i64;
+    uint8:a = raw peek(src, p, 0i64);
+    uint8:b = raw peek(src, p, 1i64);
+    int64:code = ((a => int64) * 256i64) + (b => int64);
+    if ((raw special_text(code)).len == 0i64) { pass raw wrong(p); }
+    p.pos = p.pos + 2i64;
+    if (raw has_pair("Th Tv", a, b)) {
+        p.pos = p.pos - 1i64;
+        drop skip_offset(src, p);
+        pass raw add2(p, Kind.Special, raw read_encoding(src, p, d), code);
+    }
+    if (raw has_pair("Tc", a, b)) {
+        drop skip_offset(src, p);
+        drop skip_offset(src, p);
+        pass raw add2(p, Kind.Special, raw read_encoding(src, p, d), code);
+    }
+    if (raw has_pair("TV TT TI TS TF", a, b)) { pass raw add2(p, Kind.Special, raw read_type(src, p, d), code); }
+    if (raw has_pair("TA", a, b)) { pass raw add2(p, Kind.Special, raw read_arg(src, p, d), code); }
+    if (raw has_pair("TC", a, b)) {
+        int64:whole = raw read_type(src, p, d);
+        discard(raw read_number(src, p));
+        drop need(src, p, "_");
+        int64:base = is (p.ok) : (raw read_type(src, p, d)) : NONE;
+        pass raw add(p, Kind.Vtable, base, code, whole, NONE);
+    }
+    if (raw has_pair("GI", a, b)) { pass raw add2(p, Kind.Special, raw read_module(src, p, NONE), code); }
+    if (raw has_pair("GA", a, b)) { pass raw add2(p, Kind.Special, raw read_encoding(src, p, d), code); }
+    if (raw has_pair("GT", a, b)) {
+        bool:is_other = raw sees(src, p, "n");
+        p.pos = p.pos + 1i64;
+        pass raw add2(p, Kind.Special, raw read_encoding(src, p, d), is (is_other) : (code + 1i64) : code);
+    }
+    int64:name = raw read_name(src, p, d);
+    if (raw has_pair("GR", a, b)) {
+        int64:i = is (p.pos >= src.len) : 0i64 : (raw read_index(src, p, 36i64));
+        pass raw add(p, Kind.Temporary, name, code, i, NONE);
+    }
+    pass raw add2(p, Kind.Special, name, code); // TH, TW, GV
+};
+
+// A function with its type, some other object, or something special.
+func:read_encoding = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { pass raw wrong(p); }
+    if (raw sees(src, p, "T") || raw sees(src, p, "G")) { pass raw read_special(src, p, depth - 1i64); }
+    int64:n = raw read_name(src, p, depth - 1i64);
+    if (!p.ok || p.pos >= src.len || raw has_byte("E.", raw peek(src, p, 0i64))) { pass n; }
+    int64:quals = p.quals;
+    int64:condition = is (p.has_args) : p.condition : NONE;
+    bool:returns = p.has_args && !p.no_return;
+    int64:type_ = is (returns) : (raw read_type(src, p, depth - 1i64)) : NONE;
+    int64:list = is (p.ok) : (raw read_params(src, p, depth - 1i64)) : NONE;
+    if (raw takes(src, p, "Q")) { condition = raw read_expr(src, p, depth - 1i64); }
+    int64:terms = raw add2(p, Kind.Terms, quals, condition);
+    pass raw add(p, Kind.Entity, n, type_, list, terms);
+};
+
+// Behind the name, compilers say from what they made another function: foo.cold, foo.part.0
+func:read_clones = int64(string:src, Demangler->:p, int64:what) never fails {
+    int64:n = what;
+    while (p.ok && raw takes(src, p, ".")) decreases src.len - p.pos {
+        int64:at = p.pos - 1i64;
+        while (raw is_lower(raw peek(src, p, 0i64)) || raw sees(src, p, "_")) decreases src.len - p.pos { p.pos = p.pos + 1i64; }
+        bool:is_word = p.pos > (at + 1i64);
+        if (!is_word && (raw read_number(src, p)) == NONE) { p.ok = false; }
+        // Numbers belong to the word in front of them.
+        while (p.ok && raw sees(src, p, ".") && raw is_digit(raw peek(src, p, 1i64))) decreases src.len - p.pos {
+            p.pos = p.pos + 1i64;
+            discard(raw read_number(src, p));
+        }
+        n = raw add(p, Kind.Clone, n, at, p.pos - at, NONE);
+    }
+    pass n;
+};
+
+// Whether the last part of a name is a hash as the Rust compiler makes it: h and 16 digits.
+func:ends_with_hash = bool(string:src, Demangler->:p, int64:name) never fails {
+    if (!p.ok || p.nodes[name].kind != Kind.Nested) { pass false; }
+    int64:part = p.nodes[name].b;
+    if (part == NONE || p.nodes[part].kind != Kind.Source || p.nodes[part].b != 17i64) { pass false; }
+    int64:at = p.nodes[part].a;
+    if (src.ptr[at] != 104u8) { pass false; }
+    for (int64:i in 1i64...17i64) {
+        uint8:c = src.ptr[at + i];
+        if (!(raw is_digit(c)) && (c < 97u8 || c > 102u8)) { pass false; }
+    }
+    pass true;
+};
+
+// The tree of a symbol, or NONE if it isn't one of C++ or can't be read.
+pub func:read_symbol = int64(string:src, Demangler->:p) never fails {
+    if (!(raw str_starts(src, "_Z"))) { pass NONE; }
+    drop list_clear(@p.nodes);
+    drop list_clear(@p.parts);
+    p.pos = 2i64;
+    p.patience = PATIENCE;
+    p.ok = true;
+    p.is_conversion = false;
+    int64:n = raw read_encoding(src, p, DEEPEST);
+    p.is_rust = raw ends_with_hash(src, p, n);
+    if (p.is_rust) { n = p.nodes[n].a; }
+    n = raw read_clones(src, p, n);
+    pass is (p.ok && p.pos == src.len) : n : NONE;
+};
+
+// --- words
+
+pub func:word_text = string(int64:code) never fails {
+    pick (code) {
+        (118i64) { pass "void"; }, (119i64) { pass "wchar_t"; }, (98i64) { pass "bool"; },                              // v w b
+        (99i64) { pass "char"; }, (97i64) { pass "signed char"; }, (104i64) { pass "unsigned char"; },                 // c a h
+        (115i64) { pass "short"; }, (116i64) { pass "unsigned short"; }, (105i64) { pass "int"; },                     // s t i
+        (106i64) { pass "unsigned int"; }, (108i64) { pass "long"; }, (109i64) { pass "unsigned long"; },              // j l m
+        (120i64) { pass "long long"; }, (121i64) { pass "unsigned long long"; }, (110i64) { pass "__int128"; },        // x y n
+        (111i64) { pass "unsigned __int128"; }, (102i64) { pass "float"; }, (100i64) { pass "double"; },               // o f d
+        (101i64) { pass "long double"; }, (103i64) { pass "__float128"; }, (122i64) { pass "..."; },                   // e g z
+        (WORD_STD) { pass "std"; }, (WORD_NAMELESS) { pass "(anonymous namespace)"; },
+        (WORD_STRING) { pass "string literal"; }, (WORD_THIS) { pass "this"; }, (WORD_NOEXCEPT) { pass "noexcept"; },
+        (*) { }
+    }
+    pick (code - WORD_D) {
+        (100i64) { pass "decimal64"; }, (101i64) { pass "decimal128"; }, (102i64) { pass "decimal32"; },               // d e f
+        (104i64) { pass "half"; }, (105i64) { pass "char32_t"; }, (115i64) { pass "char16_t"; },                       // h i s
+        (117i64) { pass "char8_t"; }, (97i64) { pass "auto"; }, (99i64) { pass "decltype(auto)"; },                    // u a c
+        (110i64) { pass "decltype(nullptr)"; },                                                                         // n
+        (*) { }
+    }
+    pick (code - WORD_S) {
+        (97i64) { pass "std::allocator"; }, (98i64) { pass "std::basic_string"; }, (115i64) { pass "std::string"; },   // a b s
+        (105i64) { pass "std::istream"; }, (111i64) { pass "std::ostream"; }, (100i64) { pass "std::iostream"; },      // i o d
+        (*) { }
+    }
+    pass "";
+};
+
+pub func:operator_text = string(uint8:a, uint8:b) never fails {
+    pick (((a => int64) * 256i64) + (b => int64)) {
+        (24910i64) { pass "&="; }, (24915i64) { pass "="; }, (24929i64) { pass "&&"; }, (24932i64) { pass "&"; },      // aN aS aa ad
+        (24942i64) { pass "&"; }, (24948i64) { pass "alignof"; }, (24951i64) { pass "co_await"; },                     // an at aw
+        (24954i64) { pass "alignof"; }, (25443i64) { pass "const_cast"; }, (25452i64) { pass "()"; },                  // az cc cl
+        (25453i64) { pass ","; }, (25455i64) { pass "~"; }, (25686i64) { pass "/="; }, (25697i64) { pass "delete[]"; }, // cm co dV da
+        (25699i64) { pass "dynamic_cast"; }, (25701i64) { pass "*"; }, (25708i64) { pass "delete"; },                  // dc de dl
+        (25715i64) { pass ".*"; }, (25716i64) { pass "."; }, (25718i64) { pass "/"; }, (25935i64) { pass "^="; },      // ds dt dv eO
+        (25967i64) { pass "^"; }, (25969i64) { pass "=="; }, (26469i64) { pass ">="; }, (26484i64) { pass ">"; },      // eo eq ge gt
+        (27000i64) { pass "[]"; }, (27731i64) { pass "<<="; }, (27749i64) { pass "<="; }, (27763i64) { pass "<<"; },   // ix lS le ls
+        (27764i64) { pass "<"; }, (27977i64) { pass "-="; }, (27980i64) { pass "*="; }, (28009i64) { pass "-"; },      // lt mI mL mi
+        (28012i64) { pass "*"; }, (28013i64) { pass "--"; }, (28257i64) { pass "new[]"; }, (28261i64) { pass "!="; },  // ml mm na ne
+        (28263i64) { pass "-"; }, (28276i64) { pass "!"; }, (28279i64) { pass "new"; }, (28280i64) { pass "noexcept"; }, // ng nt nw nx
+        (28498i64) { pass "|="; }, (28527i64) { pass "||"; }, (28530i64) { pass "|"; }, (28748i64) { pass "+="; },     // oR oo or pL
+        (28780i64) { pass "+"; }, (28781i64) { pass "->*"; }, (28784i64) { pass "++"; }, (28787i64) { pass "+"; },     // pl pm pp ps
+        (28788i64) { pass "->"; }, (29045i64) { pass "?"; }, (29261i64) { pass "%="; }, (29267i64) { pass ">>="; },    // pt qu rM rS
+        (29283i64) { pass "reinterpret_cast"; }, (29293i64) { pass "%"; }, (29299i64) { pass ">>"; },                  // rc rm rs
+        (29530i64) { pass "sizeof..."; }, (29539i64) { pass "static_cast"; }, (29555i64) { pass "<=>"; },              // sZ sc ss
+        (29556i64) { pass "sizeof"; }, (29562i64) { pass "sizeof"; }, (29797i64) { pass "typeid"; },                   // st sz te
+        (29801i64) { pass "typeid"; }, (29810i64) { pass "throw"; }, (29815i64) { pass "throw"; },                     // ti tr tw
+        (*) { }
+    }
+    pass "";
+};
+
+pub func:special_text = string(int64:code) never fails {
+    pick (code) {
+        (21590i64) { pass "vtable for "; }, (21588i64) { pass "VTT for "; },                                            // TV TT
+        (21577i64) { pass "typeinfo for "; }, (21587i64) { pass "typeinfo name for "; },                               // TI TS
+        (21574i64) { pass "typeinfo fn for "; }, (21571i64) { pass "construction vtable for "; },                      // TF TC
+        (21608i64) { pass "non-virtual thunk to "; }, (21622i64) { pass "virtual thunk to "; },                        // Th Tv
+        (21603i64) { pass "covariant return thunk to "; }, (21569i64) { pass "template parameter object for "; },      // Tc TA
+        (21576i64) { pass "TLS init function for "; }, (21591i64) { pass "TLS wrapper function for "; },               // TH TW
+        (18262i64) { pass "guard variable for "; }, (18258i64) { pass "reference temporary #"; },                      // GV GR
+        (18241i64) { pass "hidden alias for "; }, (18249i64) { pass "initializer for module "; },                      // GA GI
+        (18260i64) { pass "transaction clone for "; }, (18261i64) { pass "non-transaction clone for "; },              // GT
+        (*) { }
+    }
+    pass "";
+};

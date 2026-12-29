@@ -1,0 +1,218 @@
+"""Names: which of them the rules of version scripts and lists take, and how C++ ones are shown."""
+
+import json
+
+from harness import case, expect, expect_in, expect_not_in
+
+# Symbols, and what they are in C++.
+CPP = {
+    "_ZN2ns3FooC1Ev": "ns::Foo::Foo()",
+    "_ZN2ns3FooC2Ev": "ns::Foo::Foo()",
+    "_ZN2ns3Foo3barEi": "ns::Foo::bar(int)",
+    "_ZN2ns3Foo3barEc": "ns::Foo::bar(char)",
+    "_ZN2ns3varE": "ns::var",
+    "_ZN2ns4nestENS_3BoxINS0_IiEEEE": "ns::nest(ns::Box<ns::Box<int> >)",
+    "_Z3twoid": "two(int, double)",
+}
+
+
+def functions(*names):
+    return "".join(f'.globl "{name}"\n.type "{name}", @function\n"{name}": ret\n' for name in names)
+
+
+def exported(t, obj, rules):
+    """{name: version} of a library whose version script has these rules."""
+    t.file("v.map", rules)
+    t.ld("l.so", "-shared", obj, "--version-script=v.map")
+    return dict(name.partition("@@")[::2] for name in t.versioned_names("l.so"))
+
+
+def among(pairs):
+    """The symbols for these names of C++, with their version."""
+    return {name: version for version, cpp in pairs for name, text in {**CPP, "plain": "plain"}.items() if text in cpp}
+
+
+# --- version scripts ----------------------------------------------------------
+
+@case
+def cpp_names_in_version_scripts(t):
+    """extern "C++" { ... } has what the symbols are in C++, and in quotes that is all of it."""
+    a = t.obj("a.s", functions(*CPP, "plain"))
+    foo = ["ns::Foo::Foo()", "ns::Foo::bar(int)", "ns::Foo::bar(char)"]
+    nest = "ns::nest(ns::Box<ns::Box<int> >)"
+    for rules, names in (
+            ('V1 { global: extern "C++" { ns::Foo::*; "two(int, double)"; }; local: *; };', [("V1", foo + ["two(int, double)"])]),
+            ('V1 { global: extern "C++" { "ns::Foo::bar(int)" }; local: *; };', [("V1", ["ns::Foo::bar(int)"])]),
+            ('V1 { global: extern "C++" { ns::Foo::?ar*; ns::[v]ar; plain; }; local: extern "C++" { *; }; };',
+             [("V1", ["ns::Foo::bar(int)", "ns::Foo::bar(char)", "ns::var", "plain"])]),
+            # Without extern "C++" it's about the symbols themselves, and with it never.
+            ("V1 { global: ns::*; _ZN2ns3varE; local: *; };", [("V1", ["ns::var"])]),
+            ('V1 { global: extern "C++" { _ZN2ns3varE; ns::Foo::Foo*; }; local: *; };', [("V1", ["ns::Foo::Foo()"])]),
+            ('V1 { global: extern "C++" { ns::*; }; local: *; }; V2 { global: extern "C++" { ns::Foo::*; }; plain; } V1;',
+             [("V1", ["ns::var", nest]), ("V2", foo + ["plain"])]),
+            ('{ global: extern "C++" { ns::*; }; local: extern "C++" { "ns::var"; "ns::Foo::Foo()"; }; *; };',
+             [("", foo[1:] + [nest])])):
+        if t.linker == "lld" and "_ZN2ns3varE; ns" in rules:
+            continue  # there it's an error that this name isn't defined
+        expect(exported(t, a, rules), among(names), rules)
+    # At the end of template arguments, c++filt has `> >`, and ld.lld only `>>`.
+    for name in (nest, nest.replace("> >", ">>")):
+        if t.linker != {nest: "lld"}.get(name, "bfd"):
+            rules = f'V1 {{ global: extern "C++" {{ "{name}"; }}; local: *; }};'
+            expect(exported(t, a, rules), among([("V1", [nest])]), rules)
+
+
+@case(differs={"lld": "takes no block in another one"})
+def blocks_for_other_languages(t):
+    """extern blocks may stand in one another, only the last name may lack its `;`, and other languages are refused."""
+    a = t.obj("a.s", functions("_ZN2ns3varE", "_Z3twoid", "plain", "other"))
+    rules = 'V1 { global: extern "C" { plain; extern "C++" { ns::*; extern "C" { _Z* } }; }; other; local: *; };'
+    expect(set(exported(t, a, rules)), {"_ZN2ns3varE", "_Z3twoid", "plain", "other"}, "exports")
+    for wrong in ('V1 { global: extern "C++" { ns::*; } };', 'V1 { global: extern "C" { global: plain; }; };',
+                  'V1 { global: extern "C++" { ns::*; };', 'V1 { global: extern "Java" { x; }; };'):
+        if t.linker == "bfd" and "Java" in wrong:
+            continue  # it takes any word there
+        t.file("v.map", wrong)
+        t.refused(t.ld_try("-o", "l.so", "-shared", a, "--version-script=v.map"), "NPKLD-SCR-011", "v.map")
+
+
+@case
+def cpp_names_in_other_lists(t):
+    """Dynamic lists and VERSION { ... } in a linker script have the same blocks."""
+    a = t.obj("a.s", functions(*CPP, "plain", "_start"))
+    t.file("list", '{ extern "C++" { "ns::Foo::bar(int)"; two*; }; plain; };')
+    options = ["--dynamic-list=list"] if t.linker == "bfd" else ["--dynamic-list=list", "--export-dynamic-symbol-list=list"]
+    for option in options:
+        names = t.elf(t.ld("p", "-pie", a, option)).dynsym_names()
+        expect(set(names) - {""}, {"_ZN2ns3Foo3barEi", "_Z3twoid", "plain"}, option)
+    if t.linker == "lld":
+        return  # it has no VERSION
+    t.file("s.ld", 'VERSION { V1 { global: extern "C++" { ns::Foo::* }; local: *; }; }')
+    t.ld("l.so", "-shared", a, "s.ld")
+    expect(t.versioned_names("l.so"), {f"{n}@@V1" for n, text in CPP.items() if text.startswith("ns::Foo::")}, "with VERSION")
+
+
+@case
+def cpp_names_with_a_version(t):
+    """A C++ function that .symver gave a version is hidden by the rules for its name without that."""
+    a = t.obj("a.s", ".globl old, new, user\n.symver old, _ZN2ns1fEv@V1\n.symver new, _ZN2ns1fEv@@V2\nold: ret\nnew: ret\nuser: ret\n")
+    for blocks, names in (('V1 { global: user; extern "C++" { ns::*; }; local: *; }; V2 { } V1;', {"_ZN2ns1fEv@V1", "_ZN2ns1fEv@@V2"}),
+                          ('V1 { global: user; local: old; new; extern "C++" { "ns::f()"; }; }; V2 { } V1;', {"_ZN2ns1fEv@@V2"})):
+        if t.linker == "lld" and "local: old" in blocks:
+            continue  # it also hides the name that has the other version
+        t.file("v.map", blocks)
+        t.ld("p", "-shared", a, "--version-script=v.map")
+        expect(t.versioned_names("p"), names | {"user@@V1"}, blocks)
+
+
+@case
+def cpp_names_can_be_checked(t):
+    """--no-undefined-version: a name in extern "C++" has to be there, and a pattern may match nothing."""
+    a = t.obj("a.s", functions(*CPP))
+    rules = 'V1 { global: extern "C++" { "ns::Foo::bar(int)"; ns::var; ns::none*; %s }; local: *; };'
+    t.file("v.map", rules % "")
+    t.ld("l.so", "-shared", a, "--version-script=v.map", "--no-undefined-version")
+    t.file("v.map", rules % '"ns::Foo::bar(long)";')
+    r = t.ld_try("-o", "l.so", "-shared", a, "--version-script=v.map", "--no-undefined-version")
+    t.refused(r, "NPKLD-SYM-011", "ns::Foo::bar(long)")
+
+
+@case
+def rules_that_match_the_same_name(t):
+    """The first version with just the name counts, then the last pattern behind global:, behind local:, and `*`."""
+    a = t.obj("a.s", functions("foo", "fob", "bar"))
+    for rules, names in (
+            ("V1 { global: foo; local: *; }; V2 { global: foo; } V1;", {"foo": "V1"}),
+            ("V1 { global: foo; local: foo; *; };", {"foo": "V1"}),
+            ("V1 { global: f*; local: *; }; V2 { global: fo*; } V1;", {"foo": "V2", "fob": "V2"}),
+            ("V1 { global: foo; local: *; }; V2 { global: f*; } V1;", {"foo": "V1", "fob": "V2"}),
+            ("V1 { global: f*; local: fo?; *; };", {"foo": "V1", "fob": "V1"}),
+            ("V1 { global: f*; local: fob; *; };", {"foo": "V1"}),
+            ("V1 { local: f*; }; V2 { global: fo?; bar; } V1;", {"foo": "V2", "fob": "V2", "bar": "V2"}),
+            ("V1 { global: *; local: f*; };", {"bar": "V1"}),
+            ("V1 { global: *; local: *; };", {"foo": "V1", "fob": "V1", "bar": "V1"}),
+            ("V1 { global: bar; }; V2 { global: *; } V1;", {"foo": "V2", "fob": "V2", "bar": "V1"}),
+            ("V1 { global: fo?; bar; }; V2 { local: f*; } V1;", {"foo": "V1", "fob": "V1", "bar": "V1"})):
+        if t.linker == "lld" and "V2 { local: f*;" in rules:
+            continue  # the pattern behind local: wins, because it comes later
+        expect(exported(t, a, rules), names, rules)
+
+
+@case(differs={"bfd": "says nothing, or refuses the script"})
+def name_twice_in_a_version_script(t):
+    """If two rules with just one name contradict one another, there is a warning. The first version counts."""
+    a = t.obj("a.s", functions("foo", "_Z3twoid"))
+    for rules, both in (("V1 { global: foo; }; V2 { global: foo; } V1;", "foo in V1 and V2"),
+                        ("V1 { global: foo; local: foo; };", "foo in V1 behind global: and local:"),
+                        ("V1 { local: foo; }; V2 { global: foo; } V1;", "foo in V1 and V2"),
+                        ('V1 { global: extern "C++" { "two(int, double)"; }; }; V2 { global: _Z3twoid; } V1;',
+                         "two(int, double) in V1 and V2")):
+        t.file("v.map", rules)
+        r = t.ld_try("-o", "l.so", "-shared", a, "--version-script=v.map")
+        expect(r.rc, 0, "exit code")
+        expect_in(f"NPKLD-SCR-022 [Warning] a version script has a name twice, and only one of them counts: {both}"
+                  if t.npkld else "attempt to reassign symbol", r.err, rules)
+    for rules in ("V1 { global: foo; foo; local: *; };", "V1 { global: foo; }; V2 { global: fo*; } V1;"):
+        t.file("v.map", rules)
+        expect(t.ld_try("-o", "l.so", "-shared", a, "--version-script=v.map").err, "", rules)
+
+
+@case
+def odd_characters_in_patterns(t):
+    """A backslash takes the meaning from what follows, and a `]` that comes first in brackets is one of the characters."""
+    a = t.obj("a.s", functions("f*", "foo", "b[1]", "b1", "x]", "x-", "xa", "xb"))
+    for pattern, names in ((r"f\*", ["f*"]), ("f*", ["f*", "foo"]), (r"b\[1]", ["b[1]"]), ("b[1]", ["b1"]), ("x[]a]", ["x]", "xa"]),
+                           ("x[a-]", ["x-", "xa"]), ("x[!]-]", ["xa", "xb"]), ("x[^a-b]", ["x]", "x-"]), ("[a-b][0-9]", ["b1"])):
+        if t.linker != "lld" or pattern != "x[!]-]":  # which takes nothing there
+            expect(set(exported(t, a, f"V1 {{ global: {pattern}; local: *; }};")), set(names), pattern)
+
+
+# --- how names of C++ are shown -----------------------------------------------
+
+@case
+def messages_show_names_of_cpp(t):
+    """Messages have what a symbol is in C++, unless --no-demangle, and the report has the symbol."""
+    a = t.obj("a.cpp", "namespace ns { struct Foo { void gone(int) const; }; } int main() { ns::Foo().gone(1); }")
+    t.obj("b.cpp", "int main() { } namespace ns { int twice; }")
+    t.obj("c.cpp", "namespace ns { int twice; }")
+    symbol, name = "_ZNK2ns3Foo4goneEi", "ns::Foo::gone(int) const"
+    ways = [([], name), (["--no-demangle"], symbol), (["--no-demangle", "--demangle"], name)]
+    if t.linker != "lld":
+        ways += [(["--demangle=none"], symbol), (["--no-demangle", "--demangle=gnu-v3"], name), (["--demangle=auto"], name)]
+    for options, shown in ways:
+        r = t.refused(t.ld_try("-o", "p", "-e", "main", a, *options), "NPKLD-SYM-002")
+        expect_in(shown, r.err, f"message with {options}")
+        expect_not_in(symbol if shown == name else name, r.err, f"message with {options}")
+    t.refused(t.ld_try("-o", "p", "-e", "main", "b.o", "c.o"), "NPKLD-SYM-001", "ns::twice")
+    if t.npkld:
+        t.refused(t.ld_try("-o", "p", a, "--demangle=pascal"), "NPKLD-CLI-002", "--demangle=pascal")
+        report = json.loads(t.ld_try("-o", "p", "-e", "main", a, "--json-diag").err)
+        entry, = [d for d in report["diagnostics"] if d["code"] == "NPKLD-SYM-002" and symbol in d["message"]]
+        expect(entry["place"]["symbol"], symbol, "symbol in the report")
+
+
+@case
+def messages_name_a_symbol_once(t):
+    """The place in a message has a symbol only if it's another one than the message is about."""
+    a = t.obj("a.s", ".globl _start\n_start: call lost\n.data\n.quad lost\n")
+    r = t.refused(t.ld_try("-o", "p", a), "NPKLD-SYM-002", "lost")
+    if t.npkld:
+        expect(r.err, "npkld: NPKLD-SYM-002 [Error] a.o:.text+0x1: undefined symbol: lost\n"
+                      "  note: also referenced here: a.o:.data+0x0\n", "message")
+        b = t.obj("b.s", ".globl _start\n_start: ret\n")
+        r = t.refused(t.ld_try("-o", "p", b, "--defsym=name=lost"), "NPKLD-SYM-002", "lost")
+        expect(r.err, "npkld: NPKLD-SYM-002 [Error] 'name': undefined symbol: lost (named by --defsym)\n", "message")
+
+
+@case
+def map_shows_names_of_cpp(t):
+    """The map has what the symbols are in C++, and the names of sections as they are."""
+    a = t.obj("a.s", '.section .text._ZN2ns3Foo3barEi,"ax",@progbits\n' + functions("_ZN2ns3Foo3barEi", "_start"))
+    for options, there, not_there in (([], "ns::Foo::bar(int)", None), (["--no-demangle"], "_ZN2ns3Foo3barEi", "ns::Foo::bar(int)")):
+        t.ld("p", a, "-Map=p.map", *options)
+        text = (t.dir / "p.map").read_text()
+        lines = [line for line in text.splitlines() if line.endswith(there) and ".text._ZN" not in line]
+        expect(len(lines), 1, f"lines with {there} in the map")
+        expect_in(".text._ZN2ns3Foo3barEi", text, "map")
+        if not_there:
+            expect_not_in(not_there, text, "map")

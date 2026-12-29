@@ -1,13 +1,12 @@
-// --version-script and --dynamic-list files, and what their names and patterns
-// match (plan doc 01 section 4 & doc 05 WP-13).
+// --version-script and --dynamic-list files (plan doc 01 section 4 & doc 05 WP-13).
+// resolve/name_rules.npk says what their names and patterns match.
 //
 //   { global: ...; local: ...; };        an anonymous version
 //   NAME { ... } PARENT;                 a named one
 //   { name; pattern; };                  a dynamic list
 //
-// Patterns have `*`, `?` and `[...]`; in quotes a name stands for itself. An exact
-// name wins over a pattern, a later pattern over an earlier one, and `*` loses
-// to all. extern "C" changes nothing, extern "C++" is refused.
+// Patterns have `*`, `?` and `[...]`; in quotes a name stands for itself. Names in
+// extern "C++" { ... } are those that C++ has for the symbols.
 
 mod:version_script;
 
@@ -16,6 +15,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 
 struct:VerLex = {
@@ -56,7 +56,7 @@ func:skip_blank = NIL(string:src, VerLex->:lx) never fails {
     pass NIL;
 };
 
-// The next word or punctuation mark, "" at the end.
+// The next word or punctuation mark, "" at the end. A word may have `::` in it, as ns::*.
 func:next_word = string(string:src, VerLex->:lx) never fails {
     drop skip_blank(src, lx);
     lx.quoted = false;
@@ -78,94 +78,13 @@ func:next_word = string(string:src, VerLex->:lx) never fails {
     }
     while (i < src.len) decreases src.len - i {
         uint8:c = src.ptr[i];
+        bool:colons = c == 58u8 && i > start && (i + 1i64) < src.len && src.ptr[i + 1i64] == 58u8;
+        if (colons) { i = i + 2i64; continue; }
         if (raw is_space(c) || raw is_punct(c) || raw at_comment(src, i)) { break; }
         i = i + 1i64;
     }
     lx.pos = i;
     pass raw str_slice_safe(src, start, i);
-};
-
-func:pattern_is_exact = bool(string:pat) pure never fails {
-    for (int64:i in 0i64...pat.len) {
-        uint8:c = pat.ptr[i];
-        if (c == 42u8 || c == 63u8 || c == 91u8) { pass false; } // * ? [
-    }
-    pass true;
-};
-
-pub func:name_rule = VerRule(Session->:s, string:pattern, bool:quoted, bool:is_local, int64:node) never fails {
-    pass VerRule{
-        pattern: raw intern_str(s, pattern), is_local: is_local,
-        is_exact: quoted || (raw pattern_is_exact(pattern)),
-        is_star: !quoted && raw str_eq(pattern, "*"), node_idx: node
-    };
-};
-
-// Iterative glob matcher supporting *, ?, and [...] (with optional ! or ^ negation and a-z ranges).
-pub func:glob_match = bool(string:pat, string:txt) never fails {
-    int64:pi = 0i64;
-    int64:ti = 0i64;
-    int64:star_p = 0i64 - 1i64;
-    int64:star_t = 0i64;
-    int64:plen = pat.len;
-    int64:tlen = txt.len;
-    // Bounded by (plen + 1) * (tlen + 1) iterations: ti increases or pi advances on every step.
-    int64:budget = (plen + 2i64) * (tlen + 2i64);
-    while (ti < tlen && budget > 0i64) decreases budget {
-        budget = budget - 1i64;
-        if (pi < plen && pat.ptr[pi] == 42u8) { // '*'
-            star_p = pi;
-            star_t = ti;
-            pi = pi + 1i64;
-            continue;
-        }
-        if (pi < plen && pat.ptr[pi] == 63u8) { // '?'
-            pi = pi + 1i64;
-            ti = ti + 1i64;
-            continue;
-        }
-        if (pi < plen && pat.ptr[pi] == 91u8) { // '[' character class
-            int64:ci = pi + 1i64;
-            bool:neg = false;
-            if (ci < plen && (pat.ptr[ci] == 33u8 || pat.ptr[ci] == 94u8)) {
-                neg = true;
-                ci = ci + 1i64;
-            }
-            bool:hit = false;
-            uint8:tc = txt.ptr[ti];
-            bool:closed = false;
-            while (ci < plen) decreases plen - ci {
-                if (pat.ptr[ci] == 93u8) { closed = true; ci = ci + 1i64; break; }
-                if ((ci + 2i64) < plen && pat.ptr[ci + 1i64] == 45u8 && pat.ptr[ci + 2i64] != 93u8) {
-                    if (tc >= pat.ptr[ci] && tc <= pat.ptr[ci + 2i64]) { hit = true; }
-                    ci = ci + 3i64;
-                } else {
-                    if (tc == pat.ptr[ci]) { hit = true; }
-                    ci = ci + 1i64;
-                }
-            }
-            if (closed && (hit != neg)) {
-                pi = ci;
-                ti = ti + 1i64;
-                continue;
-            }
-        } else if (pi < plen && pat.ptr[pi] == txt.ptr[ti]) {
-            pi = pi + 1i64;
-            ti = ti + 1i64;
-            continue;
-        }
-        if (star_p >= 0i64) {
-            star_t = star_t + 1i64;
-            ti = star_t;
-            pi = star_p + 1i64;
-            continue;
-        }
-        pass false;
-    }
-    while (pi < plen && pat.ptr[pi] == 42u8) decreases plen - pi {
-        pi = pi + 1i64;
-    }
-    pass (pi == plen && ti == tlen);
 };
 
 func:bad_script = bool(Session->:s, string:src, VerLex->:lx, Place:at, string:why) never fails {
@@ -184,36 +103,45 @@ func:expect = bool(Session->:s, string:src, VerLex->:lx, Place:at, string:mark, 
     pass raw bad_script(s, src, lx, at, why);
 };
 
+// Whether the '}' of the block comes next.
+func:at_brace = bool(string:src, VerLex->:lx) never fails {
+    int64:back = lx.pos;
+    string:next = raw next_word(src, lx);
+    bool:closes = !lx.quoted && raw str_eq(next, "}");
+    lx.pos = back;
+    pass closes;
+};
+
 // Read names and patterns up to the '}' that closes the block, whose '{' has been
-// read. `labels` allows global: and local:.
+// read. `labels` allows global: and local:. In an extern block, the last name needs no
+// ';', and neither does a block that stands last in it.
 func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labels, int64:node,
                        List<VerRule>->:rules) never fails {
     bool:is_local = false;
-    bool:in_extern = false;
+    List<bool>:externs = raw list_init::<bool>(4i64); // those around: whether each is one of C++
     while (lx.pos < src.len) unbounded {
         string:w = raw next_word(src, lx);
         bool:quoted = lx.quoted;
         if (!lx.ok || (w.len == 0i64 && !quoted)) { break; }
         if (!quoted && raw str_eq(w, ";")) { continue; }
         if (!quoted && raw str_eq(w, "}")) {
-            if (!in_extern) { pass true; }
-            in_extern = false;
+            if (externs.count == 0i64) { pass true; }
+            drop list_truncate(@externs, externs.count - 1i64);
+            if (externs.count > 0i64 && raw at_brace(src, lx)) { continue; }
+            if (!(raw expect(s, src, lx, at, ";", "after '}'"))) { pass false; }
             continue;
         }
         if (!quoted && raw str_eq(w, "extern")) {
             string:lang = raw next_word(src, lx);
-            if (raw str_eq(lang, "C++")) {
-                discard(raw diag_record(s, SCR_VER_CPP, "extern \"C++\"", at));
-                pass false;
-            }
-            if (!(raw str_eq(lang, "C"))) {
+            bool:cpp = raw str_eq(lang, "C++");
+            if (!cpp && !(raw str_eq(lang, "C"))) {
                 pass raw bad_script(s, src, lx, at, string_concat("unknown language: extern ", lang));
             }
-            if (!(raw expect(s, src, lx, at, "{", "after extern \"C\""))) { pass false; }
-            in_extern = true;
+            if (!(raw expect(s, src, lx, at, "{", "after the language"))) { pass false; }
+            drop list_push(@externs, cpp);
             continue;
         }
-        if (labels && !quoted) {
+        if (labels && !quoted && externs.count == 0i64) {
             int64:back = lx.pos;
             if (raw str_eq(raw next_word(src, lx), ":")) {
                 is_local = raw str_eq(w, "local");
@@ -224,7 +152,10 @@ func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labe
             }
             lx.pos = back;
         }
-        drop list_push(rules, raw name_rule(s, w, quoted, is_local, node));
+        bool:is_cpp = false;
+        if (externs.count > 0i64) { is_cpp = externs[externs.count - 1i64]; }
+        drop list_push(rules, raw name_rule(s, w, quoted, is_cpp, is_local, node));
+        if (externs.count > 0i64 && raw at_brace(src, lx)) { continue; }
         if (!(raw expect(s, src, lx, at, ";", string_concat("after ", w)))) { pass false; }
     }
     pass raw bad_script(s, src, lx, at, "unterminated version block");
@@ -267,7 +198,9 @@ func:read_versions = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:b
         int64:node = s.ver_nodes.count;
         List<VerRule>:rules = raw list_init::<VerRule>(16i64);
         if (!(raw read_block(s, src, lx, at, true, node, @rules))) { pass false; }
-        for (int64:i in 0i64...rules.count) { drop list_push(@s.ver_rules, rules[i]); }
+        // Those behind global: go last, for they come before the others in version_rule().
+        for (int64:i in 0i64...rules.count) { if (rules[i].is_local) { drop list_push(@s.ver_rules, rules[i]); } }
+        for (int64:i in 0i64...rules.count) { if (!rules[i].is_local) { drop list_push(@s.ver_rules, rules[i]); } }
 
         StrId:parent = NO_STR;
         string:after = raw next_word(src, lx);
@@ -315,50 +248,4 @@ pub func:parse_dynamic_list_text = bool(Session->:s, string:src, string:file_pat
         if (!(raw expect(s, src, @lx, at, ";", "after '}'"))) { pass false; }
     }
     pass true;
-};
-
-// --- matching ----------------------------------------------------------------
-
-pub func:rule_matches = bool(Session->:s, VerRule:r, string:name) never fails {
-    if (r.is_star) { pass true; }
-    if (r.is_exact) { pass raw str_eq_lit(s, r.pattern, name); }
-    pass raw glob_match(raw str_text(s, r.pattern), name);
-};
-
-// The rule of the version script for a name (doc 01 section 4), or -1. `exact` is
-// the last rule that has just this name, if any.
-pub func:version_rule = int64(Session->:s, int64:exact, string:name) never fails {
-    if (exact >= 0i64) { pass exact; }
-    int64:star = 0i64 - 1i64;
-    int64:i = s.ver_rules.count;
-    while (i > 0i64) decreases i {
-        i = i - 1i64;
-        VerRule:r = s.ver_rules[i];
-        if (r.is_star) { if (star < 0i64) { star = i; } }
-        else if (!r.is_exact && raw glob_match(raw str_text(s, r.pattern), name)) { pass i; }
-    }
-    pass star;
-};
-
-// Whether a version keeps a name to itself that an object gave this version: its block has
-// the name behind local: and not behind global:.
-pub func:version_hides = bool(Session->:s, int64:node, string:name) never fails {
-    bool:hides = false;
-    for (int64:i in 0i64...s.ver_rules.count) {
-        VerRule:r = s.ver_rules[i];
-        if (r.node_idx != node || !(raw rule_matches(s, r, name))) { continue; }
-        if (!r.is_local) { pass false; }
-        hides = true;
-    }
-    pass hides;
-};
-
-// For every interned string the last rule that has just this name, or -1.
-pub func:exact_version_rules = List<int64>(Session->:s) never fails {
-    List<int64>:exact = raw list_init::<int64>(s.strings.len);
-    for (int64:i in 0i64...s.strings.len) { drop list_push(@exact, 0i64 - 1i64); }
-    for (int64:i in 0i64...s.ver_rules.count) {
-        if (s.ver_rules[i].is_exact) { exact[s.ver_rules[i].pattern.i] = i; }
-    }
-    pass move(exact);
 };

@@ -15,6 +15,7 @@ use "../driver/search_paths.npk".*;
 use "../io/diag_json.npk".*;
 use "./script_lexer.npk".*;
 use "./version_script.npk".*;
+use "../resolve/name_rules.npk".*;
 
 fixed int64:NONE = -1i64;
 fixed int64:NESTED_MAX = 64i64;    // brackets in one expression
@@ -372,13 +373,8 @@ func:read_common = int64(Session->:s, string:src, Lex->:lx, string:word) never f
 // A pattern. Quotation marks around it let it have blanks and the like, but don't change what
 // a wildcard means.
 func:glob_of = ScrGlob(Session->:s, string:text) never fails {
-    bool:exact = true;
-    for (int64:i in 0i64...text.len) {
-        uint8:c = text.ptr[i];
-        if (c == 42u8 || c == 63u8 || c == 91u8) { exact = false; }
-    }
     if (raw str_eq(text, "*")) { pass ScrGlob{ text: NO_STR, exact: false }; }
-    pass ScrGlob{ text: raw intern_str(s, text), exact: exact };
+    pass ScrGlob{ text: raw intern_str(s, text), exact: raw pattern_is_exact(text) };
 };
 
 // EXCLUDE_FILE(pattern ...), whose first word has been read.

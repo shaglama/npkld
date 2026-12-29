@@ -1,6 +1,6 @@
 # 04 — How `npkld` Is Checked, & the Target Ladder
 
-[docs/TESTING.md](../../docs/TESTING.md) says how to run the tests and how to write one. This document says what they have to show. The numbers `AT-01` to `AT-29` are the gates of doc 05 §3.
+[docs/TESTING.md](../../docs/TESTING.md) says how to run the tests and how to write one. This document says what they have to show. The numbers `AT-01` to `AT-31` are the gates of doc 05 §3.
 
 ## 1. Pinned tools and inputs
 
@@ -54,6 +54,10 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well. Every third link keeps its relocations.
 
 **Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. `npkld` then packs the same contents in both ways, and Python's libraries must unpack them to the same bytes. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
+
+**Names of C++** (`tests/demangle.py`, `AT-30`). 747 symbols and what each stands for. Most come from GCC and Clang, which compiled one source with all kinds of templates and expressions; the others are written by hand. The texts are those of `c++filt`, except where the file says why not. Then 50,000 of them are damaged. `npkld` may show anything for these, but it mustn't fail. Eight more would give a text without end or are nested very deeply, and have to be given up at once.
+
+**Version scripts** (`tests/version_scripts.py`, `AT-31`). 500 numbered scripts with up to three versions, whose names and patterns get in each other's way: behind `global:` and `local:`, for C and for C++. A library linked with one has to export the same names in the same versions as from GNU `ld`. Those that GNU `ld` refuses, since it doesn't take every name twice, are only counted.
 
 **The loader and the debugger** (`tests/unwind_dlopen.py`). With glibc, with and without `LD_BIND_NOW=1`:
 

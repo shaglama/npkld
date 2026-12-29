@@ -41,7 +41,6 @@ The others have these, and npkld refuses to do without them silently:
 | Missing | What happens |
 |---|---|
 | Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
-| `extern "C++"` in version scripts | `NPKLD-SCR-012` |
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
@@ -79,6 +78,8 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - The lists of functions in `.ctors` and `.dtors`, which GCC made up to version 4.6, become part of `.init_array` and `.fini_array`, as with GNU ld. ld.lld leaves them as they are, and today's C libraries don't run them.
 - An object that keeps the name `foo` beside `foo@@V`, as `.symver foo, foo@@V` alone does, links as with ld.lld. For GNU ld that's a duplicate, except with `-r`.
 - A version script that declares a version twice is refused, as by GNU ld. ld.lld writes the version twice, and the loader only finds the first.
+- If several lines of a version script fit a symbol, [the same one counts](OPTIONS.md#version-scripts) as with GNU ld. In ld.lld a pattern behind `local:` also wins over one behind `global:` in an earlier version, and in a block without a name `local:` wins if both have the same name.
+- A name that occurs twice in a version script gives a warning, as with ld.lld. GNU ld says nothing, or refuses the script.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).
 
 ## Linker scripts
@@ -112,6 +113,7 @@ Where npkld isn't like GNU ld:
 - If there is no room for the headers in front of the first section, they aren't in memory. GNU ld adds a page for them. ld.lld never moves them away from the start of the image, even if `-Ttext` puts a section there.
 - `__start_` and `__stop_` work for the names of output sections, as with ld.lld.
 - Names in the script's expressions are looked up in archives, as with ld.lld.
+- A backslash in the pattern for a section makes the next character stand for itself, as with ld.lld and as GNU ld's manual says. GNU ld itself looks for a backslash.
 - `INPUT` in a `-T` script looks beside the script first, as with ld.lld and as GNU ld's manual says. GNU ld itself doesn't look there at all.
 - Files that `INCLUDE` or a pattern names are looked for beside the script too, if they're nowhere else.
 - A file is linked once, even if the script has two names for it. GNU ld links it for each of them.
@@ -167,6 +169,7 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 ## Reports and messages
 
 - Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
+- Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both. Names that Rust makes in its newer form, which begin with `_R`, are shown as they are. The others know them.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
 - `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.

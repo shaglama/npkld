@@ -494,8 +494,9 @@ pub struct:VerNode = {
 #[derive(Copy)]
 pub struct:VerRule = {
     StrId:pattern;
+    bool:is_cpp;         // of extern "C++": what the symbol is in C++ has to match
     bool:is_local;       // true for local:, false for global:
-    bool:is_exact;       // no *, ?, or [
+    bool:is_exact;       // just one name: in quotes, or without * ? [ and backslash
     bool:is_star;        // pattern is literally "*"
     int64:node_idx;
 };

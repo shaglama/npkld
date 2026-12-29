@@ -13,7 +13,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../input/elf_reader.npk".*;
-use "../input/version_script.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "./sec_group.npk".*;

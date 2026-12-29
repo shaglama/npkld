@@ -1,0 +1,754 @@
+# Symbols, and behind a tab what they stand for in C++, for tests/demangle.py. A symbol that
+# isn't one of C++, or is damaged, stands for itself. GCC and Clang made most of them from one
+# source that uses all kinds of templates and expressions; the others are written by hand.
+#
+# c++filt --no-verbose of binutils 2.46 says the same, except where it can't read the symbol
+# (template parameters with their kind, Tn and Tk, and what's new in the ABI), leaves the hash
+# of Rust's names away with what follows it, or takes a parameter pack for a parameter.
+_RNvC6_123foo3bar	_RNvC6_123foo3bar
+_Z	_Z
+_Z1	_Z1
+_Z10conditionsv	conditions()
+_Z11call_memberv	call_member()
+_Z1fCdGf	f(double _Complex, float _Imaginary)
+_Z1fDB8_	f(_BitInt(8))
+_Z1fDF16_	f(_Float16)
+_Z1fDF16b	f(std::bfloat16_t)
+_Z1fDF32x	f(_Float32x)
+_Z1fDU8_	f(unsigned _BitInt(8))
+_Z1fDd	f(decimal64)
+_Z1fDe	f(decimal128)
+_Z1fDf	f(decimal32)
+_Z1fDh	f(half)
+_Z1fDv4_f	f(float __vector(4))
+_Z1fDv_Li4E_f	f(float __vector(4))
+_Z1fI1AEvNT_1BIiEE	void f<A>(A::B<int>)
+_Z1fI1ATt_TyEEvv	_Z1fI1ATt_TyEEvv
+_Z1fIA3_iEvRKT_	void f<int [3]>(int const (&) [3])
+_Z1fIFivEEvPT_	void f<int ()>(int (*)())
+_Z1fIFivEEvRKT_	void f<int ()>(int  const (&)())
+_Z1fIJEEvDpT_	void f<>()
+_Z1fIJicEEvDpRKT_	void f<int, char>(int const&, char const&)
+_Z1fIJicEEvDpT_	void f<int, char>(int, char)
+_Z1fIJicEEvPFvDpT_E	void f<int, char>(void (*)(int, char))
+_Z1fIJicEJlEEvDpT_DpT0_	void f<int, char, long>(int, char, long)
+_Z1fIJiiEEvDTfLplLi0ET_E	void f<int, int>(decltype (((0)+...+(int, int))))
+_Z1fIJiiEEvDTfRplT_Li0EE	void f<int, int>(decltype (((int, int)+...+(0))))
+_Z1fIJiiEEvDTflplT_E	void f<int, int>(decltype ((...+(int, int))))
+_Z1fIJiiEEvDTfrplT_E	void f<int, int>(decltype (((int, int)+...)))
+_Z1fIKiEvKT_	void f<int const>(int const)
+_Z1fIKiEvVT_	void f<int const>(int const volatile)
+_Z1fIL_Z1gEEvv	void f<g>()
+_Z1fIL_Z1gvEEvv	void f<g()>()
+_Z1fILb2EEvv	void f<(bool)2>()
+_Z1fILc65EEvv	void f<(char)65>()
+_Z1fILdc000000000000000EEvv	void f<(double)[c000000000000000]>()
+_Z1fILf3fc00000EEvv	void f<(float)[3fc00000]>()
+_Z1fILi1ELin2EEvv	void f<1, -2>()
+_Z1fILin1EEvv	void f<-1>()
+_Z1fIM1AFivEEvPKT_	void f<int (A::*)()>(int (A::* const*)())
+_Z1fIM1AKFivEEvT_	void f<int (A::*)() const>(int (A::*)() const)
+_Z1fIM1AiEvT_	void f<int A::*>(int A::*)
+_Z1fIN1AUt0_EEvv	void f<A::{unnamed type#2}>()
+_Z1fIN1AUt_EEvv	void f<A::{unnamed type#1}>()
+_Z1fIOiEvOT_	void f<int&&>(int&&)
+_Z1fIOiEvRT_	void f<int&&>(int&)
+_Z1fIPA3_iEvPT_	void f<int (*) [3]>(int (**) [3])
+_Z1fIPFivEEvPKT_	void f<int (*)()>(int (* const*)())
+_Z1fIPM1AiEvT_	void f<int A::**>(int A::**)
+_Z1fIRKiEvKT_	void f<int const&>(int const& const)
+_Z1fIRKiEvT_	void f<int const&>(int const&)
+_Z1fIRiEvOT_	void f<int&>(int&)
+_Z1fITpTnicJLi1ELi2EEEvv	void f<char, 1, 2>()
+_Z1fIVKiEvKT_	void f<int const volatile>(int const volatile)
+_Z1fIXadL_Z1gvEEEvv	void f<&(g())>()
+_Z1fIXadL_ZN1A1gEvEEEvv	void f<&A::g>()
+_Z1fIXadL_ZNK1A1gEvEEEvv	void f<&(A::g() const)>()
+_Z1fIXadsr1AIT_E1xEEvv	_Z1fIXadsr1AIT_E1xEEvv
+_Z1fIiEM1AFivET_	int (A::*f<int>(int))()
+_Z1fIiEPA3_PFivET_	int (* (*f<int>(int)) [3])()
+_Z1fIiEPFPFivEvET_	int (*(*f<int>(int))())()
+_Z1fIiEPFivET_	int (*f<int>(int))()
+_Z1fIiERA3_iT_	int (&f<int>(int)) [3]
+_Z1fIiEvDTatT_E	void f<int>(decltype (alignof (int)))
+_Z1fIiEvDTawfp_E	void f<int>(decltype (co_await {parm#1}))
+_Z1fIiEvDTazLi1EE	void f<int>(decltype (alignof (1)))
+_Z1fIiEvDTccPKT_Li1EE	void f<int>(decltype (const_cast<int const*>(1)))
+_Z1fIiEvDTcl1gfp_EE	void f<int>(decltype (g({parm#1})))
+_Z1fIiEvDTclL_Z1gvEEE	void f<int>(decltype (g()))
+_Z1fIiEvDTcp1gfp_EE	void f<int>(decltype (g({parm#1})))
+_Z1fIiEvDTcvT_Li1EE	void f<int>(decltype ((int)(1)))
+_Z1fIiEvDTcvT__EE	void f<int>(decltype ((int)()))
+_Z1fIiEvDTcvT__Li1ELi2EEE	void f<int>(decltype ((int)(1, 2)))
+_Z1fIiEvDTdafp_E	void f<int>(decltype (delete[] {parm#1}))
+_Z1fIiEvDTdcP1ALi1EE	void f<int>(decltype (dynamic_cast<A*>(1)))
+_Z1fIiEvDTdlfp_E	void f<int>(decltype (delete {parm#1}))
+_Z1fIiEvDTdsfp_Li1EE	void f<int>(decltype ({parm#1}.*(1)))
+_Z1fIiEvDTdtfp_1xIiEE	void f<int>(decltype ({parm#1}.(x<int>)))
+_Z1fIiEvDTdtfp_sr1A1xE	void f<int>(decltype ({parm#1}.A::x))
+_Z1fIiEvDTfL0p_E	void f<int>(decltype ({parm#1}))
+_Z1fIiEvDTfL1pK2_E	void f<int>(decltype ({parm#4}))
+_Z1fIiEvDTfpK0_E	void f<int>(decltype ({parm#2}))
+_Z1fIiEvDTfpTE	void f<int>(decltype (this))
+_Z1fIiEvDTgs1xE	void f<int>(decltype (::x))
+_Z1fIiEvDTgssr1AE1xE	void f<int>(decltype (::A::x))
+_Z1fIiEvDTgtLi1ELi2EE	void f<int>(decltype (((1)>(2))))
+_Z1fIiEvDTilLi1ELi2EEE	void f<int>(decltype ({1, 2}))
+_Z1fIiEvDTixfp_Li1EE	void f<int>(decltype ({parm#1}[1]))
+_Z1fIiEvDTnwLi1E_T_ilfp_EE	void f<int>(decltype (new (1) int{{parm#1}}))
+_Z1fIiEvDTnw_T_E	_Z1fIiEvDTnw_T_E
+_Z1fIiEvDTnw_T_pifp_EE	void f<int>(decltype (new int({parm#1})))
+_Z1fIiEvDTnxfp_E	void f<int>(decltype (noexcept({parm#1})))
+_Z1fIiEvDTonplE	void f<int>(decltype (operator+))
+_Z1fIiEvDTonplIiEE	void f<int>(decltype (operator+<int>))
+_Z1fIiEvDTpp_fp_E	void f<int>(decltype (++{parm#1}))
+_Z1fIiEvDTppfp_E	void f<int>(decltype ({parm#1}++))
+_Z1fIiEvDTptfp_1xE	void f<int>(decltype ({parm#1}->x))
+_Z1fIiEvDTquLb1ELi1ELi2EE	void f<int>(decltype ((true)?(1) : (2)))
+_Z1fIiEvDTrcPT_Li1EE	void f<int>(decltype (reinterpret_cast<int*>(1)))
+_Z1fIiEvDTscT_Li1EE	void f<int>(decltype (static_cast<int>(1)))
+_Z1fIiEvDTsr1AIT_E1BE1xE	void f<int>(decltype (A<int>::B::x))
+_Z1fIiEvDTsr1AIT_E1xE	void f<int>(decltype (A<int>::x))
+_Z1fIiEvDTsr1AIT_EE1xE	void f<int>(decltype (A<int>::x))
+_Z1fIiEvDTsrNT_1AE1xE	void f<int>(decltype (int::A::x))
+_Z1fIiEvDTsrT_1xE	void f<int>(decltype (int::x))
+_Z1fIiEvDTsrT_1xIiEE	void f<int>(decltype (int::x<int>))
+_Z1fIiEvDTsrT_dnT_E	void f<int>(decltype (int::~int))
+_Z1fIiEvDTsrT_onplE	void f<int>(decltype (int::operator+))
+_Z1fIiEvDTssLi1ELi2EE	void f<int>(decltype ((1)<=>(2)))
+_Z1fIiEvDTstT_E	void f<int>(decltype (sizeof (int)))
+_Z1fIiEvDTszLi1EE	void f<int>(decltype (sizeof (1)))
+_Z1fIiEvDTtefp_E	void f<int>(decltype (typeid ({parm#1})))
+_Z1fIiEvDTtiT_E	void f<int>(decltype (typeid (int)))
+_Z1fIiEvDTtlT_Li1ELi2EEE	void f<int>(decltype (int{1, 2}))
+_Z1fIiEvDTtrE	void f<int>(decltype (throw))
+_Z1fIiEvDTtwfp_E	void f<int>(decltype (throw {parm#1}))
+_Z1fIiEvDtfp_E	void f<int>(decltype ({parm#1}))
+_Z1fIiEvN1AIT_E1BE	void f<int>(A<int>::B)
+_Z1fIiEvNDTfp_E1BE	void f<int>(decltype ({parm#1})::B)
+_Z1fIiEvNT_1BE	void f<int>(int::B)
+_Z1fIiEvS0_	_Z1fIiEvS0_
+_Z1fIiEvS_IT_E	void f<int>(f<int>)
+_Z1fIiEvT_.part.0	void f<int>(int) [clone .part.0]
+_Z1fIiEvv	void f<int>()
+_Z1fPA3_PFivE	f(int (* (*) [3])())
+_Z1fPDOLb1EFvvE	_Z1fPDOLb1EFvvE
+_Z1fPDoFvvE	f(void (*)() noexcept)
+_Z1fPDwiEFvvE	f(void (*)() throw(int))
+_Z1fPDxFvvE	f(void (*)() transaction_safe)
+_Z1fPFPFPFivEvEvE	f(int (*(*(*)())())())
+_Z1fPFivzE	_Z1fPFivzE
+_Z1fPKDoFvvREE	_Z1fPKDoFvvREE
+_Z1fPKPFivE	f(int (* const*)())
+_Z1fPPFivE	f(int (**)())
+_Z1fPU3AS1i	f(int AS1*)
+_Z1fRA3_A4_Ki	f(int const (&) [3][4])
+_Z1fRA_i	f(int (&) [])
+_Z1fS_	_Z1fS_
+_Z1fU8__strongP3Foo	f(Foo* __strong)
+_Z1fiz	f(int, ...)
+_Z1fu9__ieee128	f(__ieee128)
+_Z1fv.	_Z1fv.
+_Z1fv.0	f() [clone .0]
+_Z1fv.123.foo	f() [clone .123] [clone .foo]
+_Z1fv.Foo	_Z1fv.Foo
+_Z1fv.cold	f() [clone .cold]
+_Z1fv.isra.0.constprop.1	f() [clone .isra.0] [clone .constprop.1]
+_Z1fv.llvm.1234567	f() [clone .llvm.1234567]
+_Z1fv.lto_priv.0	f() [clone .lto_priv.0]
+_Z1fvE	_Z1fvE
+_Z1fvi	_Z1fvi
+_Z1fz	f(...)
+_Z1vIL1E1EEvv	void v<(E)1>()
+_Z1vIL3Old0EEvv	void v<(Old)0>()
+_Z1vILDi120EEvv	void v<(char32_t)120>()
+_Z1vILDn0EEvv	void v<(decltype(nullptr))0>()
+_Z1vILDnEEvv	void v<decltype(nullptr)>()
+_Z1vILDs120EEvv	void v<(char16_t)120>()
+_Z1vILDu120EEvv	void v<(char8_t)120>()
+_Z1vILPFiiE0EEvv	void v<(int (*)(int))0>()
+_Z1vILPi0EEvv	void v<(int*)0>()
+_Z1vILan3EEvv	void v<(signed char)-3>()
+_Z1vILb0EEvv	void v<false>()
+_Z1vILb1EEvv	void v<true>()
+_Z1vILc97EEvv	void v<(char)97>()
+_Z1vILi1EEvv	void v<1>()
+_Z1vILin1EEvv	void v<-1>()
+_Z1vILj1EEvv	void v<1u>()
+_Z1vILln5EEvv	void v<-5l>()
+_Z1vILm5EEvv	void v<5ul>()
+_Z1vILn5EEvv	void v<(__int128)5>()
+_Z1vILs4EEvv	void v<(short)4>()
+_Z1vILw120EEvv	void v<(wchar_t)120>()
+_Z1vILx6EEvv	void v<6ll>()
+_Z1vILy7EEvv	void v<7ull>()
+_Z1vITnDaL1E1EEvv	void v<(E)1>()
+_Z1vITnDaL3Old0EEvv	void v<(Old)0>()
+_Z1vITnDaLDi120EEvv	void v<(char32_t)120>()
+_Z1vITnDaLDn0EEvv	void v<(decltype(nullptr))0>()
+_Z1vITnDaLDnEEvv	void v<decltype(nullptr)>()
+_Z1vITnDaLDs120EEvv	void v<(char16_t)120>()
+_Z1vITnDaLDu120EEvv	void v<(char8_t)120>()
+_Z1vITnDaLPFiiE0EEvv	void v<(int (*)(int))0>()
+_Z1vITnDaLPi0EEvv	void v<(int*)0>()
+_Z1vITnDaLan3EEvv	void v<(signed char)-3>()
+_Z1vITnDaLb0EEvv	void v<false>()
+_Z1vITnDaLb1EEvv	void v<true>()
+_Z1vITnDaLc97EEvv	void v<(char)97>()
+_Z1vITnDaLi1EEvv	void v<1>()
+_Z1vITnDaLin1EEvv	void v<-1>()
+_Z1vITnDaLj1EEvv	void v<1u>()
+_Z1vITnDaLln5EEvv	void v<-5l>()
+_Z1vITnDaLm5EEvv	void v<5ul>()
+_Z1vITnDaLn5EEvv	void v<(__int128)5>()
+_Z1vITnDaLs4EEvv	void v<(short)4>()
+_Z1vITnDaLw120EEvv	void v<(wchar_t)120>()
+_Z1vITnDaLx6EEvv	void v<6ll>()
+_Z1vITnDaLy7EEvv	void v<7ull>()
+_Z1vITnDaXadL_Z3funiEEEvv	void v<&(fun(int))>()
+_Z1vITnDaXadL_Z4tfunIiEiT_EEEvv	void v<&(int tfun<int>(int))>()
+_Z1vITnDaXadL_ZN12_GLOBAL__N_110hidden_funEvEEEvv	void v<&(anonymous namespace)::hidden_fun>()
+_Z1vITnDaXadL_ZN12_GLOBAL__N_1L10hidden_funEvEEEvv	void v<&(anonymous namespace)::hidden_fun>()
+_Z1vITnDaXadL_ZN3Obj1gEvEEEvv	void v<&Obj::g>()
+_Z1vITnDaXadL_ZN3Two1bEEEEvv	void v<&Two::b>()
+_Z1vITnDaXadL_ZNK3Obj1fEiEEEvv	void v<&(Obj::f(int) const)>()
+_Z1vITnDaXadixL_Z6globalELl0EEEvv	void v<&(global[0l])>()
+_Z1vITnDaXadixL_Z6globalELl2EEEvv	void v<&(global[2l])>()
+_Z1vITnDaXadsoiL_Z6globalE8EEEvv	_Z1vITnDaXadsoiL_Z6globalE8EEEvv
+_Z1vITnDaXadsoiL_Z6globalEEEEvv	_Z1vITnDaXadsoiL_Z6globalEEEEvv
+_Z1vITnDaXtl1SEEEvv	void v<S{}>()
+_Z1vITnDaXtl1SLi1ELc99EEEEvv	void v<S{1, (char)99}>()
+_Z1vITnDaXtl3PtradixL_Z6globalELl1EadL_ZN3Two1aEEEEEvv	void v<Ptr{&(global[1l]), &Two::a}>()
+_Z1vITnDaXtl3PtradsoKiL_Z6globalE4EadL_ZN3Two1aEEEEEvv	_Z1vITnDaXtl3PtradsoKiL_Z6globalE4EadL_ZN3Two1aEEEEEvv
+_Z1vIXadL_Z3funiEEEvv	void v<&(fun(int))>()
+_Z1vIXadL_Z4tfunIiEiT_EEEvv	void v<&(int tfun<int>(int))>()
+_Z1vIXadL_ZN12_GLOBAL__N_110hidden_funEvEEEvv	void v<&(anonymous namespace)::hidden_fun>()
+_Z1vIXadL_ZN12_GLOBAL__N_1L10hidden_funEvEEEvv	void v<&(anonymous namespace)::hidden_fun>()
+_Z1vIXadL_ZN3Obj1gEvEEEvv	void v<&Obj::g>()
+_Z1vIXadL_ZN3Two1bEEEEvv	void v<&Two::b>()
+_Z1vIXadL_ZNK3Obj1fEiEEEvv	void v<&(Obj::f(int) const)>()
+_Z1vIXadixL_Z6globalELl0EEEvv	void v<&(global[0l])>()
+_Z1vIXadixL_Z6globalELl2EEEvv	void v<&(global[2l])>()
+_Z1vIXadsoiL_Z6globalE8EEEvv	_Z1vIXadsoiL_Z6globalE8EEEvv
+_Z1vIXadsoiL_Z6globalEEEEvv	_Z1vIXadsoiL_Z6globalEEEEvv
+_Z1vIXtl1SEEEvv	void v<S{}>()
+_Z1vIXtl1SLi1ELc99EEEEvv	void v<S{1, (char)99}>()
+_Z1vIXtl3PtradixL_Z6globalELl1EadL_ZN3Two1aEEEEEvv	void v<Ptr{&(global[1l]), &Two::a}>()
+_Z1vIXtl3PtradsoKiL_Z6globalE4EadL_ZN3Two1aEEEEEvv	_Z1vIXtl3PtradsoKiL_Z6globalE4EadL_ZN3Two1aEEEEEvv
+_Z2c1PFviE	c1(void (*)(int))
+_Z2e1IiEDTplfp_Li1EET_	decltype ({parm#1}+(1)) e1<int>(int)
+_Z2e2I3ObjEDTcldtfp_1fLi1EEET_	decltype (({parm#1}.f)(1)) e2<Obj>(Obj)
+_Z2e3I3ObjEDTclptfp_1fLi1EEEPT_	decltype (({parm#1}->f)(1)) e3<Obj>(Obj*)
+_Z2e4I3ObjEDTclsrT_1gEES1_	decltype (Obj::g()) e4<Obj>(Obj)
+_Z2e5IiEDTmimlngfp_Li2Ermcofp_Li3EET_	decltype (((-{parm#1})*(2))-((~{parm#1})%(3))) e5<int>(int)
+_Z2e6IiEDTqufp_Li1ELi2EET_	decltype ({parm#1}?(1) : (2)) e6<int>(int)
+_Z2e7IiEDTsclfp_ET_	decltype (static_cast<long>({parm#1})) e7<int>(int)
+_Z2e8IiEDTnw_T_pifp_EES0_	decltype (new int({parm#1})) e8<int>(int)
+_Z2e9IiEDTplplstT_szfp_atS0_ES0_	decltype (((sizeof (int))+(sizeof ({parm#1})))+(alignof (int))) e9<int>(int)
+_Z2frP4TmplIiE	fr(Tmpl<int>*)
+_Z2r1ITk5SmalliEvT_	void r1<int>(int)
+_Z2r1IiEvT_	void r1<int>(int)
+_Z2r2IiEvT_	void r2<int>(int)
+_Z2r2IiQ5SmallIT_EEvS0_	void r2<int>(int) requires Small<int>
+_Z2r3IiEvT_	void r3<int>(int)
+_Z2r3IiEvT_Qaa5SmallIS0_EeqstS0_Li4E	void r3<int>(int) requires (Small<int>)&&((sizeof (int))==(4))
+_Z2r4ITk5SmalliEvT_	void r4<int>(int)
+_Z2r4IiEvT_	void r4<int>(int)
+_Z2r5IiE3OneIT_ES1_	One<int> r5<int>(int)
+_Z2r5IiE3OneIT_ES1_QrQS1__Xplfp_Li1EXmifp_Li1ER5SmallTS2_QLb1EE	_Z2r5IiE3OneIT_ES1_QrQS1__Xplfp_Li1EXmifp_Li1ER5SmallTS2_QLb1EE
+_Z2r6IilEvT_T0_	void r6<int, long>(int, long)
+_Z2r6IilQaa5SmallIT_E3BigIT0_EEvS0_S1_	void r6<int, long>(int, long) requires (Small<int>)&&(Big<long>)
+_Z2t1PA3_iRA3_KiRA2_A5_iPFvicERS7_M3ObjKFiiEMSA_iPKSD_	t1(int (*) [3], int const (&) [3], int (&) [2][5], void (*)(int, char), void (&)(int, char), int (Obj::*)(int) const, int Obj::*, int Obj::* const*)
+_Z2t2i	t2(int)
+_Z2t3IiEPFvicET_	void (*t3<int>(int))(int, char)
+_Z2t4IiERA3_iT_	int (&t4<int>(int)) [3]
+_Z2t5IiEPFPFvcEiET_	void (*(*t5<int>(int))(int))(char)
+_Z2t6IiEM3ObjKFiiET_	int (Obj::*t6<int>(int))(int) const
+_Z2t7iz	t7(int, ...)
+_Z2t8noewDuDsDiDnah	t8(__int128, unsigned __int128, long double, wchar_t, char8_t, char16_t, char32_t, decltype(nullptr), signed char, unsigned char)
+_Z2t9PVKiPKPiS1_RVcOKi	t9(int const volatile*, int* const*, int*, char volatile&, int const&&)
+_Z2vdILdc000000000000000EEvv	void vd<(double)[c000000000000000]>()
+_Z2vfILf3fc00000EEvv	void vf<(float)[3fc00000]>()
+_Z2vrIXixL_Z6globalELl1EEEvv	void vr<global[1l]>()
+_Z2vrIXsoKiL_Z6globalE4EEEvv	_Z2vrIXsoKiL_Z6globalE4EEEvv
+_Z2vsIiJEEvv	void vs<int>()
+_Z2vsIiJLi1ELi2ELi3EEEvv	void vs<int, 1, 2, 3>()
+_Z2vsIiTpTnT_JEEvv	void vs<int>()
+_Z2vsIiTpTnT_JLi1ELi2ELi3EEEvv	void vs<int, 1, 2, 3>()
+_Z3e10IiEDTeqtiT_tefp_ES0_	decltype ((typeid (int))==(typeid ({parm#1}))) e10<int>(int)
+_Z3e10IiEvT_	void e10<int>(int)
+_Z3e11IJilEEDTfrplfp_EDpT_	decltype (({parm#1}+...)) e11<int, long>(int, long)
+_Z3e12IJilEEDTflplfp_EDpT_	decltype ((...+{parm#1})) e12<int, long>(int, long)
+_Z3e13IJilEEDTfLplLi0Efp_EDpT_	decltype (((0)+...+{parm#1})) e13<int, long>(int, long)
+_Z3e14IJEE3SeqIJXsZT_EXsZfp_EEEDpT_	Seq<0, sizeof... ({parm#1})> e14<>()
+_Z3e14IJEE3SeqIJXstDpT_EXszspfp_EEES2_	Seq<sizeof (), sizeof ({parm#1}...)> e14<>()
+_Z3e14IJiiiEE3SeqIJXsZT_EXsZfp_EEEDpT_	Seq<3, sizeof... ({parm#1})> e14<int, int, int>(int, int, int)
+_Z3e14IJiiiEE3SeqIJXstDpT_EXszspfp_EEES2_	Seq<sizeof (int, int, int), sizeof ({parm#1}...)> e14<int, int, int>(int, int, int)
+_Z3e15IiEDTcmcmdefp_ixfp_Li0Eadfp_EPT_	decltype (((*{parm#1}),({parm#1}[0])),(&{parm#1})) e15<int>(int*)
+_Z3e16I3TwoEDTtlT_Li1ELi2EEES1_	decltype (Two{1, 2}) e16<Two>(Two)
+_Z3e17IiEDTcmcmcmpp_fp_ppfp_mm_fp_mmfp_ET_	decltype ((((++{parm#1}),({parm#1}++)),(--{parm#1})),({parm#1}--)) e17<int>(int)
+_Z3e17IiEDTcmcmcmppfp_ppfp_mmfp_mmfp_ET_	decltype (((({parm#1}++),({parm#1}++)),({parm#1}--)),({parm#1}--)) e17<int>(int)
+_Z3e18I3ObjEDTcldtfp_onplLi1EEET_	decltype (({parm#1}.(operator+))(1)) e18<Obj>(Obj)
+_Z3e18I3ObjEDTcldtfp_onpsLi1EEET_	decltype (({parm#1}.(operator+))(1)) e18<Obj>(Obj)
+_Z3e18I3ObjEDTcldtfp_plLi1EEET_	decltype (({parm#1}.(operator+))(1)) e18<Obj>(Obj)
+_Z3e19IiEDTooaantfp_fp_fp_ET_	decltype (((!{parm#1})&&{parm#1})||{parm#1}) e19<int>(int)
+_Z3e20IiEDTcmcmcmcmcmltfp_Li1Egtfp_Li1Elefp_Li1Egefp_Li1Enefp_Li1Eeqfp_Li1EET_	decltype (((((({parm#1}<(1)),(({parm#1}>(1)))),({parm#1}<=(1))),({parm#1}>=(1))),({parm#1}!=(1))),({parm#1}==(1))) e20<int>(int)
+_Z3e21IiEDTorlsfp_Li1Eeoanrsfp_Li1Efp_fp_ET_	decltype (({parm#1}<<(1))|((({parm#1}>>(1))&{parm#1})^{parm#1})) e21<int>(int)
+_Z3e22IiEDTcmcmcmcmcmcmcmcmcmcmaSfp_Li1EpLfp_Li1EmIfp_Li1EmLfp_Li1EdVfp_Li1ErMfp_Li1EaNfp_Li1EoRfp_Li1EeOfp_Li1ElSfp_Li1ErSfp_Li1EET_	decltype ((((((((((({parm#1}=(1)),({parm#1}+=(1))),({parm#1}-=(1))),({parm#1}*=(1))),({parm#1}/=(1))),({parm#1}%=(1))),({parm#1}&=(1))),({parm#1}|=(1))),({parm#1}^=(1))),({parm#1}<<=(1))),({parm#1}>>=(1))) e22<int>(int)
+_Z3e23I3ObjMS0_iEDTcmpmfp_fp0_dsdefp_fp0_EPT_T0_	decltype (({parm#1}->*{parm#2}),((*{parm#1}).*{parm#2})) e23<Obj, int Obj::*>(Obj*, int Obj::*)
+_Z3e24IiEDTcmrcPlfp_ccPKT_fp_EPS1_	decltype ((reinterpret_cast<long*>({parm#1})),(const_cast<int const*>({parm#1}))) e24<int>(int*)
+_Z3e25IiEDTcmcmcvT_fp_cvS0_fp_cvifp_ES0_	decltype ((((int){parm#1}),((int){parm#1})),((int){parm#1})) e25<int>(int)
+_Z3e26IiEDTgsnaadfp__A3_T_ilLi1EEES0_	decltype (::new (&{parm#1}) int [3]{1}) e26<int>(int)
+_Z3e26IiEDTgsnaadfp__T_ilLi1EEES0_	decltype (::new (&{parm#1}) int{1}) e26<int>(int)
+_Z3e27IiEDTcmdlfp_dafp_EPT_	decltype ((delete {parm#1}),(delete[] {parm#1})) e27<int>(int*)
+_Z3e28IiE3OneIDtfp_EET_	One<decltype ({parm#1})> e28<int>(int)
+_Z3e29I3ObjEDTcldtfp_coT_EET_	decltype (({parm#1}.(operator~))(Obj)) e29<Obj>(Obj)
+_Z3e29I3ObjEDTcldtfp_dnT_EES1_	decltype (({parm#1}.(~Obj))()) e29<Obj>(Obj)
+_Z3e30IiEDTnxplfp_Li1EET_	decltype (noexcept({parm#1}+(1))) e30<int>(int)
+_Z3e32I7HasTypeEvP3OneINT_4typeEEPAstS2__i	void e32<HasType>(One<HasType::type>*, int (*) [sizeof (HasType)])
+_Z3e33I7HasTypeENT_2InIiE4typeES1_	HasType::In<int>::type e33<HasType>(HasType)
+_Z3e34I7HasTypeEDTclsrT_2tfIiELi1EEES1_	decltype ((HasType::tf<int>)(1)) e34<HasType>(HasType)
+_Z3e35IiEDTdcKSt9type_infotefp_ET_	decltype (dynamic_cast<std::type_info const>(typeid ({parm#1}))) e35<int>(int)
+_Z3e35IiEvT_	void e35<int>(int)
+_Z3e36IiEDTplcl7declvalIT_EEclL_ZSt7declvalIiEDTcl9__declvalIS0_ELi0EEEvEEES0_	decltype (((declval<int>)())+((std::declval<int>)())) e36<int>(int)
+_Z3e36IiEDTplclsr3stdE7declvalIT_EEclL_ZSt7declvalIiEDTcl9__declvalIS0_ELi0EEEvEEES0_	decltype (((std::declval<int>)())+((std::declval<int>)())) e36<int>(int)
+_Z3e37IiiEvT_	void e37<int, int>(int)
+_Z3foo	foo
+_Z3fooB5cxx11v	foo[abi:cxx11]()
+_Z3fooIiE	foo<int>
+_Z3funi	fun(int)
+_Z3ownW3fooW3bar1S	own(S@foo.bar)
+_Z3sbsv	sbs()
+_Z3t10PDoFvvEM3ObjKFvvREMS1_FvvOEMS1_VDoFvvE	t10(void (*)() noexcept, void (Obj::*)() const &, void (Obj::*)() &&, void (Obj::*)() noexcept volatile)
+_Z3t11Dv4_fCdCf	t11(float __vector(4), double _Complex, float _Complex)
+_Z3t12IP3ObjEvOT_RKS2_PS2_S6_PFS2_S2_EMS0_S2_	void t12<Obj*>(Obj*&&, Obj* const&, Obj**, Obj**, Obj* (*)(Obj*), Obj* Obj::*)
+_Z3t12IiEvOT_RKS0_PS0_S4_PFS0_S0_EM3ObjS0_	void t12<int>(int&&, int const&, int*, int*, int (*)(int), int Obj::*)
+_Z3t13IKiEvT_PVS1_RVKS1_	void t13<int const>(int const, int const volatile*, int const volatile&)
+_Z3t13IiEvT_PVS0_RVKS0_	void t13<int>(int, int volatile*, int const volatile&)
+_Z3t14IiLm3EEvRAT0__T_PAT0__A2_KS0_	void t14<int, 3ul>(int (&) [3ul], int const (*) [3ul][2])
+_Z3t15IJEEvDpPT_4ListIJDpS0_EES3_IJDpS3_IJS0_S0_EEEEDp3OneIS0_E	void t15<>(List<>, List<>)
+_Z3t15IJicEEvDpPT_4ListIJDpS0_EES3_IJDpS3_IJS0_S0_EEEEDp3OneIS0_E	void t15<int, char>(int*, char*, List<int, char>, List<List<int, int>, List<char, char> >, One<int>, One<char>)
+_Z3t16I4ListJicEEvT_IJDpT0_EES1_IJDpS1_IJS2_EEEE	void t16<List, int, char>(List<int, char>, List<List<int>, List<char> >)
+_Z3t17IiJicEEvPFT_DpT0_EPFS0_S2_zEM3ObjKFS0_S2_E	void t17<int, int, char>(int (*)(int, char), int (*)(int, char, ...), int (Obj::*)(int, char) const)
+_Z3t17IvJEEvPFT_DpT0_EPFS0_S2_zEM3ObjKFS0_S2_E	void t17<void>(void (*)(), void (*)(...), void (Obj::*)() const)
+_Z3t18IRA3_iEvOT_RS2_	void t18<int (&) [3]>(int (&) [3], int (&) [3])
+_Z3t18IRFvizEEvOT_RS2_	void t18<void (&)(int, ...)>(void (&)(int, ...), void (&)(int, ...))
+_Z3t18IRKiEvOT_RS2_	void t18<int const&>(int const&, int const&)
+_Z3t18IRM3ObjKFiiEEvOT_RS4_	void t18<int (Obj::*&)(int) const>(int (Obj::*&)(int) const, int (Obj::*&)(int) const)
+_Z3t18IRiEvOT_RS1_	void t18<int&>(int&, int&)
+_Z3t19NSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERS4_RKS3_RSoPSiRSd	t19(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&, std::allocator<char> const&, std::ostream&, std::istream*, std::iostream&)
+_Z3t20DF16_DF16bDF32_DF128_	t20(_Float16, std::bfloat16_t, _Float32, _Float128)
+_Z3t21DF16_	t21(_Float16)
+_Z3tlsB5cxx11	tls[abi:cxx11]
+_Z3useI4ListIJiPKc3OneIS3_IiEEEEEvT_	void use<List<int, char const*, One<One<int> > > >(List<int, char const*, One<One<int> > >)
+_Z3useIN12_GLOBAL__N_16HiddenEEvT_	void use<(anonymous namespace)::Hidden>((anonymous namespace)::Hidden)
+_Z3useIN6Member1sMUlcE_EEvT_	void use<Member::s::{lambda(char)#1}>(Member::s::{lambda(char)#1})
+_Z3useIN6MemberUlcE_EEvT_	void use<Member::{lambda(char)#1}>(Member::{lambda(char)#1})
+_Z3useIPFvPFiicEPFiiczEM3ObjKFiicEEEvT_	void use<void (*)(int (*)(int, char), int (*)(int, char, ...), int (Obj::*)(int, char) const)>(void (*)(int (*)(int, char), int (*)(int, char, ...), int (Obj::*)(int, char) const))
+_Z3useIPFvPFvvEPFvzEM3ObjKFvvEEEvT_	void use<void (*)(void (*)(), void (*)(...), void (Obj::*)() const)>(void (*)(void (*)(), void (*)(...), void (Obj::*)() const))
+_Z3useIPKiEvT_	void use<int const*>(int const*)
+_Z3useIPZ6localsIPKcEiT_E3LocEvS3_	void use<locals<char const*>(char const*)::Loc*>(locals<char const*>(char const*)::Loc*)
+_Z3useIPZ6localsIPKcEiT_EUt_EvS3_	void use<locals<char const*>(char const*)::{unnamed type#1}*>(locals<char const*>(char const*)::{unnamed type#1}*)
+_Z3useIPZ6localsIiEiT_E3LocEvS1_	void use<locals<int>(int)::Loc*>(locals<int>(int)::Loc*)
+_Z3useIPZ6localsIiEiT_EUt_EvS1_	void use<locals<int>(int)::{unnamed type#1}*>(locals<int>(int)::{unnamed type#1}*)
+_Z3useIPiEvT_	void use<int*>(int*)
+_Z3useIZ7lambdasvE3$_2EvT_	void use<lambdas()::$_2>(lambdas()::$_2)
+_Z3useIZ7lambdasvE3$_3EvT_	void use<lambdas()::$_3>(lambdas()::$_3)
+_Z3useIZ7lambdasvE3$_4EvT_	void use<lambdas()::$_4>(lambdas()::$_4)
+_Z3useIZ7lambdasvE3$_5EvT_	void use<lambdas()::$_5>(lambdas()::$_5)
+_Z3useIZ7lambdasvE3$_6EvT_	void use<lambdas()::$_6>(lambdas()::$_6)
+_Z3useIZ7lambdasvE3$_7EvT_	void use<lambdas()::$_7>(lambdas()::$_7)
+_Z3useIZ7lambdasvE3$_8EvT_	void use<lambdas()::$_8>(lambdas()::$_8)
+_Z3useIZ7lambdasvEUl2TTIT_ET_IT0_EE2_EvT_	void use<lambdas()::{lambda(TT<auto:1>, auto:1<auto:2>)#4}>(lambdas()::{lambda(TT<auto:1>, auto:1<auto:2>)#4})
+_Z3useIZ7lambdasvEUl3SeqIJXspcvmT_EEEPT0_E1_EvT_	void use<lambdas()::{lambda(Seq<((unsigned long)(auto:1))...>, auto:2*)#3}>(lambdas()::{lambda(Seq<((unsigned long)(auto:1))...>, auto:2*)#3})
+_Z3useIZ7lambdasvEUlDpOT_E4_EvT_	void use<lambdas()::{lambda((auto:1&&)...)#6}>(lambdas()::{lambda((auto:1&&)...)#6})
+_Z3useIZ7lambdasvEUlDpOT_E_EvT_	void use<lambdas()::{lambda((auto:1&&)...)#1}>(lambdas()::{lambda((auto:1&&)...)#1})
+_Z3useIZ7lambdasvEUlDpT_E3_EvT_	void use<lambdas()::{lambda((auto:1)...)#5}>(lambdas()::{lambda((auto:1)...)#5})
+_Z3useIZ7lambdasvEUlDpT_E_EvT_	void use<lambdas()::{lambda((auto:1)...)#1}>(lambdas()::{lambda((auto:1)...)#1})
+_Z3useIZ7lambdasvEUlPT_IT0_JEEE7_EvT_	void use<lambdas()::{lambda(auto:1<auto:2>*)#9}>(lambdas()::{lambda(auto:1<auto:2>*)#9})
+_Z3useIZ7lambdasvEUlRAT0__T_DpT1_E0_EvS0_	void use<lambdas()::{lambda(auto:1 (&) [auto:2], (auto:3)...)#2}>(lambdas()::{lambda(auto:1 (&) [auto:2], (auto:3)...)#2})
+_Z3useIZ7lambdasvEUlT_T0_E_EvS0_	void use<lambdas()::{lambda(auto:1, auto:2)#1}>(lambdas()::{lambda(auto:1, auto:2)#1})
+_Z3useIZ7lambdasvEUlTpTniTy3SeqIJXspcvmT_EEEPT0_E_EvT_	void use<lambdas()::{lambda<int... $N0, typename $T1>(Seq<((unsigned long)($N0))...>, $T1*)#1}>(lambdas()::{lambda<int... $N0, typename $T1>(Seq<((unsigned long)($N0))...>, $T1*)#1})
+_Z3useIZ7lambdasvEUlTtTyETy2TTIT_ET_IT0_EE_EvT_	void use<lambdas()::{lambda<template<typename> class $TT0, typename $T1>(TT<$TT0>, $TT0<$T1>)#1}>(lambdas()::{lambda<template<typename> class $TT0, typename $T1>(TT<$TT0>, $TT0<$T1>)#1})
+_Z3useIZ7lambdasvEUlTtTyTpTniETyPT_IT0_JEEE_EvT_	void use<lambdas()::{lambda<template<typename, int...> class $TT0, typename $T1>($TT0<$T1>*)#1}>(lambdas()::{lambda<template<typename, int...> class $TT0, typename $T1>($TT0<$T1>*)#1})
+_Z3useIZ7lambdasvEUlTyT_T0_E_EvS0_	void use<lambdas()::{lambda<typename $T0>($T0, auto:2)#1}>(lambdas()::{lambda<typename $T0>($T0, auto:2)#1})
+_Z3useIZ7lambdasvEUlTyTniTpTyRAT0__T_DpT1_E_EvS0_	void use<lambdas()::{lambda<typename $T0, int $N1, typename... $T2>($T0 (&) [$N1], ($T2)...)#1}>(lambdas()::{lambda<typename $T0, int $N1, typename... $T2>($T0 (&) [$N1], ($T2)...)#1})
+_Z3useIZNK6Member1aMUlvE_clEvEUliE_EvT_	void use<Member::a::{lambda()#1}::operator()() const::{lambda(int)#1}>(Member::a::{lambda()#1}::operator()() const::{lambda(int)#1})
+_Z3useIZZ7lambdasvENK3$_0clIiEEDaT_E1LEvS2_	void use<lambdas()::$_0::operator()<int>(int) const::L>(lambdas()::$_0::operator()<int>(int) const::L)
+_Z3useIZZ7lambdasvENK3$_0clIiEEDaT_EUliS2_E_EvS2_	void use<lambdas()::$_0::operator()<int>(int) const::{lambda(int, auto:1)#1}>(lambdas()::$_0::operator()<int>(int) const::{lambda(int, auto:1)#1})
+_Z3useIZZ7lambdasvENKUlT_E5_clIiEEDaS0_E1LEvS0_	void use<lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const::L>(lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const::L)
+_Z3useIZZ7lambdasvENKUlT_E5_clIiEEDaS0_EUliS0_E_EvS0_	void use<lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const::{lambda(int, auto:1)#1}>(lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const::{lambda(int, auto:1)#1})
+_Z3useIZZ7lambdasvENKUlTyT_E_clIiEEDaS0_E1LEvS0_	void use<lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const::L>(lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const::L)
+_Z3useIZZ7lambdasvENKUlTyT_E_clIiEEDaS0_EUliS0_E_EvS0_	void use<lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const::{lambda(int, auto:1)#1}>(lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const::{lambda(int, auto:1)#1})
+_Z3useIZZZ7lambdasvENK3$_1clIiEEDaT_ENKUliS2_E_clIlEEDaiS2_EUliS2_E_EvS2_	void use<lambdas()::$_1::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1}>(lambdas()::$_1::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1})
+_Z3useIZZZ7lambdasvENKUlT_E6_clIiEEDaS0_ENKUliS0_E_clIlEEDaiS0_EUliS0_E_EvS0_	void use<lambdas()::{lambda(auto:1)#8}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1}>(lambdas()::{lambda(auto:1)#8}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1})
+_Z3useIZZZ7lambdasvENKUlTyT_E0_clIiEEDaS0_ENKUliS0_E_clIlEEDaiS0_EUliS0_E_EvS0_	void use<lambdas()::{lambda<typename $T0>($T0)#2}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1}>(lambdas()::{lambda<typename $T0>($T0)#2}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const::{lambda(int, auto:1)#1})
+_Z3vfpIXadL_Z3funiEEEvv	void vfp<&(fun(int))>()
+_Z3vfpIXadL_Z4tfunIiEiT_EEEvv	void vfp<&(int tfun<int>(int))>()
+_Z3vmfIXadL_ZNK3Obj1fEiEEEvv	void vmf<&(Obj::f(int) const)>()
+_Z41__static_initialization_and_destruction_0v	__static_initialization_and_destruction_0()
+_Z4mainv	main()
+_Z4tls2B5cxx11	tls2[abi:cxx11]
+_Z5exprsv	exprs()
+_Z5typesv	types()
+_Z6exprs2v	exprs2()
+_Z6localsIPKcEiT_	int locals<char const*>(char const*)
+_Z6localsIiEiT_	int locals<int>(int)
+_Z6valuesv	values()
+_Z7classesv	classes()
+_Z7countedv	counted()
+_Z7lambdasv	lambdas()
+_Z8deducingv	deducing()
+_ZDC1a1bE	[a, b]
+_ZDC3sb13sb2E	[sb1, sb2]
+_ZDCL3sb1L3sb2E	_ZDCL3sb1L3sb2E
+_ZGA3foov	hidden alias for foo()
+_ZGIW3fooW3bar	initializer for module foo.bar
+_ZGIW3fooW3barWP4part	initializer for module foo.bar:part
+_ZGIW3fooW3bar__in_chrg	_ZGIW3fooW3bar__in_chrg
+_ZGR4refd	reference temporary #0 for refd
+_ZGR4refd0_	reference temporary #1 for refd
+_ZGR4refdA_	reference temporary #11 for refd
+_ZGR4refd_	reference temporary #0 for refd
+_ZGRZ7countedvE1rB5cxx11_	reference temporary #0 for counted()::r[abi:cxx11]
+_ZGTn3foov	non-transaction clone for foo()
+_ZGTt3foov	transaction clone for foo()
+_ZGV4tls2B5cxx11	guard variable for tls2[abi:cxx11]
+_ZGVN1A1xE	guard variable for A::x
+_ZGVZ1fvE1x	guard variable for f()::x
+_ZGVZ1fvE1x_0	guard variable for f()::x
+_ZGVZ3e23I3ObjMS0_iEDTcmpmfp_fp0_dsdefp_fp0_EPT_T0_E1s	guard variable for e23<Obj, int Obj::*>(Obj*, int Obj::*)::s
+_ZGVZ7classesvE7guarded	guard variable for classes()::guarded
+_ZGVZ7countedvE1n	guard variable for counted()::n
+_ZGVZ7countedvE1rB5cxx11	guard variable for counted()::r[abi:cxx11]
+_ZGVZZ6localsIPKcEiT_EN3Loc3getES1_E1k	guard variable for locals<char const*>(char const*)::Loc::get(char const*)::k
+_ZGVZZ6localsIiEiT_EN3Loc3getEiE1k	guard variable for locals<int>(int)::Loc::get(int)::k
+_ZGVZZ7countedvENKUlvE_clEvE1m	guard variable for counted()::{lambda()#1}::operator()() const::m
+_ZGVbN2v_sin	_ZGVbN2v_sin
+_ZL1fv	f()
+_ZL1x	x
+_ZN	_ZN
+_ZN12_GLOBAL__N_11xE	(anonymous namespace)::x
+_ZN12_GLOBAL__N_13fooEv	(anonymous namespace)::foo()
+_ZN12_GLOBAL__N_14anonEW3fooW3bar1S	(anonymous namespace)::anon(S@foo.bar)
+_ZN12_GLOBAL__N_1L10hidden_funEv	(anonymous namespace)::hidden_fun()
+_ZN12_GLOBAL__N_1L4anonEW3fooW3bar1S	(anonymous namespace)::anon(S@foo.bar)
+_ZN1A1BIiE1CIcED1Ev	A::B<int>::C<char>::~C()
+_ZN1A1fEi	A::f(int)
+_ZN1A1xMUlvE_E	A::x::{lambda()#1}
+_ZN1A5cloneEv	A::clone()
+_ZN1AB2v2C1Ev	A[abi:v2]::A()
+_ZN1AC1Ev	A::A()
+_ZN1AC2Ev	A::A()
+_ZN1AC5Ev	A::A()
+_ZN1AD0Ev	A::~A()
+_ZN1AD1Ev	A::~A()
+_ZN1AD2Ev	A::~A()
+_ZN1AF1fES_	A::f[friend](A)
+_ZN1AL1xE	A::x
+_ZN1AUt_1xE	A::{unnamed type#1}::x
+_ZN1AUt_C1Ev	A::{unnamed type#1}::{unnamed type#1}()
+_ZN1AcvPT_IiEEv	A::operator int*<int>()
+_ZN1AcvPcEv	A::operator char*()
+_ZN1AcvT_I1BIiEEEv	A::operator B<int><B<int> >()
+_ZN1AcvT_IiEEv	A::operator int<int>()
+_ZN1AcvT_IiEI1BEEv	A::operator B<int><B>()
+_ZN1AdaEPv	A::operator delete[](void*)
+_ZN1AnwEm	A::operator new(unsigned long)
+_ZN1B1gEv	B::g()
+_ZN1BC1Ev	B::B()
+_ZN1BC2Ev	B::B()
+_ZN1BC5Ev	B::B()
+_ZN1BD0Ev	B::~B()
+_ZN1BD1Ev	B::~B()
+_ZN1BD2Ev	B::~B()
+_ZN1D1fEi	D::f(int)
+_ZN1D1gEv	D::g()
+_ZN1D5cloneEv	D::clone()
+_ZN1DC1Ev	D::D()
+_ZN1DC2Ev	D::D()
+_ZN1DD0Ev	D::~D()
+_ZN1DD1Ev	D::~D()
+_ZN1DD2Ev	D::~D()
+_ZN1NDC1a1bEE	N::[a, b]
+_ZN1aE	a
+_ZN2VB1fEi	VB::f(int)
+_ZN2VBC1Ev	VB::VB()
+_ZN2VBC2Ev	VB::VB()
+_ZN2VBD0Ev	VB::~VB()
+_ZN2VBD1Ev	VB::~VB()
+_ZN2VBD2Ev	VB::~VB()
+_ZN2ns1fIiTnNSt9enable_ifIXsr3stdE8is_sameIT_iEE5valueEiE4typeELi0EEEvS2_	_ZN2ns1fIiTnNSt9enable_ifIXsr3stdE8is_sameIT_iEE5valueEiE4typeELi0EEEvS2_
+_ZN2nsW3fooW3bar3varE	ns::var@foo.bar
+_ZN2nsW3fooW3bar5innerES1_1S	ns::inner@foo.bar(S@foo.bar)
+_ZN2v26TaggedC1Ev	v2::Tagged::Tagged()
+_ZN2v26TaggedC2Ev	v2::Tagged::Tagged()
+_ZN2v26taggedB1xB1yEv	v2::tagged[abi:x][abi:y]()
+_ZN3ObjD1Ev	Obj::~Obj()
+_ZN3OpsaSEi	Ops::operator=(int)
+_ZN3OpsaaEi	Ops::operator&&(int)
+_ZN3OpsclEic	Ops::operator()(int, char)
+_ZN3OpscmEi	Ops::operator,(int)
+_ZN3OpscoEv	Ops::operator~()
+_ZN3OpsdaEPv	Ops::operator delete[](void*)
+_ZN3OpsdeEv	Ops::operator*()
+_ZN3OpsdlEPv	Ops::operator delete(void*)
+_ZN3OpseoEi	Ops::operator^(int)
+_ZN3OpsgtEi	Ops::operator>(int)
+_ZN3OpsixEi	Ops::operator[](int)
+_ZN3OpslsEi	Ops::operator<<(int)
+_ZN3OpslsIcEERS_PT_	Ops& Ops::operator<< <char>(char*)
+_ZN3OpsltEi	Ops::operator<(int)
+_ZN3OpsltIiEEbPT_	bool Ops::operator< <int>(int*)
+_ZN3OpsnaEm	Ops::operator new[](unsigned long)
+_ZN3OpsngEv	Ops::operator-()
+_ZN3OpsntEv	Ops::operator!()
+_ZN3OpsnwEm	Ops::operator new(unsigned long)
+_ZN3OpspLEi	Ops::operator+=(int)
+_ZN3OpsplEi	Ops::operator+(int)
+_ZN3OpspmEi	Ops::operator->*(int)
+_ZN3OpsppEi	Ops::operator++(int)
+_ZN3OpsppEv	Ops::operator++()
+_ZN3OpsptEv	Ops::operator->()
+_ZN3OpsrmEi	Ops::operator%(int)
+_ZN3ReqIiE1fEv	Req<int>::f()
+_ZN3ReqIiE1fEvQ5SmallIT_E	_ZN3ReqIiE1fEvQ5SmallIT_E
+_ZN3foo17h0123456789abcdeE	_ZN3foo17h0123456789abcdeE
+_ZN3foo17h0123456789abcdefEv	foo::h0123456789abcdef()
+_ZN3foo20$u7b$$u7b$closure$u7d$$u7d$17h0123456789abcdefE	_ZN3foo20$u7b$$u7b$closure$u7d$$u7d$17h0123456789abcdefE
+_ZN4ConvcvPFvicEEv	Conv::operator void (*)(int, char)()
+_ZN4ConvcvPKcEv	Conv::operator char const*()
+_ZN4ConvcvRA3_iEv	Conv::operator int (&) [3]()
+_ZN4TmplIiE1sE	Tmpl<int>::s
+_ZN4TmplIiE5Inner1nEv	Tmpl<int>::Inner::n()
+_ZN4TmplIiEC1Ev	Tmpl<int>::Tmpl()
+_ZN4TmplIiEC1IcEET_	Tmpl<int>::Tmpl<char>(char)
+_ZN4TmplIiEC2Ev	Tmpl<int>::Tmpl()
+_ZN4TmplIiEC2IcEET_	Tmpl<int>::Tmpl<char>(char)
+_ZN4TmplIiEC5Ev	Tmpl<int>::Tmpl()
+_ZN4TmplIiEC5IcEET_	Tmpl<int>::Tmpl<char>(char)
+_ZN4TmplIiED1Ev	Tmpl<int>::~Tmpl()
+_ZN4TmplIiED2Ev	Tmpl<int>::~Tmpl()
+_ZN4TmplIiED5Ev	Tmpl<int>::~Tmpl()
+_ZN4core3fmt5write17h02d433f1aa751ac7E.llvm.123	core::fmt::write [clone .llvm.123]
+_ZN5outer12_GLOBAL__N_12An1fEv	outer::(anonymous namespace)::An::f()
+_ZN5outer12_GLOBAL__N_12AnC1Ev	outer::(anonymous namespace)::An::An()
+_ZN5outer12_GLOBAL__N_12AnC2Ev	outer::(anonymous namespace)::An::An()
+_ZN5outer12_GLOBAL__N_12anIiEET_S2_	int outer::(anonymous namespace)::an<int>(int)
+_ZN5outer12_GLOBAL__N_15innerE	outer::(anonymous namespace)::inner
+_ZN5outer12_GLOBAL__N_1L2anIiEET_S2_	int outer::(anonymous namespace)::an<int>(int)
+_ZN5outer5inner4deepENS_12_GLOBAL__N_12AnE	outer::inner::deep(outer::(anonymous namespace)::An)
+_ZN6Member1mEi	Member::m(int)
+_ZN6Member1sE	Member::s
+_ZN6MemberC1Ev	Member::Member()
+_ZN6MemberC2Ev	Member::Member()
+_ZN6MemberC5Ev	Member::Member()
+_ZN71_$LT$Test$u20$$u2b$$u20$$u27$static$u20$as$u20$foo..Bar$LT$Test$GT$$GT$3bar17h930b740aa94f1d3aE	<Test + 'static as foo::Bar<Test>>::bar
+_ZN7InheritC1IcEET_	Inherit::Inherit<char>(char)
+_ZN7InheritC2IcEET_	Inherit::Inherit<char>(char)
+_ZN7InheritC5IcEET_	Inherit::Inherit<char>(char)
+_ZN7InheritCI14TmplIiEIcEET_	Inherit::Tmpl<char>(char)
+_ZN7InheritCI24TmplIiEIcEET_	Inherit::Tmpl<char>(char)
+_ZN7InheritCI54TmplIiEIcEET_	Inherit::Tmpl<char>(char)
+_ZN7InheritD1Ev	Inherit::~Inherit()
+_ZN7InheritD2Ev	Inherit::~Inherit()
+_ZN7InheritD5Ev	Inherit::~Inherit()
+_ZN9__gnu_cxx11char_traitsIcE2eqERKcS3_	__gnu_cxx::char_traits<char>::eq(char const&, char const&)
+_ZN9__gnu_cxx11char_traitsIcE4copyEPcPKcm	__gnu_cxx::char_traits<char>::copy(char*, char const*, unsigned long)
+_ZN9__gnu_cxx11char_traitsIcE6lengthEPKc	__gnu_cxx::char_traits<char>::length(char const*)
+_ZNE	_ZNE
+_ZNH4Obj2IiE2meIRS0_EEvOT_i	void Obj2<int>::me<Obj2<int>&>(this Obj2<int>&, int)
+_ZNK1A1xMUlvE_clEv	A::x::{lambda()#1}::operator()() const
+_ZNK3OpseqEi	Ops::operator==(int) const
+_ZNK3OpsssEi	Ops::operator<=>(int) const
+_ZNK4ConvcvRT_IlEEv	Conv::operator long&<long>() const
+_ZNK4ConvcvbEv	Conv::operator bool() const
+_ZNK4ConvcviEv	Conv::operator int() const
+_ZNK4TmplIiE1mIcEEviT_	void Tmpl<int>::m<char>(int, char) const
+_ZNK6Member1aMUlvE_clEv	Member::a::{lambda()#1}::operator()() const
+_ZNKR1A1fEv	A::f() const &
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE11_M_is_localEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_is_local() const
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE13_M_local_dataEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_local_data() const
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE16_M_get_allocatorEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_get_allocator() const
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4sizeEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::size() const
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7_M_dataEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_data() const
+_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE8max_sizeEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::max_size() const
+_ZNKW3fooW3bar1P1mEi	P@foo.bar::m(int) const
+_ZNO1A1fEv	A::f() &&
+_ZNO4TmplIiE5Inner1oIlEEvT_	void Tmpl<int>::Inner::o<long>(long) &&
+_ZNSaC2Ev	std::allocator::allocator()
+_ZNSbIwSt11char_traitsIwESaIwEEC1Ev	std::basic_string<wchar_t, std::char_traits<wchar_t>, std::allocator<wchar_t> >::basic_string()
+_ZNSiD0Ev	std::basic_istream<char, std::char_traits<char> >::~basic_istream()
+_ZNSoC1B5cxx11Ev	std::basic_ostream<char, std::char_traits<char> >::basic_ostream[abi:cxx11]()
+_ZNSs6lengthEv	std::string::length()
+_ZNSsC1Ev	std::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string()
+_ZNSt11char_traitsIcE4copyEPcPKcm	std::char_traits<char>::copy(char*, char const*, unsigned long)
+_ZNSt11char_traitsIcE6assignERcRKc	std::char_traits<char>::assign(char&, char const&)
+_ZNSt11char_traitsIcE6lengthEPKc	std::char_traits<char>::length(char const*)
+_ZNSt15__new_allocatorIcE10deallocateEPcm	std::__new_allocator<char>::deallocate(char*, unsigned long)
+_ZNSt15__new_allocatorIcE8allocateEmPKv	std::__new_allocator<char>::allocate(unsigned long, void const*)
+_ZNSt19__ptr_traits_ptr_toIPKcS0_Lb0EE10pointer_toERS0_	std::__ptr_traits_ptr_to<char const*, char const, false>::pointer_to(char const&)
+_ZNSt19__ptr_traits_ptr_toIPccLb0EE10pointer_toERc	std::__ptr_traits_ptr_to<char*, char, false>::pointer_to(char&)
+_ZNSt3__16vectorIiNS_9allocatorIiEEE9push_backB8ne200100ERKi	std::__1::vector<int, std::__1::allocator<int> >::push_back[abi:ne200100](int const&)
+_ZNSt6vectorIiSaIiEE9push_backERKi	std::vector<int, std::allocator<int> >::push_back(int const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_destroyEm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_destroy(unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_dispose()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE11_M_capacityEm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_capacity(unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE11_S_allocateERS3_m	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_S_allocate(std::allocator<char>&, unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderC1EPcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::_Alloc_hider(char*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderC2EPcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::_Alloc_hider(char*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderC5EPcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::_Alloc_hider(char*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderD1Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::~_Alloc_hider()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderD2Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::~_Alloc_hider()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_Alloc_hiderD5Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_Alloc_hider::~_Alloc_hider()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tag	void std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE13_M_local_dataEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_local_data()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE13_M_set_lengthEm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_set_length(unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE13_S_copy_charsIPKcEEvPcT_S9_	void std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_S_copy_chars<char const*>(char*, char const*, char const*)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE16_M_get_allocatorEv	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_get_allocator()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7_M_dataEPc	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_data(char*)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7_S_copyEPcPKcm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_S_copy(char*, char const*, unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_createERmm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_create(unsigned long&, unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_lengthEm	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_length(unsigned long)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1IS3_EEPKcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string<std::allocator<char> >(char const*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2IS3_EEPKcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string<std::allocator<char> >(char const*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC5IS3_EEPKcRKS3_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::basic_string<std::allocator<char> >(char const*, std::allocator<char> const&)
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::~basic_string()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED2Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::~basic_string()
+_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED5Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::~basic_string()
+_ZNVK1A1fEv	A::f() const volatile
+_ZNW3fooW3bar1PC1Ev	P@foo.bar::P()
+_ZNW3fooW3bar1PC2Ev	P@foo.bar::P()
+_ZNW3fooW3bar1S1fEPS1_	S@foo.bar::f(S@foo.bar*)
+_ZNW3fooW3bar1S2In1gES0_1P	S@foo.bar::In::g(P@foo.bar)
+_ZNW3fooW3bar1SC1Ev	S@foo.bar::S()
+_ZNW3fooW3bar1SC2Ev	S@foo.bar::S()
+_ZNW3fooW3bar3BoxIS0_1SE3putES2_S2_	Box@foo.bar<S@foo.bar>::put(S@foo.bar, S@foo.bar)
+_ZNW3fooW3bar3BoxIS0_1SEC1Ev	Box@foo.bar<S@foo.bar>::Box()
+_ZNW3fooW3bar3BoxIS0_1SEC2Ev	Box@foo.bar<S@foo.bar>::Box()
+_ZNW3fooW3bar3BoxIS0_1SEC5Ev	Box@foo.bar<S@foo.bar>::Box()
+_ZNW3fooW3bar3BoxIiE3putEiS0_1S	Box@foo.bar<int>::put(int, S@foo.bar)
+_ZS_	_ZS_
+_ZSa	_ZSa
+_ZSaIcE	std::allocator<char>
+_ZSbIwE	std::basic_string<wchar_t>
+_ZSt	_ZSt
+_ZSt12construct_atIcJRKcEEPT_S3_DpOT0_	char* std::construct_at<char, char const&>(char*, char const&)
+_ZSt12construct_atIcJRKcEQaant20is_unbounded_array_vIT_ErqXgsnwcvPvLi0E_S2_pispcl7declvalIT0_EEEEEPS2_S5_DpOS4_	_ZSt12construct_atIcJRKcEQaant20is_unbounded_array_vIT_ErqXgsnwcvPvLi0E_S2_pispcl7declvalIT0_EEEEEPS2_S5_DpOS4_
+_ZSt17__throw_bad_allocv	std::__throw_bad_alloc()
+_ZSt19__throw_logic_errorPKc	std::__throw_logic_error(char const*)
+_ZSt20__throw_length_errorPKc	std::__throw_length_error(char const*)
+_ZSt21is_constant_evaluatedv	std::is_constant_evaluated()
+_ZSt28__throw_bad_array_new_lengthv	std::__throw_bad_array_new_length()
+_ZSt3minImERKT_S2_S2_	unsigned long const& std::min<unsigned long>(unsigned long const&, unsigned long const&)
+_ZSt9terminatev	std::terminate()
+_ZTA1S	template parameter object for S
+_ZTAXtl1SLi1EEE	template parameter object for S{1}
+_ZTC1D0_1B	construction vtable for B-in-D
+_ZTC1D16_2VB	construction vtable for VB-in-D
+_ZTF3foo	typeinfo fn for foo
+_ZTH1x	TLS init function for x
+_ZTH3tlsB5cxx11	TLS init function for tls[abi:cxx11]
+_ZTH4tls2B5cxx11	TLS init function for tls2[abi:cxx11]
+_ZTHN1A1xE	TLS init function for A::x
+_ZTI1A	typeinfo for A
+_ZTI1B	typeinfo for B
+_ZTI1D	typeinfo for D
+_ZTI2VB	typeinfo for VB
+_ZTIPKc	typeinfo for char const*
+_ZTIZ1fvEUlvE_	typeinfo for f()::{lambda()#1}
+_ZTIi	typeinfo for int
+_ZTS1A	typeinfo name for A
+_ZTS1B	typeinfo name for B
+_ZTS1D	typeinfo name for D
+_ZTS2VB	typeinfo name for VB
+_ZTSFivE	typeinfo name for int ()
+_ZTSN12_GLOBAL__N_11AE	typeinfo name for (anonymous namespace)::A
+_ZTT1D	VTT for D
+_ZTT2VB	VTT for VB
+_ZTTN1A1BE	VTT for A::B
+_ZTV1A	vtable for A
+_ZTV1B	vtable for B
+_ZTV1D	vtable for D
+_ZTV2VB	vtable for VB
+_ZTVN10__cxxabiv117__class_type_infoE	vtable for __cxxabiv1::__class_type_info
+_ZTVN10__cxxabiv121__vmi_class_type_infoE	vtable for __cxxabiv1::__vmi_class_type_info
+_ZTVSt9exception	vtable for std::exception
+_ZTVZ1fvE1A	vtable for f()::A
+_ZTW1x	TLS wrapper function for x
+_ZTW3tlsB5cxx11	TLS wrapper function for tls[abi:cxx11]
+_ZTW4tls2B5cxx11	TLS wrapper function for tls2[abi:cxx11]
+_ZTWN1A1xE	TLS wrapper function for A::x
+_ZTc	_ZTc
+_ZTch0_v0_n24_N1D5cloneEv	covariant return thunk to D::clone()
+_ZTcv0_n24_v0_n24_N1D5cloneEv	covariant return thunk to D::clone()
+_ZTcv0_n32_v0_n24_N1D5cloneEv	covariant return thunk to D::clone()
+_ZThn16_N1D1fEi	non-virtual thunk to D::f(int)
+_ZThn16_N1D1gEv	non-virtual thunk to D::g()
+_ZThn16_N1DD0Ev	non-virtual thunk to D::~D()
+_ZThn16_N1DD1Ev	non-virtual thunk to D::~D()
+_ZTv0_n12_v	_ZTv0_n12_v
+_ZTv0_n24_N1DD0Ev	virtual thunk to D::~D()
+_ZTv0_n24_N1DD1Ev	virtual thunk to D::~D()
+_ZTv0_n24_N2VBD0Ev	virtual thunk to VB::~VB()
+_ZTv0_n24_N2VBD1Ev	virtual thunk to VB::~VB()
+_ZTv0_n32_N1D1fEi	virtual thunk to D::f(int)
+_ZTv0_n40_N1D1fEi	virtual thunk to D::f(int)
+_ZTv0_n40_N2VB1fEi	virtual thunk to VB::f(int)
+_ZW3foo1fv	f@foo()
+_ZW3fooW3bar2ptIiET_S2_S0_1P	int pt@foo.bar<int>(int, P@foo.bar)
+_ZW3fooW3bar2ptIlET_S2_S0_1P	long pt@foo.bar<long>(long, P@foo.bar)
+_ZW3fooW3bar3funS0_1SS0_1Pi	fun@foo.bar(S@foo.bar, P@foo.bar, int)
+_ZW3fooW3bar4usesv	uses@foo.bar()
+_ZW3fooW3bar6hiddeni	hidden@foo.bar(int)
+_ZW3fooW3barplS0_1SS0_1P	operator+@foo.bar(S@foo.bar, P@foo.bar)
+_ZZ14_ZGIW3fooW3barE9__in_chrg	_ZGIW3fooW3bar::__in_chrg
+_ZZ1fvE1x.123	f()::x [clone .123]
+_ZZ3e22IiEDTcmcmcmcmcmcmcmcmcmcmaSfp_Li1EpLfp_Li1EmIfp_Li1EmLfp_Li1EdVfp_Li1ErMfp_Li1EaNfp_Li1EoRfp_Li1EeOfp_Li1ElSfp_Li1ErSfp_Li1EET_E1s	e22<int>(int)::s
+_ZZ3e23I3ObjMS0_iEDTcmpmfp_fp0_dsdefp_fp0_EPT_T0_E1s	e23<Obj, int Obj::*>(Obj*, int Obj::*)::s
+_ZZ3fooiiEd0_NKUlvE_clEv	foo(int, int)::{default arg#2}::{lambda()#1}::operator()() const
+_ZZ3fooiiEd_NKUlvE_clEv	foo(int, int)::{default arg#1}::{lambda()#1}::operator()() const
+_ZZ3foovE1x_0	foo()::x
+_ZZ3foovE1x__12_	foo()::x
+_ZZ3foovENKUlvE_clEv	foo()::{lambda()#1}::operator()() const
+_ZZ3foovEUlvE_	foo()::{lambda()#1}
+_ZZ3foovEs	foo()::string literal
+_ZZ3foovEs_0	foo()::string literal
+_ZZ6localsIPKcEiT_EN3Loc3getES1_	locals<char const*>(char const*)::Loc::get(char const*)
+_ZZ6localsIiEiT_EN3Loc3getEi	locals<int>(int)::Loc::get(int)
+_ZZ7classesvE7guarded	classes()::guarded
+_ZZ7countedvE1n	counted()::n
+_ZZ7countedvE1rB5cxx11	counted()::r[abi:cxx11]
+_ZZ7countedvENKUlvE_clEv	counted()::{lambda()#1}::operator()() const
+_ZZ7lambdasvENK3$_0clIiEEDaT_	auto lambdas()::$_0::operator()<int>(int) const
+_ZZ7lambdasvENK3$_1clIiEEDaT_	auto lambdas()::$_1::operator()<int>(int) const
+_ZZ7lambdasvENKUlT_E5_clIiEEDaS_	auto lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const
+_ZZ7lambdasvENKUlT_E6_clIiEEDaS_	auto lambdas()::{lambda(auto:1)#8}::operator()<int>(int) const
+_ZZ7lambdasvENKUlTyT_E0_clIiEEDaS_	auto lambdas()::{lambda<typename $T0>($T0)#2}::operator()<int>(int) const
+_ZZ7lambdasvENKUlTyT_E_clIiEEDaS_	auto lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const
+_ZZN6Member1mEiEd_NKUllE_clEl	Member::m(int)::{default arg#1}::{lambda(long)#1}::operator()(long) const
+_ZZNK4ConvcvRT_IlEEvE1t	Conv::operator long&<long>() const::t
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardC1EPS4_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::_Guard(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardC2EPS4_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::_Guard(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardC5EPS4_	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::_Guard(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >*)
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardD1Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::~_Guard()
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardD2Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::~_Guard()
+_ZZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE12_M_constructIPKcEEvT_S8_St20forward_iterator_tagEN6_GuardD5Ev	std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_construct<char const*>(char const*, char const*, std::forward_iterator_tag)::_Guard::~_Guard()
+_ZZZ6localsIPKcEiT_EN3Loc3getES1_E1k	locals<char const*>(char const*)::Loc::get(char const*)::k
+_ZZZ6localsIiEiT_EN3Loc3getEiE1k	locals<int>(int)::Loc::get(int)::k
+_ZZZ7countedvENKUlvE_clEvE1m	counted()::{lambda()#1}::operator()() const::m
+_ZZZ7lambdasvENK3$_0clIiEEDaT_E1l	lambdas()::$_0::operator()<int>(int) const::l
+_ZZZ7lambdasvENK3$_1clIiEEDaT_ENKUliS1_E_clIlEEDaiS1_	auto lambdas()::$_1::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const
+_ZZZ7lambdasvENKUlT_E5_clIiEEDaS_E1l	lambdas()::{lambda(auto:1)#7}::operator()<int>(int) const::l
+_ZZZ7lambdasvENKUlT_E6_clIiEEDaS_ENKUliS_E_clIlEEDaiS_	auto lambdas()::{lambda(auto:1)#8}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const
+_ZZZ7lambdasvENKUlTyT_E0_clIiEEDaS_ENKUliS_E_clIlEEDaiS_	auto lambdas()::{lambda<typename $T0>($T0)#2}::operator()<int>(int) const::{lambda(int, auto:1)#1}::operator()<long>(int, long) const
+_ZZZ7lambdasvENKUlTyT_E_clIiEEDaS_E1l	lambdas()::{lambda<typename $T0>($T0)#1}::operator()<int>(int) const::l
+_ZdlPv	operator delete(void*)
+_ZdlPvS_	operator delete(void*, void*)
+_ZdlPvm	operator delete(void*, unsigned long)
+_Zli2_tIJLc51ELc52EEEiv	int operator"" _t<(char)51, (char)52>()
+_Zli3_kmy	operator"" _km(unsigned long long)
+_ZlsRSoRK1A	operator<<(std::ostream&, A const&)
+_Znwm	operator new(unsigned long)
+_ZnwmPv	operator new(unsigned long, void*)
+_Zv23fooi	_Zv23fooi

@@ -75,7 +75,7 @@ func:takes_value = bool(string:name) pure never fails {
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("g EL demangle no-demangle no-ld-generated-unwind-info", name) ||
+    pass raw one_of("g EL no-ld-generated-unwind-info", name) ||
          raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
@@ -342,6 +342,12 @@ func:apply_unresolved = Applied(Session->:s, string:v) never fails {
     s.opts.undefined = is (in_objects) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
     s.opts.shlib_undefined = is (in_libs) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
     pass Applied.Yes;
+};
+
+func:apply_demangle = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "none")) { s.opts.demangle = false; pass Applied.Yes; }
+    if (raw one_of("auto gnu-v3", v)) { s.opts.demangle = true; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("--demangle=", v));
 };
 
 func:apply_compression = Applied(Session->:s, string:v) never fails {
@@ -662,6 +668,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-warn-execstack")) { s.opts.warn_execstack = false; pass Applied.Yes; }
 
     // What it tells about itself and the link.
+    if (raw str_eq(name, "demangle")) { s.opts.demangle = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-demangle")) { s.opts.demangle = false; pass Applied.Yes; }
     if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
     if (raw one_of("M print-map", name)) { s.opts.map_file = "-"; pass Applied.Yes; }
     if (raw one_of("t trace", name)) { s.opts.trace = true; pass Applied.Yes; }
@@ -681,7 +689,8 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
         s.opts.json_diag_file = raw str_copy(v);
         pass Applied.Yes;
     }
-    if (raw one_of("threads color-diagnostics demangle sort-common", name)) { pass Applied.Yes; }
+    if (raw str_eq(name, "demangle")) { pass raw apply_demangle(s, v); }
+    if (raw one_of("threads color-diagnostics sort-common", name)) { pass Applied.Yes; }
     pass Applied.No;
 };
 

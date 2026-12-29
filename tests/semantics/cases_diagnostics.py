@@ -8,7 +8,7 @@ import json
 import os
 import struct
 
-from harness import DT_NEEDED, LLVM_BIN, case, expect, expect_in, expect_not_in, Failed
+from harness import DT_NEEDED, LLVM_BIN, STT_OBJECT, case, expect, expect_in, expect_not_in, Failed
 
 # Offsets of the fields of a section header.
 TYPE, FLAGS, ADDR, OFFSET, SIZE, LINK, INFO, ALIGN, ENTSIZE = 4, 8, 16, 24, 32, 40, 44, 48, 56
@@ -295,6 +295,15 @@ def damaged_symbol_table(t):
     """A symbol table whose entries have the wrong size."""
     a = t.obj("a.c", MAIN)
     refuses(t, "NPKLD-ELF-008", damage(t, a, ".symtab", ENTSIZE, 23), "-e", "main")
+
+
+@case
+def local_common_symbol(t):
+    """A common symbol that is local couldn't be joined with others."""
+    a = t.obj("a.c", "int both; " + MAIN, "-fcommon")
+    number = [y["name"] for y in t.elf(a).symbols()].index("both")
+    refuses(t, "NPKLD-ELF-008", damage(t, a, ".symtab", at=24 * number + 4, value=STT_OBJECT, fmt="<B"), "-e", "main",
+            also="common symbol that is local")
 
 
 CALL = "int f(void); int main(void) { return f(); } int g(void) { return 0; }"

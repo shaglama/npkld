@@ -350,6 +350,21 @@ def versions_of_a_joined_object(t):
         expect(t.versioned_names("lib.so"), {"f@V1", "f@@V2", "user@@V1", "g@G1"}, "names")
 
 
+@case(differs={"bfd": "calls the second name a duplicate, except with -r"})
+def two_names_for_one_place(t):
+    """.symver f, f@@V1 gives the symbol a second name and leaves the first: that's no contradiction."""
+    t.file("v.map", "V1 { global: *; };")
+    for bind in (".weak", ".globl"):
+        a = t.obj("a.s", f"{bind} f\n.globl user\n.symver f, f@@V1\nf: ret\nuser: call f@plt\n ret\n")
+        t.ld("j.o", a, "-r")
+        for o in (a, "j.o"):
+            t.ld("p", o, "-e", "user")
+            t.ld("lib.so", o, "-shared", "--version-script=v.map")
+            expect(t.versioned_names("lib.so"), {"f@@V1", "user@@V1"}, f"exports with {bind} from {o}")
+    other = t.obj("b.s", ".globl f\nnop\nf: ret\n")
+    t.refused(t.ld_try("-o", "p", a, other, "-e", "user"), "NPKLD-SYM-001", "f")
+
+
 @case
 def symbols_made_for_a_joined_object(t):
     """--defsym and --wrap work as in a program, and the last link sees the result."""

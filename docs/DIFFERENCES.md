@@ -74,6 +74,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.
+- An object that keeps the name `foo` beside `foo@@V`, as `.symver foo, foo@@V` alone does, links as with ld.lld. For GNU ld that's a duplicate, except with `-r`.
 - A version script that declares a version twice is refused, as by GNU ld. ld.lld writes the version twice, and the loader only finds the first.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).
 

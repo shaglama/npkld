@@ -28,7 +28,7 @@ Rows are what's there, columns what comes.
 | **common** | keep | keep | keep | merge: larger size, larger alignment | take |
 | **strong** | keep | keep | keep | keep | error `NPKLD-SYM-001`, with both places |
 
-- Two strong definitions that give the name the same number (`SHN_ABS`) agree, and are no error. `-z muldefs` and `--allow-multiple-definition` keep the first of any two.
+- Two strong definitions agree, and are no error, if they give the name the same number (`SHN_ABS`), or the same place in one section: `.symver foo, foo@@V` leaves `foo` in the object as well. The version is kept, whichever name comes first. `-z muldefs` and `--allow-multiple-definition` keep the first of any two.
 - If a common symbol and an object of a library meet, the common one has the larger of both sizes, whichever came first: the library may have been built from the same `int buffer[];`.
 - A symbol whose visibility isn't the default is never bound to a library.
 - `--defsym` and the assignments of a linker script replace every definition. Only `PROVIDE` keeps back.

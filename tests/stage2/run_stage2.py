@@ -2,16 +2,18 @@
 """Stage 2 Gate Runner: AT-08, AT-09, AT-10, AT-11, AT-23 (plan doc 05 section 3)."""
 import itertools
 import os
-import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NPKLD = Path(os.environ.get("NPKLD", str(ROOT / "build/npkld")))
+sys.path.insert(0, str(ROOT / "tests"))
+import tool_paths  # noqa: E402
+
+NPKLD = Path(tool_paths.NPKLD)
 AS_NEEDED_BIN = ROOT / "build/test_as_needed"
-LLVM_BIN = Path(os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin"))
+LLVM_BIN = Path(tool_paths.LLVM_BIN)
 CLANG = LLVM_BIN / "clang"
 LLD = LLVM_BIN / "ld.lld"
 AR = LLVM_BIN / "llvm-ar"

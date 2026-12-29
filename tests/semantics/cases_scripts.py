@@ -3,7 +3,7 @@
 import subprocess
 
 from harness import (LINKERS, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
-                     SHF_WRITE, SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in, expect_not_in)
+                     SHF_WRITE, SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in)
 
 SHT_PROGBITS, SHT_NOTE, SHT_NOBITS = 1, 7, 8
 # What a dynamic program needs, for scripts with a layout of their own.

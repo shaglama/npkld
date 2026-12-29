@@ -5,13 +5,12 @@ GDB debug-info line/variable check, and dlopen() TLS models (doc 04 §3, WP-38).
 import os
 import pathlib
 import subprocess
-import sys
 import tempfile
 
+from tool_paths import LLVM_BIN, NPKLD
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NPKLD = str(ROOT / "build/npkld")
 AUDIT = str(ROOT / "tests/elf_audit.py")
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 CC = os.path.join(LLVM_BIN, "clang")
 CXX = os.path.join(LLVM_BIN, "clang++")
 

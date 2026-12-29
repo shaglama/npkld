@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Stage 1 Gate Runner: AT-03, AT-04, AT-05, AT-06, AT-07 (plan doc 05 section 3)."""
-import json
-import os
 import struct
 import subprocess
 import sys
@@ -9,12 +7,14 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NPKLD = ROOT / "build/npkld"
 UNITS = ROOT / "build/test_stage1_units"
-LLVM_BIN = Path(os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin"))
 
 sys.path.insert(0, str(ROOT / "tests"))
+import tool_paths  # noqa: E402
 from tool_paths import python_with_jsonschema  # noqa: E402
+
+NPKLD = Path(tool_paths.NPKLD)
+LLVM_BIN = Path(tool_paths.LLVM_BIN)
 
 
 def run(cmd, check=True, cwd=None):

@@ -16,10 +16,10 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from elf_audit import ElfFile  # noqa: E402
+from tool_paths import LLVM_BIN, NPKLD  # noqa: E402
 
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 LINKERS = {
-    "npkld": os.path.abspath(os.environ.get("NPKLD", str(ROOT / "build/npkld"))),
+    "npkld": NPKLD,
     "lld": os.path.join(LLVM_BIN, "ld.lld"),
     "bfd": shutil.which("ld.bfd") or "/usr/bin/ld",
 }

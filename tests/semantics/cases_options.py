@@ -3,8 +3,8 @@
 import os
 import stat
 
-from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_TLS,
-                     SHN_ABS, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL, case, expect, expect_in, expect_not_in)
+from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_X, PT_LOAD, STB_GLOBAL,
+                     STB_GNU_UNIQUE, case, expect, expect_in, expect_not_in)
 
 PT_DYNAMIC, PT_INTERP, PT_NOTE, PT_GNU_STACK, PT_GNU_EH_FRAME = 2, 3, 4, 0x6474E551, 0x6474E550
 DT_INIT, DT_FINI, DT_FLAGS, DT_FLAGS_1, DT_GNU_HASH = 12, 13, 30, 0x6FFFFFFB, 0x6FFFFEF5

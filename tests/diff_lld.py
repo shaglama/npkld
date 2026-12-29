@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
-"""AT-24: 5,000 seeded differential link jobs comparing npkld against ld.lld 20.1.8 (doc 04 §3)."""
+"""AT-24: 5,000 seeded differential link jobs comparing npkld against ld.lld 20.1.8 (doc 04 §3).
+
+    diff_lld.py [--first N] [--count N] [--workers N] [--keep]
+
+The jobs are numbered, and a number always gives the same one. With --keep the inputs stay,
+and the command of a job that fails can be repeated.
+"""
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import os
 import pathlib
 import random
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 
+from tool_paths import LLVM_BIN, NPKLD
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NPKLD = str(ROOT / "build/npkld")
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 CC = os.path.join(LLVM_BIN, "clang")
 LLD = os.path.join(LLVM_BIN, "ld.lld")
 AR = os.path.join(LLVM_BIN, "llvm-ar")
@@ -236,6 +244,10 @@ def make_job(idx: int, pool: dict) -> dict:
     }
 
 
+def link_arguments(job: dict) -> list:
+    return job["flags"] + job["head"] + job["objs"] + job["tail"]
+
+
 def run_batch(args_tuple):
     batch_jobs, work_base = args_tuple
     pid = os.getpid()
@@ -247,7 +259,7 @@ def run_batch(args_tuple):
     passed = 0
     failures = []
     for job in batch_jobs:
-        common = job["flags"] + job["head"] + job["objs"] + job["tail"]
+        common = link_arguments(job)
         r_npk = subprocess.run([NPKLD, "-o", out_npk] + common, capture_output=True, text=True)
         r_lld = subprocess.run([LLD, "-o", out_lld] + common, capture_output=True, text=True)
 
@@ -281,20 +293,22 @@ def run_batch(args_tuple):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--first", type=int, default=0, help="the number of the first job")
     ap.add_argument("--count", type=int, default=5000)
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 4))
+    ap.add_argument("--keep", action="store_true", help="keep the directory with the inputs")
     args = ap.parse_args()
 
-    with tempfile.TemporaryDirectory() as tmp:
-        td = pathlib.Path(tmp)
+    td = pathlib.Path(tempfile.mkdtemp())
+    try:
         pool_dir = td / "pool"
         pool_dir.mkdir()
         work_dir = td / "work"
         work_dir.mkdir()
 
         pool = build_pool(pool_dir)
-        jobs = [make_job(i, pool) for i in range(args.count)]
+        jobs = [make_job(i, pool) for i in range(args.first, args.first + args.count)]
         chunk = max(1, (len(jobs) + args.workers - 1) // args.workers)
         batches = [(jobs[i:i + chunk], str(work_dir)) for i in range(0, len(jobs), chunk)]
 
@@ -307,10 +321,18 @@ def main():
 
         if all_fail:
             print(f"AT-24 FAIL: {len(all_fail)}/{args.count} failed; first 10:", file=sys.stderr)
+            by_number = {job["idx"]: job for job in jobs}
             for item in all_fail[:10]:
                 print(" ", item, file=sys.stderr)
+                if args.keep:
+                    print("   ", shlex.join([NPKLD, *link_arguments(by_number[item[0]])]), file=sys.stderr)
             sys.exit(1)
         print(f"AT-24 pass: {total_pass}/{args.count} seeded differential link+run jobs match generator & ld.lld 20.1.8 (0 failures)")
+    finally:
+        if args.keep:
+            print(f"the inputs are in {td}")
+        else:
+            shutil.rmtree(td, ignore_errors=True)
 
 
 if __name__ == "__main__":

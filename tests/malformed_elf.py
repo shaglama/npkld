@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """AT-25: Directed + seeded damaged-input robustness suite (doc 04 §3).
 
+    malformed_elf.py [--first N] [--count N] [--workers N]
+
+The damaged inputs are numbered, and a number always gives the same one. Those that npkld
+fails on are kept in build/malformed.
+
 Every damaged input runs with bounded time and output size:
   - exit 1 MUST emit an NPKLD-* diagnostic on stderr
   - exit 0 is allowed ONLY if elf_audit.py passes on the output (a linker script may
@@ -20,13 +25,12 @@ import subprocess
 import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-NPKLD = str(ROOT / "build/npkld")
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
-CC = os.path.join(LLVM_BIN, "clang")
-
-sys.path.insert(0, str(ROOT / "tests"))
 import elf_audit
+from tool_paths import LLVM_BIN, NPKLD
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+CC = os.path.join(LLVM_BIN, "clang")
+KEPT = ROOT / "build/malformed"
 
 
 # Something of everything that an object can ask of a linker.
@@ -203,99 +207,100 @@ _start:
     return directed, seeds
 
 
+def damaged(seeds: list, number: int) -> tuple:
+    """The damaged input of this number, and whether it's linked with -static."""
+    rng = random.Random(0xA7250000 + number)
+    base = bytearray(rng.choice(seeds))
+    op = rng.randint(0, 5)
+    if op == 0 and len(base) > 4:
+        # Flip 1..4 random bytes
+        for _ in range(rng.randint(1, 4)):
+            pos = rng.randrange(len(base))
+            base[pos] ^= (1 << rng.randrange(8))
+    elif op == 1 and len(base) > 8:
+        # Truncate at random point
+        base = base[:rng.randrange(1, len(base))]
+    elif op == 2 and len(base) > 16:
+        # Overwrite a 2/4/8-byte field with 0xFF..FF or 0
+        pos = rng.randrange(0, len(base) - 8)
+        val = rng.choice([0, 0xFFFF, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFFFFFFFFFF])
+        struct.pack_into("<Q", base, pos, val)
+    elif op == 3:
+        # Random garbage bytes with ELF or ar header prefix
+        prefix = rng.choice([b"\x7fELF\x02\x01\x01\x00", b"!<arch>\n", b"!<thin>\n", b"GROUP ( ", b""])
+        base = bytearray(prefix + rng.randbytes(rng.randint(0, 128)))
+    elif op == 4 and len(base) > 8:
+        # Zero out a slice
+        lo = rng.randrange(len(base))
+        hi = min(len(base), lo + rng.randint(1, 32))
+        for p in range(lo, hi):
+            base[p] = 0
+    else:
+        # Splice two seeds
+        other = rng.choice(seeds)
+        cut1 = rng.randrange(len(base) + 1)
+        cut2 = rng.randrange(len(other) + 1)
+        base = bytearray(base[:cut1] + other[cut2:])
+    # -static doesn't look into shared libraries.
+    return bytes(base), rng.random() < 0.5
+
+
+def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path: pathlib.Path) -> str:
+    """What is wrong with how npkld took this input, or "" if nothing is."""
+    if r.returncode == 1:
+        return "" if b"NPKLD-" in r.stderr else f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}"
+    if r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr:
+        return ""
+    if r.returncode != 0:
+        return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
+    if data[:7] not in (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>"):
+        return ""
+    try:
+        dynamic = elf_audit.ElfFile(out_path.read_bytes(), "").section_by_name(".dynamic")
+        rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", ["-static"] * static, [])
+    except Exception as exc:
+        return f"exit 0 unreadable ELF: {exc}"
+    bad = [c for c in rep["checks"] if c["result"] == "Failed"]
+    if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
+        bad = [c for c in bad if c["name"] != "UnwindTable"]
+    return f"exit 0 failed audit: {bad}" if bad else ""
+
+
 def run_worker(args_tuple):
-    worker_id, start_i, count, seeds, work_base, corpus = args_tuple
+    first, count, seeds, work_base, corpus = args_tuple
     limit = 256 << 20
     resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-    rng = random.Random(0xA7250000 + worker_id)
-    wdir = pathlib.Path(work_base) / f"w_{worker_id}"
+    wdir = pathlib.Path(work_base) / f"w_{first}"
     wdir.mkdir(parents=True, exist_ok=True)
     in_path = wdir / "fuzz_in"
     out_path = wdir / "fuzz_out"
 
-    ok_exit1 = 0
-    ok_exit0 = 0
+    linked = 0
     failures = []
-
-    for k in range(count):
-        base = bytearray(rng.choice(seeds))
-        if not base:
-            base = bytearray(os.urandom(16))
-        op = rng.randint(0, 5)
-        if op == 0 and len(base) > 4:
-            # Flip 1..4 random bytes
-            for _ in range(rng.randint(1, 4)):
-                pos = rng.randrange(len(base))
-                base[pos] ^= (1 << rng.randrange(8))
-        elif op == 1 and len(base) > 8:
-            # Truncate at random point
-            base = base[:rng.randrange(1, len(base))]
-        elif op == 2 and len(base) > 16:
-            # Overwrite a 2/4/8-byte field with 0xFF..FF or 0
-            pos = rng.randrange(0, len(base) - 8)
-            val = rng.choice([0, 0xFFFF, 0xFFFFFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFFFFFFFFFF])
-            struct.pack_into("<Q", base, pos, val)
-        elif op == 3:
-            # Random garbage bytes with ELF or ar header prefix
-            prefix = rng.choice([b"\x7fELF\x02\x01\x01\x00", b"!<arch>\n", b"!<thin>\n", b"GROUP ( ", b""])
-            base = bytearray(prefix + rng.randbytes(rng.randint(0, 128)))
-        elif op == 4 and len(base) > 8:
-            # Zero out a slice
-            lo = rng.randrange(len(base))
-            hi = min(len(base), lo + rng.randint(1, 32))
-            for p in range(lo, hi):
-                base[p] = 0
-        else:
-            # Splice two seeds
-            other = rng.choice(seeds)
-            cut1 = rng.randrange(len(base) + 1)
-            cut2 = rng.randrange(len(other) + 1)
-            base = bytearray(base[:cut1] + other[cut2:])
-
-        in_path.write_bytes(base)
-        # -static doesn't look into shared libraries.
-        static = ["-static"] if rng.random() < 0.5 else []
+    for number in range(first, first + count):
+        data, static = damaged(seeds, number)
+        in_path.write_bytes(data)
+        command = [NPKLD, *["-static"] * static, "-o", str(out_path), str(in_path)]
         try:
             # Scripts find other files from the corpus. A file that gets too long is an
             # error and not a signal, as in Python itself.
-            r = subprocess.run([NPKLD, *static, "-o", str(out_path), str(in_path)], cwd=corpus,
-                               capture_output=True, timeout=10, restore_signals=False)
+            r = subprocess.run(command, cwd=corpus, capture_output=True, timeout=10, restore_signals=False)
+            why = verdict(r, data, static, out_path)
+            linked += r.returncode == 0
         except subprocess.TimeoutExpired:
-            failures.append((start_i + k, "TIMEOUT", base[:64].hex()))
-            continue
-
-        if r.returncode == 1:
-            if b"NPKLD-" not in r.stderr:
-                failures.append((start_i + k, f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}", base[:64].hex()))
-            else:
-                ok_exit1 += 1
-        elif r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr:
-            ok_exit1 += 1
-        elif r.returncode == 0 and base[:7] not in (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>"):
-            ok_exit0 += 1
-        elif r.returncode == 0:
-            # Exit 0 allowed ONLY if elf_audit.py passes!
-            try:
-                dynamic = elf_audit.ElfFile(out_path.read_bytes(), "").section_by_name(".dynamic")
-                rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", static, [])
-                bad = [c for c in rep["checks"] if c["result"] == "Failed"]
-                if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
-                    bad = [c for c in bad if c["name"] != "UnwindTable"]
-                if bad:
-                    failures.append((start_i + k, f"exit 0 failed audit: {bad}", base[:64].hex()))
-                else:
-                    ok_exit0 += 1
-            except Exception as exc:
-                failures.append((start_i + k, f"exit 0 unreadable ELF: {exc}", base[:64].hex()))
-        else:
-            failures.append((start_i + k, f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}", base[:64].hex()))
+            why = "TIMEOUT"
+        if why:
+            KEPT.mkdir(parents=True, exist_ok=True)
+            (KEPT / str(number)).write_bytes(data)
+            failures.append(f"number {number}{', -static' * static}: {why}")
             if len(failures) >= 5:
                 break
-    return ok_exit1, ok_exit0, failures
+    return linked, failures
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--first", type=int, default=0, help="the number of the first damaged input")
     ap.add_argument("--count", type=int, default=100000)
     ap.add_argument("--workers", type=int, default=min(16, os.cpu_count() or 4))
     args = ap.parse_args()
@@ -325,31 +330,24 @@ def main():
             dir_pass += 1
 
         # 2. Run seeded fuzz mutations across workers!
-        per = args.count // args.workers
-        rem = args.count % args.workers
-        tasks = []
-        off = 0
-        for wi in range(args.workers):
-            c = per + (1 if wi < rem else 0)
-            tasks.append((wi, off, c, seeds, str(wdir), str(cdir)))
-            off += c
-
-        tot_e1 = 0
-        tot_e0 = 0
+        share = max(1, (args.count + args.workers - 1) // args.workers)
+        stop = args.first + args.count
+        tasks = [(n, min(share, stop - n), seeds, str(wdir), str(cdir)) for n in range(args.first, stop, share)]
+        linked = 0
         all_fail = []
         with ProcessPoolExecutor(max_workers=args.workers) as ex:
-            for e1, e0, fl in ex.map(run_worker, tasks):
-                tot_e1 += e1
-                tot_e0 += e0
+            for ok, fl in ex.map(run_worker, tasks):
+                linked += ok
                 all_fail.extend(fl)
 
         if all_fail:
-            print(f"AT-25 FAIL: {len(all_fail)} failures out of {args.count}; first 10:", file=sys.stderr)
+            print(f"AT-25 FAIL: {len(all_fail)} or more of {args.count}, kept in {KEPT}; first 10:", file=sys.stderr)
             for item in all_fail[:10]:
                 print(" ", item, file=sys.stderr)
             sys.exit(1)
 
-        print(f"AT-25 pass: {dir_pass} directed + {args.count} seeded damaged inputs (exit1+diag={tot_e1}, exit0+audited={tot_e0}, 0 defects/signals/timeouts)")
+        print(f"AT-25 pass: {dir_pass} directed + {args.count} seeded damaged inputs, from number {args.first} "
+              f"({linked} linked all the same, 0 defects/signals/timeouts)")
 
 
 if __name__ == "__main__":

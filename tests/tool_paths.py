@@ -1,12 +1,18 @@
-"""Where the tests find what isn't part of the repository. docs/TESTING.md lists the
-environment variables; without them these places are tried."""
+"""What the tests test, and where they find what isn't part of the repository.
+docs/TESTING.md lists the environment variables; without them these places are tried."""
 
 import importlib.util
 import os
 import pathlib
 import sys
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 HOME = pathlib.Path.home()
+
+# The linker under test.
+NPKLD = os.path.abspath(os.environ.get("NPKLD", ROOT / "build/npkld"))
+# clang, ld.lld and the others.
+LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 
 # A musl that isn't installed system-wide: usr/lib/x86_64-linux-musl and
 # usr/include/x86_64-linux-musl are looked up below it.

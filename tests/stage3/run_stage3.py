@@ -3,15 +3,15 @@
 
 import os
 import pathlib
-import struct
 import subprocess
 import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-NPKLD = str(ROOT / "build/npkld")
+sys.path.insert(0, str(ROOT / "tests"))
+from tool_paths import LLVM_BIN, NPKLD  # noqa: E402
+
 AUDIT = str(ROOT / "tests/elf_audit.py")
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 CC = os.path.join(LLVM_BIN, "clang")
 CXX = os.path.join(LLVM_BIN, "clang++")
 
@@ -371,7 +371,6 @@ _start:
     assert r.returncode == 0, f"layout1 link failed: {r.stderr}"
     audit(d / "l1", "StaticPie")
     # Inspect segments directly with ElfFile from elf_audit
-    sys.path.insert(0, str(ROOT / "tests"))
     import elf_audit
     e1 = elf_audit.ElfFile((d / "l1").read_bytes(), str(d / "l1"))
     loads = [p for p in e1.phdrs if p["p_type"] == elf_audit.PT_LOAD]

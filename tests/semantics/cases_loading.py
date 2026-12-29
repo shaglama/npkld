@@ -2,7 +2,7 @@
 
 import struct
 
-from harness import PT_TLS, STT_TLS, STV_HIDDEN, case, expect, expect_in, expect_not_in
+from harness import STT_TLS, case, expect, expect_in, expect_not_in
 
 R_X86_64_RELATIVE, R_X86_64_DTPMOD64, R_X86_64_TPOFF64, R_X86_64_TLSDESC = 8, 16, 18, 36
 DT_HASH, DT_RELASZ, DT_FLAGS, DT_RELRSZ, DT_RELR, DT_RELRENT, DT_GNU_HASH = 4, 8, 30, 35, 36, 37, 0x6FFFFEF5

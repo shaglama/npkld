@@ -21,13 +21,12 @@ import sys
 import tempfile
 import zlib
 
+from tool_paths import NPKLD
+
 try:
     from compression import zstd
 except ImportError:
     zstd = None  # it came with Python 3.14
-
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-NPKLD = os.path.abspath(os.environ.get("NPKLD", str(ROOT / "build/npkld")))
 
 SHF_ALLOC, SHF_EXECINSTR, SHF_COMPRESSED = 2, 4, 0x800
 SECTIONS = 60

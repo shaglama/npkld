@@ -1,23 +1,19 @@
 #!/usr/bin/env python3
 """AT-21: Reproducibility, --build-id=fast/sha1/sha256/0xHEX, and -Map verification (doc 04 §3)."""
 
-import hashlib
 import os
 import pathlib
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-NPKLD = str(ROOT / "build/npkld")
-AUDIT = str(ROOT / "tests/elf_audit.py")
-LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
-CC = os.path.join(LLVM_BIN, "clang")
-
-sys.path.insert(0, str(ROOT / "tests"))
 import elf_audit
+from tool_paths import LLVM_BIN, NPKLD
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+AUDIT = str(ROOT / "tests/elf_audit.py")
+CC = os.path.join(LLVM_BIN, "clang")
 
 
 def crt(name: str) -> str:

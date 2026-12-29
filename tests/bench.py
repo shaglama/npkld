@@ -1,10 +1,13 @@
 """How fast npkld links, next to ld.lld and GNU ld. docs/PERFORMANCE.md has results.
 
-    python3 tests/bench.py [--rounds N] [hello] [llvm]
+    python3 tests/bench.py [--rounds N] [hello] [llvm] [debug]
 
 `hello` is a C program with the shared glibc. `llvm` is a program with LLVM's X86 back
 end and optimizer from its static libraries (llvm-20-dev on Debian and Ubuntu), about
 1200 objects and 57 MB of output; it is left out if they aren't beside $LLVM_BIN.
+`debug` is made of 200 C files, compiled with -g3, and is linked three times: with debug
+sections as they are, compressed with zlib, and with Zstandard. To compile them takes half
+a minute.
 
 The linkers take turns, so that whatever else the machine does slows all of them down
 alike. The table has the median of the times and the peak memory. $NPKLD is the npkld to
@@ -15,6 +18,7 @@ import argparse
 import glob
 import os
 import pathlib
+import random
 import shlex
 import shutil
 import statistics
@@ -22,6 +26,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from tool_paths import LLVM_BIN, NPKLD
 
@@ -44,6 +49,39 @@ LLVM = "\n".join([
     "    }",
     '    puts(context ? "it runs" : "no context"); return 0;',
     "}"])
+
+
+def debug_source(number):
+    """One of the files of `debug`: 400 types, and a function for each."""
+    numbers = random.Random(number)
+    lines = [f"#include <{name}.h>" for name in
+             ("stdio", "stdlib", "string", "math", "pthread", "signal", "sys/socket")]
+    for k in range(400):
+        name = f"{number}_{k}"
+        lines += [
+            f"struct s{name} {{ int a{k}; long b{k}[{numbers.randrange(1, 99)}]; struct s{name} *next; }};",
+            f"int f{name}(struct s{name} *p, int n) {{",
+            f"    int t = {numbers.randrange(9999)};",
+            f"    for (int j = 0; j < n; j++) t += p->a{k} * j ^ (int)p->b{k}[0];",
+            f"    if (p->next) t += f{name}(p->next, n - 1);",
+            "    return t;", "}"]
+    return "\n".join(lines) + "\n"
+
+
+def debug_objects(folder):
+    """The objects of `debug`, by how their debug sections are compressed."""
+    kinds = {kind: [f"{kind}{i}.o" for i in range(200)] for kind in ("none", "zlib", "zstd")}
+
+    def make(i):
+        (folder / f"part{i}.c").write_text(debug_source(i))
+        subprocess.run(["gcc", "-O1", "-g3", "-fPIE", "-c", f"part{i}.c", "-o", kinds["none"][i]],
+                       cwd=folder, check=True)
+        for kind in ("zlib", "zstd"):
+            subprocess.run(["objcopy", f"--compress-debug-sections={kind}", kinds["none"][i], kinds[kind][i]],
+                           cwd=folder, check=True)
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(make, range(200)))
+    return kinds
 
 
 def link_arguments(folder, name, source, libs=()):
@@ -92,10 +130,11 @@ def measure(name, args, linkers, rounds, folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rounds", type=int, default=7, help="how often each linker links the large program")
-    parser.add_argument("links", nargs="*", metavar="LINK", help="hello or llvm; both without this")
+    parser.add_argument("--rounds", type=int, default=7, help="how often each linker links the large programs")
+    parser.add_argument("links", nargs="*", metavar="LINK", help="hello, llvm or debug; all without this")
     options = parser.parse_args()
-    unknown = set(options.links) - {"hello", "llvm"}
+    links = options.links or ["hello", "llvm", "debug"]
+    unknown = set(links) - {"hello", "llvm", "debug"}
     if unknown:
         parser.error(f"unknown link: {', '.join(unknown)}")
 
@@ -110,16 +149,20 @@ def main():
 
     with tempfile.TemporaryDirectory() as name:
         folder = pathlib.Path(name)
-        if "hello" in options.links or not options.links:
+        if "hello" in links:
             measure("hello", link_arguments(folder, "hello", HELLO), linkers, options.rounds * 6, folder)
-        if "llvm" in options.links or not options.links:
+        if "llvm" in links:
             libs = sorted(glob.glob(str(LLVM_BIN.parent / "lib/libLLVM*.a")))
-            if not libs:
+            if libs:
+                args = link_arguments(folder, "llvm", LLVM, [
+                    "-Wl,--start-group", *libs, "-Wl,--end-group", "-lstdc++", "-lm", "-lz", "-lzstd", "-lxml2"])
+                measure("llvm", args, linkers, options.rounds, folder)
+            else:
                 print("the link `llvm` is left out: there are no static libraries of LLVM", file=sys.stderr)
-                return
-            args = link_arguments(folder, "llvm", LLVM, [
-                "-Wl,--start-group", *libs, "-Wl,--end-group", "-lstdc++", "-lm", "-lz", "-lzstd", "-lxml2"])
-            measure("llvm", args, linkers, options.rounds, folder)
+        if "debug" in links:
+            for kind, objects in debug_objects(folder).items():
+                name = "debug" if kind == "none" else f"debug-{kind}"
+                measure(name, link_arguments(folder, name, HELLO, objects), linkers, options.rounds, folder)
 
 
 if __name__ == "__main__":

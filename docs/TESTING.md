@@ -1,0 +1,132 @@
+# Testing npkld
+
+- [Running the tests](#running-the-tests)
+- [What the tests need](#what-the-tests-need)
+- [The gates](#the-gates)
+- [Writing a case](#writing-a-case)
+- [When something fails](#when-something-fails)
+- [Measuring](#measuring)
+
+## Running the tests
+
+```bash
+scripts/verify_all.sh --quick     # nearly everything, in about two minutes
+scripts/verify_all.sh             # everything, with more random inputs: about five minutes
+```
+
+These times are those of a machine with 16 processors. Both commands build npkld first, at `-O0` and at `-O2`. Then the *gates* run side by side, and a table says which of them passed. What a gate printed is in `build/verify/GATE.log`.
+
+| Command | What it does |
+| --- | --- |
+| `scripts/verify_all.sh semantics stage4` | runs only these gates |
+| `scripts/verify_all.sh --skip nikos` | runs all others |
+| `scripts/verify_all.sh --list` | names the gates |
+| `JOBS=4 scripts/verify_all.sh` | runs four at a time instead of one for each processor |
+| `python3 tests/semantics/run_semantics.py weak` | runs only the small links whose name contains "weak", which takes a second |
+
+While you work on something, the last one is the quickest check. Run `--quick` before a commit and all of it before a release.
+
+## What the tests need
+
+They were written for Ubuntu on x86-64. The outputs are compared with those of particular versions of other tools, so the versions count: `tests/tools.toml` names them, with their checksums, and [PINS.md](PINS.md) explains them.
+
+| What | Needed for | Variable, and where it's looked for without it |
+| --- | --- | --- |
+| LLVM 20.1.8: `clang`, `ld.lld`, `opt`, `llc`, `llvm-as`, `llvm-dwarfdump` | building npkld, and most gates | `LLVM_BIN`, `/usr/lib/llvm-20/bin` |
+| GCC, GNU ld, `ar`, `readelf` | most gates | `PATH` |
+| Python 3 (3.14 for the part of `unpack` that is about Zstandard) | all gates | `PATH` |
+| GDB | `unwind` | `PATH` |
+| QEMU for x86-64 | `rung2` | `PATH` |
+| NIKOS 2.5.2 | `nikos` | `NIKOS_BIN`, `~/.local/nikos/bin` |
+| musl 1.2.5 | `rung3` | `MUSL_ROOT`, `~/.local/musl` |
+| a Python with the package `jsonschema` | `stage1`, `stage4`, `thin` | `JSONSCHEMA`, a virtual environment in `~/.cache`, or the Python that runs the test |
+| the repositories `npkcee`, `npkasm`, `npkmake` and `noom`, built, beside this one | `rung1`, `rung3` to `rung6` | `..` |
+
+Leave out what you can't run with `--skip`. The gate `semantics` alone, which needs only LLVM and GCC, already covers most of what npkld does.
+
+Two more variables:
+
+- `NPKLD` is the linker that is tested, by default `build/npkld`. So a test can be run with two builds and the results compared.
+- `TMPDIR` is where the gates put their files, by default `/tmp`. A full run writes several gigabytes in all, so choose another place if there isn't room for that.
+
+## The gates
+
+The numbers `AT-01` to `AT-29` are those of [the plan](../roadmap/plan/05-MASTER-PARALLEL-EXECUTION-PLAN.md), which says what each of them has to show.
+
+| Gate | What it checks |
+| --- | --- |
+| `semantics` | About 280 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
+| `semantics-O0` | The same with npkld built without optimization, which would show a fault of the compiler. |
+| `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
+| `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? |
+| `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output. It must not crash, hang or fill the disk. |
+| `unpack` | Compressed sections with random contents, and damaged ones. |
+| `seed`, `nikos` | The rules about ranges, alignment and hashes in `src/contracts`, tried out and proved, and the constants there, compared with those of `elf.h`. |
+| `thin` | The smallest programs there are. |
+| `stage1` | Options, archives, scripts, damaged headers. |
+| `stage2` | Which definition wins, merged strings, unwind records, and that npkld can link itself. |
+| `stage3` | Relocations before layout, the loads, dynamic tables, unwind tables, linker scripts. |
+| `stage4` | Every relocation type at the edges of its range, and outputs of all kinds in front of a separate reader, `tests/elf_audit.py`, which works out for itself what should be in them. |
+| `repeat` | The same bytes from the same inputs, whatever the directory and the environment. Build IDs, maps. |
+| `unwind` | Exceptions, `backtrace`, GDB, `dlopen` and lazy binding. |
+| `rung1` | npkld, npkasm and npkmake, linked by npkld. The npkld linked by itself links itself again to the same bytes. |
+| `rung2` | A kernel image from a linker script, started in QEMU. |
+| `rung3` | The 220 programs of c-testsuite, in twelve ways each, with glibc and musl. |
+| `rung4` | Thread-local variables with many threads, IFUNC, `dlopen`, and Lua with a module. |
+| `rung5` | QOI, xxHash, LZ4, Lua, SQLite, zlib, libpng and chibicc, linked by npkld, pass their own tests. |
+| `rung6` | The Nitpick compiler, the C compiler npkcee, and the game noom, linked by npkld. |
+| `docs` | These pages: every option and every code is described, links lead somewhere, examples work. |
+
+`stage1` and `stage2` also run two small Nitpick programs that call parts of npkld directly. They are built in `build/units` whenever something in `src/` has changed, which takes a quarter of a minute for each.
+
+## Writing a case
+
+If you find a link that goes wrong, or add an option, write a case for it. Cases are in `tests/semantics/cases_*.py`. This is one:
+
+```python
+@case(differs={"bfd": "takes the archive member that defines the common symbol"})
+def common_symbol_leaves_archive_alone(t):
+    """A common symbol is a definition: it takes no member of an archive (as ld.lld)."""
+    t.obj("d.c", "int tab[4]={5,6,7,8};")
+    t.ar("libd.a", "d.o")
+    main = t.obj("m.c", "int tab[4]; int main(void){ return tab[0]; }", "-fcommon")
+    expect(t.run(t.link("p", main, "libd.a")).rc, 0, "exit code")
+```
+
+The argument `t` is a directory of its own, in which the case compiles and links. The first line of the docstring says what is right. `differs` names the linkers that see it in another way.
+
+| To do this | write |
+| --- | --- |
+| compile C, C++ or assembly | `t.obj("a.c", source, "-fPIC")`; the ending tells the language, the object is `a.o` |
+| write some other file, or an archive | `t.file("v.map", text)`, `t.ar("liba.a", "a.o")` |
+| link with GCC as the driver | `t.link("prog", "a.o", "-lm")` |
+| call the linker itself | `t.ld("prog", "a.o", "--gc-sections")` |
+| run the program and compare what it prints | `t.prints("prog", "42")` |
+| look into the output | `t.elf("prog").section(".data")`, `.sym("main")`, `.dynsym_names()`, `.segments(PT_LOAD)` and others |
+| have the linker refuse something | `t.refused(t.ld_try("a.o", "--nonsense"), "NPKLD-CLI-002", "nonsense")` |
+
+`tests/semantics/harness.py` has all of them. Try the case with all three linkers:
+
+```bash
+python3 tests/semantics/run_semantics.py common_symbol
+python3 tests/semantics/run_semantics.py common_symbol --linker lld
+python3 tests/semantics/run_semantics.py common_symbol --linker bfd
+```
+
+If npkld differs from both others on purpose, [DIFFERENCES.md](DIFFERENCES.md) should say why.
+
+## When something fails
+
+- `python3 tests/semantics/run_semantics.py --keep NAME` keeps the directory of a case and prints where it is.
+- `-Map=FILE` shows where everything went, `-t` which files were read, `-y SYMBOL` who defines and uses a symbol, and `--print-gc-sections` what was dropped.
+- `python3 tests/elf_audit.py OUTPUT --mode PieExec` looks for faults in an output. The other modes are `StaticExec`, `StaticPie`, `DynamicExec` and `SharedDso`.
+- To see what GCC passes to the linker, add `-###` to its command line.
+- The random inputs of `diff` and `malformed` are numbered, and a number always stands for the same one. `python3 tests/diff_lld.py --first 4711 --count 1 --keep` does number 4711 again, keeps its files and shows the command if it fails. `malformed` keeps the inputs that npkld failed on in `build/malformed`. Other numbers are other inputs: `python3 tests/malformed_elf.py --first 100000`.
+
+## Measuring
+
+```bash
+python3 tests/bench.py
+```
+
+links a small program, a large one and one full of debug information with npkld, ld.lld and GNU ld in turn, and prints a table with times and memory. `python3 tests/bench.py hello` does only the small one. [PERFORMANCE.md](PERFORMANCE.md) has results and explains them.

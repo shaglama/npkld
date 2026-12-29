@@ -1,0 +1,136 @@
+# Differences from GNU ld and ld.lld
+
+npkld links what GNU ld and ld.lld link, and the programs behave the same. This page lists where it does something else, and where those two disagree, whom it follows. Its cosmetic differences come last.
+
+The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say what the output must mean, all three linkers have to pass them, and a case that one of the others doesn't pass names the reason. `python3 tests/semantics/run_semantics.py --linker lld` (or `bfd`) prints them as `[DIFF]`. The comparisons were made with GNU ld 2.46 and ld.lld 20.1.8.
+
+- [Coming from GNU ld](#coming-from-gnu-ld)
+- [Coming from ld.lld](#coming-from-ldlld)
+- [What npkld lacks](#what-npkld-lacks)
+- [Defaults](#defaults)
+- [Inputs and symbols](#inputs-and-symbols)
+- [Linker scripts](#linker-scripts)
+- [Relocations and thread-local storage](#relocations-and-thread-local-storage)
+- [Reports and messages](#reports-and-messages)
+- [How the files look](#how-the-files-look)
+
+## Coming from GNU ld
+
+- **Archives may stand in any order.** npkld goes back to earlier archives as ld.lld does, so groups aren't needed. A program can therefore get another definition than with GNU ld if several archives have one. `--warn-backrefs` finds links that depend on it.
+- **An executable stack needs `-z execstack`.** GNU ld gives a program one if any object asks for it, or lacks the note that it doesn't need it.
+- **Text relocations are errors.** GNU ld only warns when code has to be changed at run time.
+- **A common symbol doesn't take a member out of an archive** that defines it with a value. ld.lld doesn't do that either.
+- **Functions are bound at the start**, unless `-z lazy` is given.
+- **Link-time optimization isn't there.** GCC's plugin isn't loaded.
+
+## Coming from ld.lld
+
+- **An archive without an index is refused**, as by GNU ld. ld.lld makes one itself. Run `ranlib`.
+- **Usual directories are searched** without `-L`, as by GNU ld. ld.lld only knows those that are given.
+- **`__start_NAME` and `__stop_NAME` keep their sections** under `--gc-sections`, as with GNU ld. Give `-z start-stop-gc` for ld.lld's behavior.
+- **Version scripts may name symbols that don't exist**, as with GNU ld. Give `--no-undefined-version` for ld.lld's check. It looks at the exports only, not at names behind `local:`.
+- **Permitted undefined symbols become weak in programs.** ld.lld leaves them strong, so that under `-z now` the loader refuses to start the program.
+- **One thread.** ld.lld uses all processors. [PERFORMANCE.md](PERFORMANCE.md) compares them.
+
+## What npkld lacks
+
+The others have these, and npkld refuses to do without them silently:
+
+| Missing | What happens |
+|---|---|
+| Relocatable output, `-r` | `NPKLD-CLI-003` |
+| Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
+| Compressing debug sections of the output | `NPKLD-CLI-003` for `--compress-debug-sections`, which `gcc -gz` passes when linking. Compressed inputs are fine: `gcc -c -gz` works. |
+| `extern "C++"` in version scripts | `NPKLD-SCR-012` |
+| `.ctors` and `.dtors` with contents | `NPKLD-LAY-001`, unless a linker script places them |
+| Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
+| Flat images above 1 GiB | `NPKLD-LAY-002` |
+| Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
+| An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
+| `--start-lib`, `--icf`, `--gdb-index`, `--cref`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| Any option that isn't on that page | `NPKLD-CLI-002` |
+
+Other machines than x86-64 and other systems than Linux aren't supported.
+
+## Defaults
+
+| | npkld | GNU ld | ld.lld |
+|---|---|---|---|
+| Binding of functions | `-z now` | `-z lazy` | `-z lazy` |
+| Relocated data | `-z relro` | `-z relro` on Linux | `-z relro` |
+| Pages for code | `-z noseparate-code` | `-z separate-code` | `-z noseparate-code` |
+| Address of a program that isn't position-independent | 0x400000 | 0x400000 | 0x200000 |
+| `--hash-style` | `gnu` | as it was built: `gnu` on Debian and Ubuntu | `both` |
+| Loader, if `--dynamic-linker` is missing | `/lib64/ld-linux-x86-64.so.2` | `/lib/ld64.so.1`, which few systems have | none |
+| Names in version scripts that don't exist | allowed | allowed | an error |
+| `__start_` and `__stop_` keep sections | yes | yes | no |
+
+GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributions also `--as-needed`, `-z now`, `--build-id` and `--hash-style=gnu`.
+
+## Inputs and symbols
+
+- Shared libraries that `--as-needed` leaves out aren't checked for undefined symbols. ld.lld checks them all the same. GNU ld also looks for the libraries that libraries need, for which `-rpath-link` is; npkld doesn't, and only checks a library if all that it needs is among the inputs.
+- Damaged inputs are refused in more cases than by the others: ld.lld doesn't check section groups, short version tables, or whether two files agree that a symbol is thread-local; GNU ld doesn't check section indices of symbols, and copies damaged unwind tables as they are.
+- With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
+- `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
+- A version script that declares a version twice is refused, as by GNU ld. ld.lld writes the version twice, and the loader only finds the first.
+- The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).
+
+## Linker scripts
+
+Where the two disagree, npkld follows the manual of GNU ld:
+
+- A plain number for `.` inside of an output section counts from the section's start. ld.lld takes it for an address.
+- `/` and `%` count with signs. ld.lld divides without.
+- `ASSERT` is checked when all addresses are final. ld.lld checks it in its first pass too, when sizes aren't known yet.
+- `EXCLUDE_FILE` in front of one pattern counts for this one only. ld.lld applies it to all behind it.
+- `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known.
+- A script among the inputs that has `SECTIONS` lays out the image. GNU ld adds its sections to those of its own script.
+
+Where npkld isn't like GNU ld:
+
+- The attributes of memory regions, `(rx)` and `(rw)`, mean what they say. GNU ld counts read-only data as writable.
+- A region that doesn't exist is an error. GNU ld warns.
+- If there is no room for the headers in front of the first section, they aren't in memory. GNU ld adds a page for them. ld.lld never moves them away from the start of the image, even if `-Ttext` puts a section there.
+- `__start_` and `__stop_` work for the names of output sections, as with ld.lld.
+- Names in the script's expressions are looked up in archives, as with ld.lld.
+- `-Ttext=0x401000` works although the image starts at 0x400000. In GNU ld's script, stubs already stand there.
+- A flat image has just the bytes from the lowest to the highest load address. GNU ld rounds to pages between sections of its own script; ld.lld counts sections without contents for the lowest address.
+
+## Relocations and thread-local storage
+
+- npkld shortens thread-local code only if the instructions are the ones of the ABI, and reports others. ld.lld changes the bytes all the same.
+- An address of a library's function that a PIE computes by distance works, as with ld.lld. GNU ld refuses it.
+- A shared library can use an IFUNC of the program, which exports the stub of it. GNU ld and ld.lld export the resolver, and glibc refuses to start the program.
+- NASM's references from code to strings, which only name the section and a distance, find their strings. GNU ld warns and takes another place, and ld.lld refuses some. The strings of such a section aren't merged.
+- A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
+- TLS descriptors are filled when the module is loaded, as with ld.lld. GNU ld fills them at the first use.
+- Functions compiled with `-fsplit-stack` ask for more stack where they call code that was compiled without it, as with ld.lld. That also works behind the `endbr64` that GCC puts first on many systems, for which ld.lld gives an error. GNU ld changes nothing, and such a program can crash. `--split-stack-adjust-size` says how much more, as with gold; ld.lld looks at it only for PowerPC.
+- Unwind records for no code at all, which Clang writes with `-fbasic-block-sections`, aren't in the search table, as with GNU ld. In ld.lld's table such a record can hide the one of the function behind it, whose exceptions then aren't caught.
+- Code of the medium and the large model (`-mcmodel`) links completely. ld.lld refuses large common symbols, and thread-local variables in the way that GCC's large model uses them.
+- With `-z pack-relative-relocs`, the output needs `GLIBC_ABI_DT_RELR` only if there are packed relocations.
+
+## Reports and messages
+
+- Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
+- `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't.
+- `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
+- `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.
+- `-y` also names definitions in archives that weren't used.
+- An object that asks for an executable stack gives a warning (`NPKLD-LAY-020`), which GNU ld gives unless its distribution turned it off.
+
+## How the files look
+
+None of these changes what a program does. They matter if you compare files byte by byte.
+
+- The order of sections, and the padding between them, is npkld's own. Padding in code is `INT3`, as in ld.lld; only `.init` and `.fini` have NOPs, because control runs through them.
+- The PLT has no `.plt.sec`, and no unwind information. The property note never claims IBT because of that; it keeps SHSTK if all objects have it, and the needed level of the instruction set.
+- Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.
+- Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
+- Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.
+- `.symtab` has no hidden symbols that are weak and undefined. A copied object of a library stays weak if it was, as with GNU ld.
+- In a program at a fixed address, an instruction like `cmp foo@GOTPCREL(%rip), %rax` gets the address itself, and `foo` needs no slot, as with GNU ld. ld.lld does so only if the instruction has a prefix.
+- The versions of a shared library without a soname begin with the name of its file. ld.lld takes the whole path as it was given with `-o`.
+- The build ID has 16 bytes. Those of the others have 20, as `--build-id=sha1` gives.
+- There is no `Linker:` line in `.comment`.
+- `.sframe` sections are left out, as npkld doesn't merge them. GNU ld does; ld.lld puts them behind each other, so that only the first is found.

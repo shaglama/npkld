@@ -1,0 +1,245 @@
+# Linker scripts
+
+npkld understands the language of GNU ld's linker scripts, including the default script that `ld --verbose` prints. Where GNU ld and ld.lld disagree about the meaning, npkld does what the GNU ld manual says; [DIFFERENCES.md](DIFFERENCES.md#linker-scripts) lists the cases.
+
+- [How a script comes in](#how-a-script-comes-in)
+- [An example](#an-example)
+- [Commands](#commands)
+- [Output sections](#output-sections)
+- [Which input sections go where](#which-input-sections-go-where)
+- [Expressions](#expressions)
+- [Memory regions and load addresses](#memory-regions-and-load-addresses)
+- [Program headers](#program-headers)
+- [What npkld adds](#what-npkld-adds)
+- [Flat images](#flat-images)
+- [The built-in script](#the-built-in-script)
+- [Not supported](#not-supported)
+
+## How a script comes in
+
+- **`-T FILE`**. The option may be given several times, for instance once for the memory and once for the sections. All scripts count as one.
+- **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it.
+- **`--defsym=NAME=EXPRESSION`** is an assignment at its place on the command line. Behind a `-T` it replaces what the script says about this symbol; in front of it, the script has the last word.
+- **`-Ttext`, `-Tdata`, `-Tbss` and `--section-start`** use a [built-in script](#the-built-in-script) if no other has `SECTIONS`.
+
+A script without `SECTIONS` leaves the layout alone. It can still define symbols, name the entry, or add inputs.
+
+## An example
+
+For a machine whose program is in ROM and copies its data to RAM:
+
+```ld
+ENTRY(_start)
+
+MEMORY {
+    ROM (rx) : ORIGIN = 0x100000, LENGTH = 512K
+    RAM (rw) : ORIGIN = 0x800000, LENGTH = 1M
+}
+
+SECTIONS {
+    .text : {
+        KEEP(*(.text.boot))
+        *(.text .text.*)
+    } > ROM
+    .rodata : { *(.rodata .rodata.*) } > ROM
+
+    /* The data stands in ROM and is used in RAM. */
+    .data : ALIGN(16) {
+        data_start = .;
+        *(.data .data.*)
+        data_end = .;
+    } > RAM AT> ROM
+    data_in_rom = LOADADDR(.data);
+
+    .bss (NOLOAD) : {
+        bss_start = .;
+        *(.bss .bss.* COMMON)
+        . = ALIGN(16);
+        bss_end = .;
+    } > RAM
+
+    stack_top = ORIGIN(RAM) + LENGTH(RAM);
+    ASSERT(stack_top - bss_end >= 64K, "not enough room for the stack")
+
+    /DISCARD/ : { *(.comment) *(.note.*) *(.eh_frame) }
+}
+```
+
+`npkld -T rom.ld --oformat=binary -o rom.bin *.o` writes the bytes for the ROM, and `--print-memory-usage` says how full the regions are.
+
+## Commands
+
+These stand outside of all braces:
+
+| Command | Meaning |
+|---|---|
+| `SECTIONS { ... }` | The output sections, in their order. It may occur several times. |
+| `MEMORY { ... }` | [Regions of memory](#memory-regions-and-load-addresses). |
+| `REGION_ALIAS(name, region)` | Another name for a region. |
+| `PHDRS { ... }` | [Program headers](#program-headers). |
+| `ENTRY(symbol)` | Where the program starts. `-e` counts more. |
+| `EXTERN(symbol ...)` | Like `-u`. |
+| `INPUT(file ...)`, `GROUP(file ...)` | More inputs: files, `-lNAME` or `-l:FILE`. `AS_NEEDED(...)` inside is like `--as-needed`. |
+| `INCLUDE file` | The statements of another file. It may also stand in braces. Up to 16 deep. |
+| `SEARCH_DIR(dir)` | Like `-L`. `-nostdlib` turns it off. |
+| `OUTPUT(file)` | Like `-o`, which counts more. |
+| `OUTPUT_FORMAT(name)` | `elf64-x86-64`, or `binary` for a [flat image](#flat-images). |
+| `OUTPUT_ARCH(name)` | It has to be some x86. |
+| `ASSERT(expression, "text")` | An error with this text if the value is 0. |
+| `symbol = expression;` | Define a symbol. The operators of C that combine with `=` work too: `+=`, `-=`, `*=`, `/=`, `<<=`, `>>=`, `&=`, `\|=`, `^=`. |
+| `PROVIDE(symbol = expression)` | Define it only if something refers to it and nothing else defines it. |
+| `HIDDEN(symbol = expression)`, `PROVIDE_HIDDEN(...)` | The same, but don't export it. |
+
+`LD_FEATURE` and `FORCE_COMMON_ALLOCATION` are accepted and do nothing.
+
+Relative names of files are looked up beside the script, then in the `-L` directories, then in the current directory. An absolute name in a script under the `--sysroot` is one of the sysroot, and so is a name that begins with `=` or `$SYSROOT`.
+
+## Output sections
+
+```
+name [address] [(type)] : [AT(address)] [ALIGN(n)] [SUBALIGN(n)] [constraint] {
+    statements
+} [> region] [AT> region] [:header ...] [= fill]
+```
+
+| Part | Meaning |
+|---|---|
+| `address` | Where the section starts. Without it, the section follows the one before, aligned as its contents need. A given address isn't changed; if it isn't aligned, there is a warning. |
+| `(NOLOAD)` | It has an address, but the file has no contents for it. |
+| `(INFO)`, `(COPY)`, `(DSECT)`, `(OVERLAY)` | It isn't loaded at all. |
+| `(READONLY)`, `(TYPE = type)` | Change its flags or its type: `SHT_PROGBITS`, `SHT_NOTE`, `SHT_NOBITS`, `SHT_INIT_ARRAY`, `SHT_FINI_ARRAY`, `SHT_PREINIT_ARRAY`, or a number. |
+| `AT(address)` | Its load address. |
+| `ALIGN(n)` | Align its start, even if there is an address. |
+| `SUBALIGN(n)` | Align each input section in it like this instead of as it asks for. |
+| `ALIGN_WITH_INPUT` | Accepted. |
+| `ONLY_IF_RO`, `ONLY_IF_RW` | Use this description only if all input sections are read-only, or all are writable. |
+| `> region`, `AT> region` | Take the address, or the load address, from a [region](#memory-regions-and-load-addresses). |
+| `:header` | Put it, and the sections behind it, into these [program headers](#program-headers). |
+| `= fill` | What stands in gaps. |
+
+In the braces may stand:
+
+| Statement | Meaning |
+|---|---|
+| `file(section ...)` | [Input sections](#which-input-sections-go-where). |
+| `KEEP(file(section ...))` | The same, and `--gc-sections` doesn't take them. |
+| `BYTE(x)`, `SHORT(x)`, `LONG(x)`, `QUAD(x)`, `SQUAD(x)` | A number of 1, 2, 4 or 8 bytes. |
+| `FILL(fill)` | What stands in gaps from here on. |
+| assignments, `ASSERT`, `INCLUDE` | As above. |
+
+`CONSTRUCTORS`, `LINKER_VERSION` and `CREATE_OBJECT_SYMBOLS` are accepted and do nothing.
+
+A fill of the form `0x90CC` is a sequence of bytes that is repeated; any other expression gives four bytes. Without a fill, gaps in code hold `INT3` (NOPs in `.init` and `.fini`, through which control runs) and gaps in data hold zeros.
+
+A section without contents is left out, unless the script gives it data or moves `.` in it. Symbols that are defined in it get their values all the same. `/DISCARD/` throws its input sections away. What refers to them is an error (`NPKLD-REL-009`), as is discarding a section that the output can't do without.
+
+## Which input sections go where
+
+`file(section ...)` takes the sections whose file and name fit the patterns, in the order of the inputs. The first statement in the script that fits a section gets it. Sections that describe others, such as Clang's lists of patchable functions, stand in the order of what they describe (`SHF_LINK_ORDER`).
+
+- `*`, `?`, `[a-z]` and `[!a-z]` are patterns. A name in quotes stands for itself.
+- `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. A lone file name takes all its sections.
+- `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
+- `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets.
+- `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT`, `SORT_BY_INIT_PRIORITY` and `SORT_NONE` sort what one pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal.
+
+Sections that nothing takes are *orphans*. They are placed behind the last section of their kind (code, constants, thread-local data, data, or data without contents) under their own name. Large data of the medium code model, such as `.ldata`, goes behind everything else. `--orphan-handling` can warn about them, refuse them or throw them away.
+
+## Expressions
+
+Numbers are decimal, hexadecimal (`0x10`) or octal (`010`), and may end in `K`, `M` or `G`. All values have 64 bits. The operators are those of C with their precedence, `?:` included; `/` and `%` count with signs, as in GNU ld.
+
+`.` is the address at which the next thing goes. In an output section, it counts from the start of the section, so `. = 0x40;` moves to its 65th byte. Assigning to it leaves a gap; it can't go backwards.
+
+Symbols that are defined inside an output section belong to it and move with it. Outside, a symbol defined through `.` belongs to the section before it, and one that is just a number stays that number wherever the program is loaded. `ABSOLUTE` makes a number out of an address.
+
+| Function | Value |
+|---|---|
+| `ADDR(section)`, `LOADADDR(section)` | Its address, or its load address. |
+| `SIZEOF(section)`, `ALIGNOF(section)` | Its size, or its alignment; 0 if there is no such section. `ALIGNOF(NEXT_SECTION)` asks for the next one that exists. |
+| `ORIGIN(region)`, `LENGTH(region)` | Where a memory region starts, and its length. |
+| `DEFINED(symbol)` | 1 if the symbol is defined, else 0. |
+| `ALIGN(n)`, `ALIGN(x, n)` | `.`, or `x`, rounded up to a multiple of `n`. `BLOCK(n)` and `NEXT(n)` are older forms of the first. |
+| `MAX(a, b)`, `MIN(a, b)`, `LOG2CEIL(x)` | What they say. |
+| `ABSOLUTE(x)` | `x` as a plain number. |
+| `CONSTANT(MAXPAGESIZE)`, `CONSTANT(COMMONPAGESIZE)` | `-z max-page-size`, and 4096. |
+| `SIZEOF_HEADERS` | The size of the ELF header and the program headers. |
+| `SEGMENT_START(name, x)` | The address that `-Ttext-segment`, `-Ttext`, `-Tdata` or `-Tbss` gives for `text-segment`, `text`, `data` or `bss`, otherwise `x`. |
+| `DATA_SEGMENT_ALIGN(m, c)`, `DATA_SEGMENT_RELRO_END(o, x)`, `DATA_SEGMENT_END(x)` | They mark what becomes read-only once the program has started; see [below](#what-npkld-adds). |
+| `ASSERT(x, "text")` | `x`, or an error if it is 0. |
+
+An expression may speak of what stands further down: npkld goes over the script until nothing changes any more, up to 16 times. If it never settles, that's an error (`NPKLD-SCR-013`).
+
+An assignment replaces the definition of an object, and the last of several assignments counts.
+
+## Memory regions and load addresses
+
+```
+MEMORY {
+    name (attributes) : ORIGIN = expression, LENGTH = expression
+}
+```
+
+`org`, `o`, `len` and `l` are short for the two words. A section goes into the region that `>` names. If it names none but there are regions, the first one whose attributes fit takes it: `r` for read-only, `w` for writable, `x` for code, `a`, `i` and `l` for anything loaded, and `!` in front of those that must not apply. Without such a region, that's an error (`NPKLD-SCR-015`). A section that sticks out of its region is one too (`NPKLD-SCR-008`), and the message says by how much.
+
+Every region remembers how far it is filled, so sections can alternate between regions. The load address of a section, which is where a boot loader finds its contents, is
+
+1. the value of `AT(...)`,
+2. the next free place in the region that `AT>` names,
+3. as far from the address as for the section before, if both are in the same region, that one had no `AT>` and the addresses don't go back, or
+4. the address itself.
+
+## Program headers
+
+Without `PHDRS`, npkld makes the headers. A new load begins where the permissions change on another page, where the distance to the load address changes, where the addresses go back, where contents follow a section without contents, or where a whole page would be unused. Sections with different permissions *on one page* share a load. If this makes a load both writable and executable, there is a warning (`NPKLD-LAY-004`); an `ALIGN(CONSTANT(MAXPAGESIZE))` between them helps. The loads are in the order of their addresses.
+
+The ELF header and the program headers are part of the first load if there is room for them in front of its first section, which `. = 0x400000 + SIZEOF_HEADERS` provides. Without them in memory, a dynamic program can't work, but a static one can.
+
+With `PHDRS`, the output has just the headers that are listed:
+
+```ld
+PHDRS {
+    headers PT_PHDR PHDRS;
+    text PT_LOAD FILEHDR PHDRS;
+    data PT_LOAD FLAGS(6);
+    stack PT_GNU_STACK FLAGS(6);
+}
+
+SECTIONS {
+    . = 0x400000 + SIZEOF_HEADERS;
+    .text : { *(.text .text.*) } :text
+    .rodata : { *(.rodata .rodata.*) }
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
+    .data : { *(.data .data.*) } :data
+    .bss : { *(.bss .bss.* COMMON) }
+}
+```
+
+A `:name` behind an output section puts it into this header, and the following sections as well until the next one. A section can be in several headers, and `:NONE` stands for none. `FILEHDR` and `PHDRS` put the ELF header and the table of headers in front of the first section of a load; `AT(address)` sets its load address, and `FLAGS(n)` its permissions: 4 to read, 2 to write, 1 to execute.
+
+The types are `PT_LOAD`, `PT_PHDR`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`, `PT_NOTE`, `PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_GNU_EH_FRAME`, `PT_GNU_PROPERTY`, `PT_SHLIB`, `PT_NULL`, or a number. A dynamic program needs a `PT_INTERP` for `.interp` and a `PT_DYNAMIC` for `.dynamic`, thread-local variables need a `PT_TLS` for `.tdata` and `.tbss`, and exceptions a `PT_GNU_EH_FRAME` for `.eh_frame_hdr`.
+
+## What npkld adds
+
+The sections that the linker makes itself can be placed like input sections: `.got`, `.got.plt`, `.plt`, `.plt.got`, `.iplt`, `.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.relr.dyn`, `.dynsym`, `.dynstr`, `.gnu.hash`, `.hash`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.dynamic`, `.interp`, `.eh_frame`, `.eh_frame_hdr`, `.note.gnu.build-id`, `.note.gnu.property` and `.note.package`. Those that the script doesn't mention are orphans.
+
+- The unwind table `.eh_frame` is built anew even if the script renames it. `.eh_frame_hdr`, by which it's searched, needs `--eh-frame-hdr`, which GCC and Clang pass.
+- Protection of relocated data (`PT_GNU_RELRO`) needs `DATA_SEGMENT_ALIGN` and `DATA_SEGMENT_RELRO_END` in the script, as it is there that everything is arranged on pages. The built-in script and GNU ld's have them.
+- A script with `SECTIONS` has to define `etext`, `edata`, `end` and `__bss_start` itself if something needs them. The [other names](OPTIONS.md#names-that-npkld-defines) are there with a script too.
+- Instructions that load an address from the GOT are shortened with scripts too. Should code and data turn out to be more than 2 GiB apart, npkld links once more without that.
+
+## Flat images
+
+`--oformat=binary`, or `OUTPUT_FORMAT(binary)`, writes the bytes of the image without headers. The first byte is that of the lowest load address of a section with contents, and gaps are zeros. Sections without contents, such as `.bss`, aren't in the file and don't make it longer; whoever loads the image has to clear them.
+
+This works with a script, with `-Ttext=0x7c00` for a boot sector, and with neither. Only objects and archives can be linked this way. An image may have up to 1 GiB (`NPKLD-LAY-002`).
+
+## The built-in script
+
+`-Ttext` and its like can't use npkld's normal layout, in which constants come before the code. They use a script in the order of GNU ld's: headers and tables for the loader, code, constants, thread-local data, arrays of constructors, relocated data, data, data without contents, and the large data of the medium code model. Only `.text` is the first section with code, so that `-Ttext=0x401000` doesn't collide with stubs in front of it.
+
+If the options leave no room for the headers in front of the sections, or put a section below the usual address, the headers get a page of their own below everything else, but not below 0x10000, where Linux maps nothing.
+
+## Not supported
+
+These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `INSERT`, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `INPUT_SECTION_FLAGS`, `ASCIZ`, `ASCII`, `REVERSE`, `SPECIAL`, and `SORT` for names of files. Version scripts are given with `--version-script`.

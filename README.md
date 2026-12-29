@@ -1,30 +1,94 @@
-# npkld — Clean-Room System V AMD64 ELF64 Linker in Nitpick
+# npkld
 
-`npkld` is a clean-room System V AMD64 ELF64 static, static-PIE, position-dependent dynamic, PIE, shared-library, and freestanding flat-binary linker written 100% in `--extra-picky=no-wildx` Nitpick (`.npk`).
+A linker for x86-64 Linux, written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It can take the place of GNU ld or ld.lld in links made by GCC, Clang or Nitpick, and turns their objects into programs, position-independent programs, shared libraries, or images laid out by a linker script.
 
-## Building
+It is written from the specifications, with no code from other linkers, and it is one static program without any library.
+
+> **Status: 0.1.0.** npkld links itself, the C and C++ programs of a normal distribution, and a program with 57 MB of LLVM in it. SQLite, Lua, zlib, libpng and others pass their own tests when linked by it. But it's young, and it's compiled by a compiler that calls itself experimental. [What it doesn't do](docs/DIFFERENCES.md) is written down, and an option it doesn't know is an error, so you'll notice when something is missing.
+
+## Quick start
+
+You need LLVM 20.1.8 (`opt`, `llc`, `ld.lld`, `clang`, `llvm-as`), Git and a shell.
 
 ```bash
 export LLVM_BIN=/usr/lib/llvm-20/bin
-scripts/toolchain.sh                         # bootstrap pinned Nitpick compiler + runtime
-scripts/build.sh -O2 src/npkld.npk build/npkld
+scripts/toolchain.sh                        # fetches and builds the Nitpick compiler, once
+scripts/build.sh -O2 src/npkld.npk          # makes build/npkld
 ```
 
-## Capabilities
-
-- **Output modes**: `-static`, `-static -pie --no-dynamic-linker`, `-pie`, position-dependent dynamic executables, `-shared`, and freestanding `-T <script> --oformat=binary` flat images.
-- **Inputs**: ELF64 `ET_REL` (including `SHN_XINDEX` >65,280 sections and `GRP_COMDAT`), `ET_DYN` shared libraries, GNU/SysV/64-bit `/SYM64/`/thin archives (`--whole-archive`, `--as-needed`, `--push-state`/`--pop-state`, `--warn-backrefs`), Debian/Ubuntu `INPUT`/`GROUP`/`AS_NEEDED`/`OUTPUT_FORMAT` implicit scripts, `-T` `MEMORY`/`SECTIONS` scripts, `--version-script`, and `--dynamic-list`.
-- **Linking & codegen**: Full System V symbol resolution (`Strong`, `Weak`, `Common`, `Shared`, versioned `@`/`@@`), `--gc-sections` (with `__start_NAME`/`__stop_NAME` retention and `-z start-stop-gc`), `SHF_MERGE` string/constant deduplication, all 25 accepted x86-64 relocation types with exact range checks, `GOTPCRELX`/`REX_GOTPCRELX` relaxations, `GD`/`LD`/`IE`/`LE` TLS model rewrites, local & imported `STT_GNU_IFUNC` (`.iplt` / `R_X86_64_IRELATIVE`), `R_X86_64_COPY` with aliases and `.bss.rel.ro`, canonical PLT pointer equality, `.plt`/`.plt.got`, four-load W^X + RELRO layout (`-z now`/`-z lazy`/`-z relro`/`-z norelro`/`-z max-page-size`), `.gnu.hash`, compacted `.eh_frame` + sorted `.eh_frame_hdr`, preserved `.debug_*` sections with tombstones, deterministic SHA-256 (`--build-id=fast`) & SHA-1 (`--build-id=sha1`) notes, `-Map=FILE`, and `--json-diag`.
-- **Diagnostics & exit codes**: `0` clean link, `1` link/input error (`NPKLD-*`), `2` CLI/IO error, `3` internal invariant defect (`failsafe`).
-
-## Architecture
-
-See [roadmap/plan/README.md](roadmap/plan/README.md) for the complete specification (docs 00–05, 40 work packages `WP-00`..`WP-39`, 12 ports `PORT-01`..`PORT-12`, 27 acceptance gates `AT-01`..`AT-27`, and the 6-rung Target Ladder).
-
-## Verification
-
-Run the full 27-gate verification suite:
+**With GCC**, put a link named `ld` into a directory of its own, and name that directory with `-B`:
 
 ```bash
-bash scripts/verify_all.sh
+mkdir -p ~/npkld && ln -s "$PWD/build/npkld" ~/npkld/ld
+gcc -B$HOME/npkld hello.c -o hello
 ```
+
+**With Clang**, name the linker itself:
+
+```bash
+clang --ld-path=$PWD/build/npkld hello.c -o hello
+```
+
+**In a build system**, put the same option where the linker's flags go:
+
+```bash
+make LDFLAGS=-B$HOME/npkld
+cmake -B build -DCMAKE_EXE_LINKER_FLAGS=-B$HOME/npkld -DCMAKE_SHARED_LINKER_FLAGS=-B$HOME/npkld
+```
+
+**By itself:**
+
+```bash
+build/npkld -static -o prog start.o other.o
+```
+
+To see which linker ran, add `-Wl,--version` to the compiler's command line.
+
+## What it does
+
+- **Kinds of output**: static programs, static PIE, PIE, position-dependent dynamic programs, shared libraries, flat binary images.
+- **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, and compressed debug sections.
+- **Symbols**: weak, common, hidden, protected, unique and versioned symbols, version scripts, `--wrap`, `--defsym`, `-Bsymbolic`, and duplicates resolved as the other linkers do.
+- **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC.
+- **Smaller outputs**: `--gc-sections`, equal strings and constants once, unwind records without those of dropped code, packed relocations.
+- **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels, firmware, and the script that GNU ld has built in.
+- **Protection**: no memory is both writable and executable, tables of the loader are read-only after the start, and the stack isn't executable, unless you ask for it.
+- **Diagnostics** with a code, a place and all references to an undefined symbol, [as text or as JSON](docs/DIAGNOSTICS.md).
+- **The same bytes** from the same inputs, always.
+
+What is missing, above all: relocatable output (`-r`), link-time optimization, identical code folding, and other processors than x86-64.
+
+## How fast it is
+
+| Link | npkld | ld.lld | ld.lld, one thread | GNU ld |
+|---|---|---|---|---|
+| "Hello" in C, 16 kB | 5.2 ms, 20 MB | 29.9 ms, 78 MB | 33.3 ms, 77 MB | 20.0 ms, 20 MB |
+| part of LLVM, 57 MB | 0.90 s, 428 MB | 0.43 s, 496 MB | 0.62 s, 496 MB | 3.85 s, 402 MB |
+
+[PERFORMANCE.md](docs/PERFORMANCE.md) says how this was measured, and why it is so.
+
+## Documentation
+
+| Page | What is in it |
+| --- | --- |
+| [Options](docs/OPTIONS.md) | every option, those that are ignored, and those that are refused |
+| [Linker scripts](docs/LINKER-SCRIPTS.md) | the language, and what npkld makes of it |
+| [Diagnostics](docs/DIAGNOSTICS.md) | exit codes, every message, and the JSON report |
+| [Differences](docs/DIFFERENCES.md) | where npkld behaves differently from ld.lld and GNU ld, on purpose |
+| [Architecture](docs/ARCHITECTURE.md) | how the program is built, and how to add to it |
+| [Performance](docs/PERFORMANCE.md) | times and memory, and where they come from |
+| [Testing](docs/TESTING.md) | running the tests and writing new ones |
+| [Standards and versions](docs/PINS.md) | the documents it follows, and the tools it needs |
+| [Specification](roadmap/plan/README.md) | what the linker has to do in detail, and the plan it was built by |
+
+## Tests
+
+```bash
+scripts/verify_all.sh --quick
+```
+
+runs small links whose result is known, with npkld and with both other linkers, compares random links with ld.lld, feeds npkld damaged files, and checks outputs with a separate reader. [TESTING.md](docs/TESTING.md) has the details.
+
+## License
+
+[Apache License 2.0](LICENSE)

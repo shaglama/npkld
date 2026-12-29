@@ -37,14 +37,12 @@ pub func:plt_entry_vaddr = uint64(Session->:s, PltSlotId:id) never fails {
     pass (raw made_vaddr(s, raw stub_section(ps))) +% ps.plt_off;
 };
 
-// The address every reference to a symbol uses. For an IFUNC of this image, and
-// for a library function whose address the program had to fix, that's its stub.
+// The address every reference to a symbol uses, except for calls. For a function whose
+// address had to be fixed, in a library or an IFUNC of this image, that's its stub.
 pub func:sym_address = uint64(Session->:s, SymId:id) never fails {
     if (id.i <= 0i64) { pass 0u64; }
     Symbol->:g = @s.symbols[id.i - 1i64];
-    if (g.plt_slot.i > 0i64 && (g.canonical_plt || (raw sym_is_local_ifunc(g)))) {
-        pass raw plt_entry_vaddr(s, g.plt_slot);
-    }
+    if (g.canonical_plt) { pass raw plt_entry_vaddr(s, g.plt_slot); }
     pass g.final_vaddr;
 };
 
@@ -195,15 +193,13 @@ pub func:sym_entry = SymEntry(Session->:s, Symbol->:g) never fails {
     }
     uint8:info = raw elf64_st_info(bind, g.def_type);
     if (g.canonical_plt) {
-        // Defined elsewhere, but every module has to use the stub's address.
-        pass SymEntry{ info: info, shndx: SHN_UNDEF, value: raw plt_entry_vaddr(s, g.plt_slot), size: 0u64 };
-    }
-    if (!defined) { pass SymEntry{ info: info, shndx: SHN_UNDEF, value: 0u64, size: 0u64 }; }
-    if (g.plt_slot.i > 0i64 && (raw sym_is_local_ifunc(g))) {
-        // Likewise, and nobody may take the stub for the resolver.
-        pass SymEntry{ info: raw elf64_st_info(bind, STT_FUNC), shndx: (raw made_out(s, Made.Iplt)).i =>! uint32,
+        // Every module has to use the stub's address. The loader takes it from an undefined
+        // symbol if the function is elsewhere, and mustn't call it as the resolver if it's here.
+        uint32:home = is (defined) : (raw made_out(s, Made.Iplt)).i =>! uint32 : SHN_UNDEF;
+        pass SymEntry{ info: raw elf64_st_info(bind, STT_FUNC), shndx: home,
                        value: raw plt_entry_vaddr(s, g.plt_slot), size: 0u64 };
     }
+    if (!defined) { pass SymEntry{ info: info, shndx: SHN_UNDEF, value: 0u64, size: 0u64 }; }
     uint64:value = g.final_vaddr;
     if (g.def_type == STT_TLS) { value = value -% s.dyn_tbls.tls_vaddr; }
     pass SymEntry{ info: info, shndx: raw def_shndx_out(s, g), value: value, size: g.def_size };

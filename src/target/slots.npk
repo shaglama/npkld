@@ -145,18 +145,24 @@ func:give_got = NIL(Session->:s, SymId:sid) never fails {
     pass NIL;
 };
 
-// The one stub of an IFUNC of this image. The slot behind it is filled by
-// IRELATIVE, so the resolver runs once (doc 02 section 3).
-func:give_iplt = NIL(Session->:s, SymId:sid) never fails {
+// An IFUNC of this image: one slot, which IRELATIVE fills with the function that the
+// resolver chose, and a stub that jumps there (doc 02 section 3). Loads from the GOT
+// use the same slot, unless the stub is the function's address.
+func:give_ifunc = NIL(Session->:s, SymId:sid, uint8:needs) never fails {
+    bool:by_stub = s.symbols[sid.i - 1i64].canonical_plt;
+    if (by_stub && (needs & NEED_GOT) != 0u8) { drop give_got(s, sid); }
     GotSlotId:id = raw add_got_slot(s, GotKind.GotIfunc, sid, 1i64);
     uint64:off = s.got_slots[id.i - 1i64].offset;
-    PltSlotId:stub_id = PltSlotId{ i: s.plt_slots.count + 1i64 };
-    drop list_push(@s.plt_slots, PltSlot{
-        id: stub_id, sym: sid, plt_off: (s.slot_plan.iplt_count =>! uint64) * 16u64, got_plt_off: off,
-        is_ifunc: true, is_plt_got: false, rela_plt_idx: 0i64
-    });
-    s.slot_plan.iplt_count = s.slot_plan.iplt_count + 1i64;
-    s.symbols[sid.i - 1i64].plt_slot = stub_id;
+    if (!by_stub) { s.symbols[sid.i - 1i64].got_slot = id; }
+    if (by_stub || (needs & NEED_PLT) != 0u8) {
+        PltSlotId:stub_id = PltSlotId{ i: s.plt_slots.count + 1i64 };
+        drop list_push(@s.plt_slots, PltSlot{
+            id: stub_id, sym: sid, plt_off: (s.slot_plan.iplt_count =>! uint64) * 16u64, got_plt_off: off,
+            is_ifunc: true, is_plt_got: false, rela_plt_idx: 0i64
+        });
+        s.slot_plan.iplt_count = s.slot_plan.iplt_count + 1i64;
+        s.symbols[sid.i - 1i64].plt_slot = stub_id;
+    }
     drop add_dyn_reloc(s, DynReloc{
         table: is (raw link_mode_has_dynamic(s.opts.mode)) : DynTable.RelaDyn : DynTable.RelaIplt,
         in_sec: raw made_id(s, Made.Got), offset: off,
@@ -224,7 +230,9 @@ pub func:allocate_slots = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.needy_syms.count) {
         SymId:sid = s.needy_syms[i];
         Symbol:g = s.symbols[sid.i - 1i64];
-        if ((g.needs & NEED_ADDR) == 0u8 || !(raw sym_is_dynamic(@g))) { continue; }
+        if ((g.needs & NEED_ADDR) == 0u8) { continue; }
+        if (raw sym_is_local_ifunc(@g)) { s.symbols[sid.i - 1i64].canonical_plt = true; continue; }
+        if (!(raw sym_is_dynamic(@g))) { continue; }
         if (g.def_type == STT_FUNC) {
             s.symbols[sid.i - 1i64].canonical_plt = true;
             s.symbols[sid.i - 1i64].needs = g.needs | NEED_PLT;
@@ -235,10 +243,9 @@ pub func:allocate_slots = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.needy_syms.count) {
         SymId:sid = s.needy_syms[i];
         uint8:needs = s.symbols[sid.i - 1i64].needs;
-        bool:ifunc = raw sym_is_local_ifunc(@s.symbols[sid.i - 1i64]);
+        if (raw sym_is_local_ifunc(@s.symbols[sid.i - 1i64])) { drop give_ifunc(s, sid, needs); continue; }
         if ((needs & NEED_GOT) != 0u8) { drop give_got(s, sid); }
-        if (ifunc) { drop give_iplt(s, sid); }
-        else if ((needs & NEED_PLT) != 0u8) {
+        if ((needs & NEED_PLT) != 0u8) {
             bool:stub = s.symbols[sid.i - 1i64].canonical_plt ||
                         (raw sym_is_dynamic(@s.symbols[sid.i - 1i64]));
             if (stub) { drop give_plt(s, sid); }

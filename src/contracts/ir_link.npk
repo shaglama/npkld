@@ -175,7 +175,7 @@ pub struct:Symbol = {
     GotSlotId:tls_ie_slot;
     GotSlotId:tls_desc_slot;
     bool:needs_copy;
-    bool:canonical_plt;  // function address taken in PDE -> st_shndx=0, st_value=PLT
+    bool:canonical_plt;  // its address is that of its stub, for every module
     uint64:copy_offset;  // offset among the copies
     SecId:copy_sec;      // which stand in this section
     uint64:final_vaddr;  // computed after layout
@@ -188,7 +188,7 @@ pub func:sym_is_dynamic = bool(Symbol->:g) never fails {
     pass g.preemptible || g.def == DefKind.SharedDef;
 };
 
-// True for an IFUNC of this image, which is reached through its stub.
+// True for an IFUNC of this image, whose resolver tells the loader what it is.
 pub func:sym_is_local_ifunc = bool(Symbol->:g) never fails {
     pass g.def_type == STT_GNU_IFUNC && g.def != DefKind.None &&
          g.def != DefKind.SharedDef && !g.preemptible;

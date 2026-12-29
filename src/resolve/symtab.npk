@@ -21,6 +21,15 @@ pub func:sym_find = SymId(Session->:s, StrId:name) never fails {
     pass s.strings[name.i].sym;
 };
 
+// Note what a symbol needs in the output (NEED_*). Session.needy_syms lists those that
+// need something, in the order in which they first did.
+pub func:sym_needs = NIL(Session->:s, SymId:id, uint8:flag) never fails {
+    Symbol->:g = @s.symbols[id.i - 1i64];
+    if (g.needs == 0u8) { drop list_push(@s.needy_syms, id); }
+    g.needs = g.needs | flag;
+    pass NIL;
+};
+
 // A new record that no name leads to.
 pub func:sym_new = SymId(Session->:s, StrId:name) never fails {
     SymId:sid = SymId{ i: s.symbols.len + 1i64 };

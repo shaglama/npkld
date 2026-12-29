@@ -106,13 +106,6 @@ func:record_of = SymId(Session->:s, Scan:m, InputReloc:rel) never fails {
 // A library that claims a larger object is damaged.
 fixed uint64:COPY_MAX = 0400000000hexu64; // 2^34
 
-func:need = NIL(Session->:s, SymId:sid, uint8:flag) never fails {
-    Symbol->:g = @s.symbols[sid.i - 1i64];
-    if (g.needs == 0u8) { drop list_push(@s.needy_syms, sid); }
-    g.needs = g.needs | flag;
-    pass NIL;
-};
-
 func:bad_reloc = bool(Session->:s, InputSec->:sec, int64:ri, int64:code, string:why) never fails {
     uint32:rt = (raw reloc_get(s, sec, ri)).r_type;
     string:what = raw str_copy(raw reloc_name(rt));
@@ -148,7 +141,7 @@ func:fix_address = bool(Session->:s, InputSec->:sec, int64:ri, SymId:sid) never 
         discard(raw diag_record(s, code, raw str_text(s, g.name), raw reloc_place(s, sec, ri)));
         pass false;
     }
-    drop need(s, sid, NEED_ADDR);
+    drop sym_needs(s, sid, NEED_ADDR);
     pass true;
 };
 
@@ -183,17 +176,17 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
         pass true;
     }
     if (rt == R_X86_64_TLSGD) {
-        if (relax == TlsRelaxKind.GdToIe) { drop need(s, raw record_of(s, m, rel), NEED_TLSIE); }
-        else if (relax == TlsRelaxKind.TlsNone) { drop need(s, raw record_of(s, m, rel), NEED_TLSGD); }
+        if (relax == TlsRelaxKind.GdToIe) { drop sym_needs(s, raw record_of(s, m, rel), NEED_TLSIE); }
+        else if (relax == TlsRelaxKind.TlsNone) { drop sym_needs(s, raw record_of(s, m, rel), NEED_TLSGD); }
         pass true;
     }
     if (rt == R_X86_64_GOTTPOFF) {
-        if (relax == TlsRelaxKind.TlsNone) { drop need(s, raw record_of(s, m, rel), NEED_TLSIE); }
+        if (relax == TlsRelaxKind.TlsNone) { drop sym_needs(s, raw record_of(s, m, rel), NEED_TLSIE); }
         pass true;
     }
     if (rt == R_X86_64_GOTPC32_TLSDESC) {
-        if (relax == TlsRelaxKind.DescToIe) { drop need(s, raw record_of(s, m, rel), NEED_TLSIE); }
-        else if (relax == TlsRelaxKind.TlsNone) { drop need(s, raw record_of(s, m, rel), NEED_TLSDESC); }
+        if (relax == TlsRelaxKind.DescToIe) { drop sym_needs(s, raw record_of(s, m, rel), NEED_TLSIE); }
+        else if (relax == TlsRelaxKind.TlsNone) { drop sym_needs(s, raw record_of(s, m, rel), NEED_TLSDESC); }
         pass true;
     }
     if (rt == R_X86_64_TLSDESC_CALL) { pass true; }
@@ -217,7 +210,7 @@ func:add_section_reloc = NIL(Session->:s, InputSec->:sec, InputReloc:rel, uint32
 
 // R_X86_64_64, which the loader can fill in if the section is writable.
 func:scan_word = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:rel, Target:t) never fails {
-    if (t.ifunc) { drop need(s, raw record_of(s, m, rel), NEED_PLT); }
+    if (t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_ADDR); }
     if (t.dynamic) {
         if (m.writable) {
             drop add_section_reloc(s, sec, rel, R_X86_64_64, t.sym);
@@ -242,7 +235,7 @@ func:scan_short_address = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, In
         if (!t.dynamic && (t.absolute || t.undefined)) { pass true; }
         pass raw needs_pic(s, m, sec, ri);
     }
-    if (t.ifunc) { drop need(s, raw record_of(s, m, rel), NEED_PLT); }
+    if (t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_ADDR); }
     if (t.dynamic && !t.undefined) { pass raw fix_address(s, sec, ri, t.sym); }
     pass true;
 };
@@ -258,7 +251,7 @@ func:scan_distance = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputRe
     if (m.pic && t.absolute && !t.scripted) {
         pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against an absolute symbol");
     }
-    if (t.ifunc) { drop need(s, raw record_of(s, m, rel), NEED_PLT); }
+    if (t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_ADDR); }
     pass true;
 };
 
@@ -307,7 +300,7 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     }
     if (rt == R_X86_64_PLT32 || rt == R_X86_64_PLTOFF64) {
         // A call may always go through a stub.
-        if (t.dynamic) { drop need(s, t.sym, NEED_PLT); pass true; }
+        if (t.dynamic || t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_PLT); pass true; }
         pass raw scan_distance(s, m, sec, ri, rel, t);
     }
     if (rt == R_X86_64_64) { pass raw scan_word(s, m, sec, ri, rel, t); }
@@ -318,7 +311,7 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
             drop reloc_set_got_relaxed(s, sec, ri);
             pass true;
         }
-        drop need(s, raw record_of(s, m, rel), NEED_GOT);
+        drop sym_needs(s, raw record_of(s, m, rel), NEED_GOT);
         pass true;
     }
     if (rt == R_X86_64_32 || rt == R_X86_64_32S || rt == R_X86_64_16 || rt == R_X86_64_8) {

@@ -168,6 +168,9 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
                      (s.opts.bsymbolic == Symbolic.SymbolicFunctions &&
                       (g.def_type == STT_FUNC || g.def_type == STT_GNU_IFUNC));
         s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);
+        // Libraries are relocated before the program, and can't have its resolvers called
+        // yet. They get the stub of such a function (doc 02 section 3).
+        if (!dso && g.def_type == STT_GNU_IFUNC) { drop sym_needs(s, g.id, NEED_ADDR); }
     }
     pass NIL;
 };

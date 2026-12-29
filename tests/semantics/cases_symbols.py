@@ -2,8 +2,8 @@
 
 import os
 
-from harness import (SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
-                     expect_not_in)
+from harness import (SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_HIDDEN, STV_PROTECTED,
+                     case, expect, expect_in, expect_not_in)
 
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
@@ -108,6 +108,54 @@ def local_ifunc_has_one_address(t):
     """
     for name, flags in MODES.items():
         t.prints(t.link(f"p_{name}", t.obj(f"m_{name}.c", src, *flags[:1]), *flags), "42 8 1")
+
+
+# f() returns 2, whatever the object that has it is made into.
+CHOSEN = """
+    static int two(void){ return 2; }
+    static int (*pick(void))(void){ return two; }
+    int f(void) __attribute__((ifunc("pick")));
+"""
+
+
+@case(differs={"bfd": "gives f two addresses in a static program, of the function and of the stub"})
+def ifunc_stays_one_unless_its_address_is_taken(t):
+    """Calls go through a stub, and a load from the GOT gets the function itself. Only a direct
+    reference makes the stub the function's address, and the symbol an ordinary function."""
+    called = t.obj("called.c", CHOSEN + "int main(void){ return f() - 2; }", "-fPIE")
+    loaded = t.obj("loaded.s", ".globl loaded\nloaded: mov f@GOTPCREL(%rip), %rax\nret\n")
+    direct = t.obj("direct.s", ".globl loaded\nloaded: lea f(%rip), %rax\nret\n")
+    both = t.obj("both.c", CHOSEN + """
+        #include <stdio.h>
+        void *loaded(void); int (*volatile p)(void);
+        int main(void){ p = f; printf("%d %d %d\\n", f(), p(), p == loaded()); return 0; }""", "-fPIC", "-O1")
+    for flag in ("-static", "-static-pie", "-pie"):
+        t.prints(t.link("called" + flag, called, flag), "")
+        t.prints(t.link("loaded" + flag, both, loaded, flag), "2 2 1")
+        for name in ("called", "loaded"):
+            sym = t.elf(name + flag).sym("f")
+            expect((sym["type"], sym["value"]), (STT_GNU_IFUNC, t.elf(name + flag).sym("pick")["value"]), f"f in {name}{flag}")
+        t.prints(t.link("direct" + flag, both, direct, flag), "2 2 1")
+        elf = t.elf("direct" + flag)
+        expect(elf.sym("f")["type"], STT_FUNC, f"type of f in direct{flag}")
+        expect(elf.sym("f")["value"] != elf.sym("pick")["value"], True, "f isn't its resolver")
+
+
+@case(differs={"lld": "exports the resolver, and glibc refuses to start the program",
+               "bfd": "exports the resolver, and glibc refuses to start the program"})
+def library_uses_an_ifunc_of_the_program(t):
+    """Libraries are relocated before the program, so none of its resolvers can be called then.
+    They get the stub."""
+    t.obj("lib.c", "int f(void); int from_lib(void){ return f(); } void *address(void){ return f; }", "-fPIC")
+    t.link("libuser.so", "lib.o", "-shared")
+    unused = t.obj("unused.c", CHOSEN + "int from_lib(void); int main(void){ return from_lib() - 2; }", "-fPIE")
+    used = t.obj("used.c", CHOSEN + """
+        #include <stdio.h>
+        int from_lib(void); void *address(void);
+        int main(void){ printf("%d %d %d\\n", f(), from_lib(), address() == (void *)f); return 0; }""", "-fPIC")
+    for flag in ("-pie", "-no-pie"):
+        t.prints(t.link("unused" + flag, unused, "libuser.so", flag), "")
+        t.prints(t.link("used" + flag, used, "libuser.so", flag), "2 2 1")
 
 
 @case

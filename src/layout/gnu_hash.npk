@@ -88,7 +88,7 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
                 if (s.input_secs[gs.def_sec.i - 1i64].discarded) { continue; }
             }
             bool:is_exp = (gs.is_exported && (gs.def != DefKind.None) && (gs.def != DefKind.SharedDef || gs.needs_copy)) ||
-                          gs.canonical_plt;
+                          (gs.canonical_plt && gs.def == DefKind.SharedDef);
             bool:is_imp = !is_exp && gs.in_dynsym;
             if (!is_exp && !is_imp) { continue; }
 

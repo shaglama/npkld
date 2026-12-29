@@ -310,9 +310,30 @@ func:begins_load = bool(Session->:s, OutSec->:last, uint64:stop, uint32:flags, O
 };
 
 func:align_load = NIL(Session->:s, Load->:ld) never fails {
-    for (int64:i in ld.first...ld.stop) {
-        if (s.out_secs[i].align > ld.align) { ld.align = s.out_secs[i].align; }
+    for (int64:k in ld.first...ld.stop) {
+        uint64:align = s.out_secs[s.script.by_address[k]].align;
+        if (align > ld.align) { ld.align = align; }
     }
+    pass NIL;
+};
+
+// Loads and places in the file go by the address. The sections are in that order already,
+// unless the script goes down again, as it may with regions of memory.
+func:sort_by_address = NIL(Session->:s) never fails {
+    drop list_clear(@s.script.by_address);
+    List<SortItem>:order = raw list_init::<SortItem>(s.out_secs.count + 1i64);
+    bool:sorted = true;
+    uint64:stop = 0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64) { break; }
+        drop list_push(@order, SortItem{ key: os.vaddr, val: i });
+        if (os.size == 0u64 || (raw is_tls_nobits(os))) { continue; }
+        if (os.vaddr < stop) { sorted = false; }
+        stop = os.vaddr +% os.size;
+    }
+    if (!sorted) { drop sort_items(@order); }
+    for (int64:k in 0i64...order.count) { drop list_push(@s.script.by_address, order[k].val); }
     pass NIL;
 };
 
@@ -321,9 +342,9 @@ func:divide_loads = List<Load>(Session->:s) never fails {
     List<Load>:loads = raw list_init::<Load>(8i64);
     int64:last = NONE;   // the last section with a size
     uint64:stop = 0u64;
-    for (int64:i in 0i64...s.out_secs.count) {
+    for (int64:k in 0i64...s.script.by_address.count) {
+        int64:i = s.script.by_address[k];
         OutSec:os = s.out_secs[i];
-        if ((os.sh_flags & SHF_ALLOC) == 0u64) { break; }
         if (os.size > 0u64 && !(raw is_tls_nobits(@os))) {
             bool:begins = last == NONE;
             if (last != NONE) {
@@ -331,7 +352,7 @@ func:divide_loads = List<Load>(Session->:s) never fails {
                 begins = raw begins_load(s, @before, stop, loads[loads.count - 1i64].flags, @os);
             }
             if (begins) {
-                drop list_push(@loads, raw new_load(is (last == NONE) : 0i64 : i, PF_R, raw page_size(s)));
+                drop list_push(@loads, raw new_load(is (last == NONE) : 0i64 : k, PF_R, raw page_size(s)));
                 loads[loads.count - 1i64].vaddr = os.vaddr;
                 loads[loads.count - 1i64].paddr = os.lma;
             }
@@ -339,7 +360,7 @@ func:divide_loads = List<Load>(Session->:s) never fails {
             stop = os.vaddr +% os.size;
             loads[loads.count - 1i64].flags = loads[loads.count - 1i64].flags | (raw flags_of(@os));
         }
-        if (loads.count > 0i64) { loads[loads.count - 1i64].stop = i + 1i64; }
+        if (loads.count > 0i64) { loads[loads.count - 1i64].stop = k + 1i64; }
     }
     for (int64:k in 0i64...loads.count) {
         Load:ld = loads[k];
@@ -347,6 +368,10 @@ func:divide_loads = List<Load>(Session->:s) never fails {
         loads[k] = ld;
     }
     pass move(loads);
+};
+
+func:larger = uint64(uint64:a, uint64:b) pure never fails {
+    pass is (a > b) : a : b;
 };
 
 // Give the sections of a load their places in the file, from offset `at` on. Offsets
@@ -357,45 +382,26 @@ func:place_load = uint64(Session->:s, Load->:ld, uint64:at) never fails {
     ld.file_off = is (at == 0u64) : 0u64 : (raw align_vaddr_to_off(at, ld.vaddr, ld.align));
     uint64:file_stop = ld.file_off;
     uint64:stop = ld.vaddr;
-    for (int64:i in ld.first...ld.stop) {
-        OutSec->:os = @s.out_secs[i];
+    for (int64:k in ld.first...ld.stop) {
+        OutSec->:os = @s.out_secs[s.script.by_address[k]];
         os.file_off = file_stop;
         if (os.size == 0u64 || (raw is_tls_nobits(os))) { continue; }
-        stop = os.vaddr +% os.size;
+        // --no-check-sections allows one to lie within another.
+        stop = raw larger(stop, os.vaddr +% os.size);
         if (os.sh_type == SHT_NOBITS) { continue; }
         os.file_off = ld.file_off +% (os.vaddr -% ld.vaddr);
-        file_stop = os.file_off +% os.size;
+        file_stop = raw larger(file_stop, os.file_off +% os.size);
     }
     ld.file_size = file_stop -% ld.file_off;
     ld.mem_size = stop -% ld.vaddr;
     pass file_stop;
 };
 
-// Sort the loads by address, as the program headers have to be. The sections of a
-// script may go down again.
-func:sort_loads = NIL(List<Load>->:loads) never fails {
-    bool:sorted = true;
-    for (int64:k in 1i64...loads.count) {
-        if ((<-loads)[k].vaddr < (<-loads)[k - 1i64].vaddr) { sorted = false; }
-    }
-    if (sorted) { pass NIL; }
-    List<Load>:mixed = raw list_init::<Load>(loads.count);
-    List<SortItem>:order = raw list_init::<SortItem>(loads.count);
-    for (int64:k in 0i64...loads.count) {
-        Load:ld = (<-loads)[k];
-        drop list_push(@mixed, ld);
-        drop list_push(@order, SortItem{ key: ld.vaddr, val: k });
-    }
-    drop sort_items(@order);
-    for (int64:k in 0i64...order.count) { (<-loads)[k] = mixed[order[k].val]; }
-    pass NIL;
-};
-
 func:load_stop = uint64(Session->:s, Load:ld) never fails {
     uint64:stop = ld.vaddr;
-    for (int64:i in ld.first...ld.stop) {
-        OutSec->:os = @s.out_secs[i];
-        if (os.size > 0u64 && !(raw is_tls_nobits(os))) { stop = os.vaddr +% os.size; }
+    for (int64:k in ld.first...ld.stop) {
+        OutSec->:os = @s.out_secs[s.script.by_address[k]];
+        if (os.size > 0u64 && !(raw is_tls_nobits(os))) { stop = raw larger(stop, os.vaddr +% os.size); }
     }
     pass stop;
 };
@@ -446,18 +452,18 @@ func:place_headers = int64(Session->:s, List<Load>->:loads) never fails {
 func:relro_range = Load(Session->:s, Eval->:ev) never fails {
     Load:r = raw new_load(0i64, PF_R, 1u64);
     if (ev.relro_end <= ev.data_start) { pass r; }
-    for (int64:i in 0i64...s.out_secs.count) {
-        OutSec->:os = @s.out_secs[i];
-        if ((os.sh_flags & SHF_ALLOC) == 0u64 || os.size == 0u64) { continue; }
-        if (os.vaddr < ev.data_start || os.vaddr >= ev.relro_end || (raw is_tls_nobits(os))) { continue; }
+    for (int64:k in 0i64...s.script.by_address.count) {
+        OutSec->:os = @s.out_secs[s.script.by_address[k]];
+        if (os.size == 0u64 || (raw is_tls_nobits(os))) { continue; }
+        if (os.vaddr < ev.data_start || os.vaddr >= ev.relro_end) { continue; }
         if (r.stop == 0i64) {
-            r.first = i;
+            r.first = k;
             r.vaddr = os.vaddr;
             r.paddr = os.lma;
             r.file_off = os.file_off;
             r.mem_size = ev.relro_end - os.vaddr;
         }
-        r.stop = i + 1i64;
+        r.stop = k + 1i64;
         if (os.sh_type != SHT_NOBITS) { r.file_size = (os.file_off +% os.size) -% r.file_off; }
     }
     pass r;
@@ -466,9 +472,9 @@ func:relro_range = Load(Session->:s, Eval->:ev) never fails {
 // Lay out the file around the sections. Returns where their contents end.
 func:lay_out_file = uint64(Session->:s, Eval->:ev) never fails {
     if (s.opts.mode == LinkMode.FlatBinary || s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
+    drop sort_by_address(s);
     if (s.script.phdrs.count > 0i64) { pass raw follow_phdrs(s, ev); }
     List<Load>:loads = raw divide_loads(s);
-    drop sort_loads(@loads);
     int64:headers = raw place_headers(s, @loads);
     uint64:stop = raw headers_size(s);
     s.headers_vaddr = 0u64;
@@ -546,10 +552,10 @@ func:check_phdr_names = NIL(Session->:s, Eval->:ev) never fails {
     pass NIL;
 };
 
-// Whether one of the output sections [first, stop) takes room in a load.
+// Whether one of the sections [first, stop), in order of address, takes room in a load.
 func:takes_room = bool(Session->:s, int64:first, int64:stop) never fails {
-    for (int64:i in first...stop) {
-        OutSec->:os = @s.out_secs[i];
+    for (int64:k in first...stop) {
+        OutSec->:os = @s.out_secs[s.script.by_address[k]];
         if (os.size > 0u64 && !(raw is_tls_nobits(os))) { pass true; }
     }
     pass false;
@@ -560,16 +566,16 @@ func:takes_room = bool(Session->:s, int64:first, int64:stop) never fails {
 func:covered = Load(Session->:s, Eval->:ev, List<Range>->:of, int64:h, int64:first_load) never fails {
     ScrPhdr:p = s.script.phdrs[h];
     Load:ld = raw new_load(0i64, 0u32, 1u64);
-    for (int64:i in 0i64...s.out_secs.count) {
+    for (int64:k in 0i64...s.script.by_address.count) {
+        int64:i = s.script.by_address[k];
         OutSec:os = s.out_secs[i];
-        if ((os.sh_flags & SHF_ALLOC) == 0u64) { break; }
         if (!(raw is_in_header(s, (<-of)[i], h, first_load))) { continue; }
-        if (ld.stop == 0i64) { ld.first = i; ld.stop = i; ld.vaddr = os.vaddr; ld.paddr = os.lma; }
-        if (p.p_type == PT_LOAD && (raw takes_room(s, ld.stop, i))) {
+        if (ld.stop == 0i64) { ld.first = k; ld.stop = k; ld.vaddr = os.vaddr; ld.paddr = os.lma; }
+        if (p.p_type == PT_LOAD && (raw takes_room(s, ld.stop, k))) {
             string:what = string_concat("other sections stand between those of ", raw str_text(s, p.name));
             drop script_error(s, ev, SCR_PHDRS, what);
         }
-        ld.stop = i + 1i64;
+        ld.stop = k + 1i64;
         ld.flags = ld.flags | (raw flags_of(@os));
         if (os.align > ld.align) { ld.align = os.align; }
     }
@@ -632,7 +638,8 @@ func:follow_phdrs = uint64(Session->:s, Eval->:ev) never fails {
             if (begins_file && ld.file_size < headers) { ld.file_size = headers; }
             if (ld.mem_size < ld.file_size) { ld.mem_size = ld.file_size; }
             if (stop > at) { at = stop; }
-            for (int64:i in ld.first...ld.stop) {
+            for (int64:k in ld.first...ld.stop) {
+                int64:i = s.script.by_address[k];
                 if (in_load[i] && s.out_secs[i].size > 0u64) {
                     string:what = string_concat(raw str_text(s, s.out_secs[i].name), " is in two loads");
                     drop script_error(s, ev, SCR_PHDRS, what);
@@ -664,11 +671,11 @@ func:add_script_phdr = NIL(Session->:s, Eval->:ev, int64:h, Load:ld, uint64:head
         align = ld.align;
     } else if (ld.first < ld.stop) {
         uint64:stop = ld.vaddr;
-        ld.file_off = s.out_secs[ld.first].file_off;
+        ld.file_off = s.out_secs[s.script.by_address[ld.first]].file_off;
         uint64:file_stop = ld.file_off;
         align = ld.align;
-        for (int64:i in ld.first...ld.stop) {
-            OutSec->:os = @s.out_secs[i];
+        for (int64:k in ld.first...ld.stop) {
+            OutSec->:os = @s.out_secs[s.script.by_address[k]];
             if (os.size == 0u64) { continue; }
             stop = os.vaddr +% os.size;
             if (os.sh_type != SHT_NOBITS) { file_stop = os.file_off +% os.size; }

@@ -87,6 +87,7 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - `ASSERT` is checked when all addresses are final. ld.lld checks it in its first pass too, when sizes aren't known yet.
 - `EXCLUDE_FILE` in front of one pattern counts for this one only. ld.lld applies it to all behind it.
 - `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known.
+- A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
 - A script among the inputs that has `SECTIONS` lays out the image. GNU ld adds its sections to those of its own script.
 
 Where npkld isn't like GNU ld:

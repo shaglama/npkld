@@ -28,7 +28,8 @@ use "../target/target_ops.npk".*;
 use "./made_secs.npk".*;
 use "./sec_group.npk".*;
 
-// One PT_LOAD: the output sections with the indexes [first, stop).
+// One PT_LOAD: the output sections with the indexes [first, stop). With a linker script
+// these are places in Script.by_address.
 #[derive(Copy)]
 pub struct:Load = {
     int64:first;

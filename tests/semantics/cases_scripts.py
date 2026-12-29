@@ -748,6 +748,24 @@ def loads_ascend(t):
             expect(data[ph["p_offset"]:ph["p_offset"] + ph["p_filesz"]], elf.content(name), f"load of {name}")
 
 
+@case(differs={"lld": "gives two sections one place in the file, and says so"})
+def addresses_go_down_within_a_page(t):
+    """What shares a page has one load, in whatever order the script lists the sections."""
+    a = t.obj("a.s", ".globl _start\n_start: mov high(%rip), %edi\n sub low(%rip), %edi\n add zeros(%rip), %edi\n"
+                     " mov $60, %eax\n syscall\n" + section(".low", "low: .long 2", RW) +
+              section(".high", "high: .long 7", RW) + section(".zeros", "zeros: .zero 16", BSS))
+    backward = "{} SECTIONS {{ .text 0x410000 : {{ *(.text) }} {}  .high 0x420100 : {{ *(.high) }} {}  .low 0x420000 : {{ *(.low) }}  .zeros : {{ *(.zeros) }} }}"
+    region = """MEMORY {{ ram (rw) : ORIGIN = 0x420000, LENGTH = 64K }} {}
+        SECTIONS {{ .text 0x410000 : {{ *(.text) }} {}  .low : {{ *(.low) }} >ram {}
+          .high ALIGN(0x100) : {{ *(.high) }}  .zeros : {{ *(.zeros) }} >ram }}"""
+    for text in (backward, region):
+        for phdrs in (("PHDRS { text PT_LOAD; data PT_LOAD; }", ":text", ":data"), ("", "", "")):
+            elf = t.elf(t.ld("p", a, script(t, text.format(*phdrs))))
+            expect({n: elf.section(n)["sh_addr"] for n in (".low", ".high", ".zeros")},
+                   {".low": 0x420000, ".high": 0x420100, ".zeros": 0x420004}, "addresses")
+            expect(t.run("p").rc, 5, f"exit code with {text.format(*phdrs)}")
+
+
 @case
 def phdrs_lists_the_headers(t):
     """With PHDRS, the file has those headers and no others."""

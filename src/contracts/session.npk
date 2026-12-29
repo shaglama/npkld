@@ -249,6 +249,7 @@ pub struct:Script = {
     List<ScrSym>:syms;
     List<int64>:sym_of;        // by symbol: its place in `syms`, or -1. It may be shorter
     List<ScrData>:data;
+    List<int64>:by_address;    // the loaded output sections, from the lowest address up
 };
 
 func:script_empty = Script() never fails {
@@ -270,7 +271,8 @@ func:script_empty = Script() never fails {
         homes: raw list_init::<int64>(64i64),
         syms: raw list_init::<ScrSym>(16i64),
         sym_of: raw list_init::<int64>(16i64),
-        data: raw list_init::<ScrData>(16i64)
+        data: raw list_init::<ScrData>(16i64),
+        by_address: raw list_init::<int64>(32i64)
     };
 };
 

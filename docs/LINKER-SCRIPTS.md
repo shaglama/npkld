@@ -191,7 +191,7 @@ Every region remembers how far it is filled, so sections can alternate between r
 
 ## Program headers
 
-Without `PHDRS`, npkld makes the headers. A new load begins where the permissions change on another page, where the distance to the load address changes, where the addresses go back, where contents follow a section without contents, or where a whole page would be unused. Sections with different permissions *on one page* share a load. If this makes a load both writable and executable, there is a warning (`NPKLD-LAY-004`); an `ALIGN(CONSTANT(MAXPAGESIZE))` between them helps. The loads are in the order of their addresses.
+Without `PHDRS`, npkld makes the headers. It takes the sections in the order of their addresses, which needn't be that of the script. A new load begins where the distance to the load address changes, and on another page also where the permissions change, where contents follow a section without contents, or where a whole page would be unused. Sections with different permissions *on one page* share a load. If this makes a load both writable and executable, there is a warning (`NPKLD-LAY-004`); an `ALIGN(CONSTANT(MAXPAGESIZE))` between them helps.
 
 The ELF header and the program headers are part of the first load if there is room for them in front of its first section, which `. = 0x400000 + SIZEOF_HEADERS` provides. Without them in memory, a dynamic program can't work, but a static one can.
 
@@ -215,7 +215,7 @@ SECTIONS {
 }
 ```
 
-A `:name` behind an output section puts it into this header, and the following sections as well until the next one. A section can be in several headers, and `:NONE` stands for none. `FILEHDR` and `PHDRS` put the ELF header and the table of headers in front of the first section of a load; `AT(address)` sets its load address, and `FLAGS(n)` its permissions: 4 to read, 2 to write, 1 to execute.
+A `:name` behind an output section puts it into this header, and the following sections as well until the next one. A section can be in several headers, but only in one `PT_LOAD`, and `:NONE` stands for none. A `PT_LOAD` goes from the lowest to the highest address of its sections, and no others may stand between them. `FILEHDR` and `PHDRS` put the ELF header and the table of headers in front of the first section of a load; `AT(address)` sets its load address, and `FLAGS(n)` its permissions: 4 to read, 2 to write, 1 to execute.
 
 The types are `PT_LOAD`, `PT_PHDR`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`, `PT_NOTE`, `PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_GNU_EH_FRAME`, `PT_GNU_PROPERTY`, `PT_SHLIB`, `PT_NULL`, or a number. A dynamic program needs a `PT_INTERP` for `.interp` and a `PT_DYNAMIC` for `.dynamic`, thread-local variables need a `PT_TLS` for `.tdata` and `.tbss`, and exceptions a `PT_GNU_EH_FRAME` for `.eh_frame_hdr`.
 

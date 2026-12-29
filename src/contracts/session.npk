@@ -199,6 +199,7 @@ pub struct:Options = {
     List<StrId>:trace_syms;     // -y / --trace-symbol
     bool:print_memory;          // --print-memory-usage
     uint64:max_page_size;       // -z max-page-size (default 4096)
+    uint64:common_page_size;    // -z common-page-size, which only scripts ask for (default 4096)
     OwnPages:own_pages;         // -z separate-code, -z separate-loadable-segments
     bool:has_image_base;        // --image-base, -Ttext-segment
     uint64:image_base;
@@ -440,6 +441,7 @@ pub func:options_default = Options() never fails {
         trace_syms: raw list_init::<StrId>(4i64),
         print_memory: false,
         max_page_size: 4096u64,
+        common_page_size: 4096u64,
         own_pages: OwnPages.OwnPagesNone,
         has_image_base: false,
         image_base: 0u64,

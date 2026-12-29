@@ -146,6 +146,25 @@ def pages_of_another_size(t):
         t.prints("p", "hello")
         for ph in t.elf("p").segments(PT_LOAD):
             expect((ph["p_align"] >= size, (ph["p_vaddr"] - ph["p_offset"]) % size), (True, 0), "alignment of a load")
+    # Boot loaders and firmware know no pages, or small ones.
+    small = t.elf(t.ld("small", t.obj("s.s", RET + ".data\n .byte 1\n"), "-z", "max-page-size=0x40"))
+    expect(max(p["p_align"] for p in small.segments(PT_LOAD)), 0x40, "alignment for pages of 64 bytes")
+    if t.npkld:
+        t.refused(t.ld_try("s.o", "-z", "max-page-size=0x30"), "NPKLD-CLI-001", "max-page-size=0x30")
+
+
+@case
+def usual_size_of_pages(t):
+    """-z common-page-size is for scripts, which ask for it, and is never above the maximum."""
+    a = t.obj("a.s", RET)
+    t.file("s.ld", """SECTIONS { . = 0x10000; .text : ALIGN(CONSTANT(COMMONPAGESIZE)) { *(.text) }
+                      usual = CONSTANT(COMMONPAGESIZE); most = CONSTANT(MAXPAGESIZE); }""")
+    for args, usual, most in (([], 0x1000, 0x1000), (["common-page-size=0x40"], 0x40, 0x1000),
+                              (["max-page-size=0x40"], 0x40, 0x40),
+                              (["max-page-size=0x10000", "common-page-size=0x4000"], 0x4000, 0x10000)):
+        elf = t.elf(t.ld("p", a, "-T", "s.ld", *(x for arg in args for x in ("-z", arg))))
+        expect([elf.sym(n)["value"] for n in ("usual", "most")], [usual, most], " ".join(args) or "defaults")
+        expect(elf.section(".text")["sh_addralign"], usual, "alignment of .text with " + " ".join(args))
 
 
 @case

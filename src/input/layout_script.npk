@@ -137,7 +137,11 @@ func:read_call = int64(Session->:s, string:src, Lex->:lx, string:f, int64:depth)
         string:name = raw next_name(src, lx);
         discard(raw expect(s, src, lx, 41u8, "behind a name"));
         if (raw str_eq(name, "MAXPAGESIZE")) { pass raw add_number(s, s.opts.max_page_size); }
-        if (raw str_eq(name, "COMMONPAGESIZE")) { pass raw add_number(s, 4096u64); }
+        if (raw str_eq(name, "COMMONPAGESIZE")) {
+            // Pages can't be larger than the largest ones.
+            bool:fits = s.opts.common_page_size < s.opts.max_page_size;
+            pass raw add_number(s, is (fits) : s.opts.common_page_size : s.opts.max_page_size);
+        }
         drop syntax(s, lx, string_concat("unknown constant ", name));
         pass NONE;
     }

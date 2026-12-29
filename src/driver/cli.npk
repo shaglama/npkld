@@ -189,10 +189,11 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     bool:is_page = raw one_of("max-page-size common-page-size", key);
     if (!is_page && !(raw str_eq(key, "stack-size"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
     bool:ok = raw parse_number(raw str_slice_safe(a, eq + 1i64, a.len), @n);
-    if (is_page && ok) { ok = (raw is_pow2_u64(n)) && n >= 4096u64 && n <= ALIGN_MAX; }
+    if (is_page && ok) { ok = (raw is_pow2_u64(n)) && n <= ALIGN_MAX; }
     if (!ok || n > ADDR_MAX) { pass raw refuse(s, CLI_USAGE, string_concat("bad number in -z ", a)); }
-    if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
-    else if (!is_page) { s.opts.stack_size = n; }
+    if (!is_page) { s.opts.stack_size = n; }
+    else if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
+    else { s.opts.common_page_size = n; }
     pass Applied.Yes;
 };
 

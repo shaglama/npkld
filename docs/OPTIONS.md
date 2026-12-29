@@ -283,8 +283,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z stack-size=SIZE` | The size of the main thread's stack, for loaders that look at it. |
 | `-z start-stop-gc` | Let `--gc-sections` take sections that are only reachable through `__start_NAME` and `__stop_NAME`. |
 | `-z nostart-stop-gc` | The default: a reference to these symbols keeps the sections called `NAME`. |
-| `-z max-page-size=SIZE` | Align loads for pages of this size: a power of two, at least 4096, which is the default. |
-| `-z common-page-size=SIZE` | Checked, but without effect: npkld aligns everything for `max-page-size`. |
+| `-z max-page-size=SIZE` | Align loads for pages of this size, a power of two. The default is 4096, which is the least that Linux can load. |
+| `-z common-page-size=SIZE` | What `CONSTANT(COMMONPAGESIZE)` is in linker scripts, a power of two. The default is 4096. npkld itself aligns everything for `max-page-size`. |
 | `-z separate-code` | Start code on a page of the file of its own. Otherwise the page of the file where code ends and data begins is mapped for both, which makes a few constants executable, and the file smaller. |
 | `-z separate-loadable-segments` | The same for all loads. |
 | `-z noseparate-code` | The default. |

@@ -16,7 +16,7 @@ This is the layout when no linker script has `SECTIONS`. Doc 01 §3 has the othe
 
 ### Loads
 
-The page size is 0x1000, and `-z max-page-size` may raise it. For every `PT_LOAD`, `p_offset ≡ p_vaddr` modulo `p_align`.
+The page size is 0x1000. `-z max-page-size` may raise it, or lower it for images that nobody maps page by page. For every `PT_LOAD`, `p_offset ≡ p_vaddr` modulo `p_align`.
 
 | | Flags | Contents, in order |
 | :--- | :---: | :--- |

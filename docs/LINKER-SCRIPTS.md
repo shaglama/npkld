@@ -162,7 +162,7 @@ Symbols that are defined inside an output section belong to it and move with it.
 | `ALIGN(n)`, `ALIGN(x, n)` | `.`, or `x`, rounded up to a multiple of `n`. `BLOCK(n)` and `NEXT(n)` are older forms of the first. |
 | `MAX(a, b)`, `MIN(a, b)`, `LOG2CEIL(x)` | What they say. |
 | `ABSOLUTE(x)` | `x` as a plain number. |
-| `CONSTANT(MAXPAGESIZE)`, `CONSTANT(COMMONPAGESIZE)` | `-z max-page-size`, and 4096. |
+| `CONSTANT(MAXPAGESIZE)`, `CONSTANT(COMMONPAGESIZE)` | The sizes given with `-z max-page-size` and `-z common-page-size`, both 4096 by default. The second is never above the first. |
 | `SIZEOF_HEADERS` | The size of the ELF header and the program headers. |
 | `SEGMENT_START(name, x)` | The address that `-Ttext-segment`, `-Ttext`, `-Tdata` or `-Tbss` gives for `text-segment`, `text`, `data` or `bss`, otherwise `x`. |
 | `DATA_SEGMENT_ALIGN(m, c)`, `DATA_SEGMENT_RELRO_END(o, x)`, `DATA_SEGMENT_END(x)` | They mark what becomes read-only once the program has started; see [below](#what-npkld-adds). |

@@ -63,7 +63,6 @@ pub struct:InputSec = {
     StrId:name;
     uint32:sh_type;
     uint64:sh_flags;
-    uint64:sh_addr;
     uint64:sh_offset;    // offset within the file's bytes
     uint64:sh_size;
     uint32:sh_link;
@@ -87,7 +86,7 @@ pub struct:InputSec = {
 pub func:no_input_sec = InputSec() pure never fails {
     pass InputSec{
         id: NO_SEC, file: NO_FILE, shndx: 0i64, name: NO_STR, sh_type: 0u32, sh_flags: 0u64,
-        sh_addr: 0u64, sh_offset: 0u64, sh_size: 0u64, sh_link: 0u32, sh_info: 0u32,
+        sh_offset: 0u64, sh_size: 0u64, sh_link: 0u32, sh_info: 0u32,
         sh_addralign: 1u64, sh_entsize: 0u64, rel_off: 0i64, first_reloc: 0i64, reloc_count: 0i64,
         group: NO_GROUP, discarded: false, live: false, body: SecBody.FromFile,
         first_piece: 0i64, piece_count: 0i64, pool: NO_SEC, out_sec: NO_OUT_SEC, out_offset: 0u64
@@ -126,9 +125,7 @@ pub struct:Piece = {
 pub struct:ComdatGroup = {
     GroupId:id;
     FileId:file;
-    StrId:signature;
     uint32:flags;
-    bool:kept;
 };
 
 // What the relocations of kept sections need of a symbol (Symbol.needs).
@@ -324,7 +321,6 @@ pub struct:DynSymItem = {
     uint32:bucket;
     uint32:dynstr_off;
     uint16:versym;       // 0=local, 1=global, >=2=verdef/verneed index
-    bool:is_export;
 };
 
 #[derive(Copy)]
@@ -396,7 +392,6 @@ pub struct:EhCie = {
     bool:is_64bit_len;
     uint8:fde_enc;       // 'R' pointer encoding
     uint8:lsda_enc;      // 'L' pointer encoding
-    uint8:pers_enc;      // 'P' pointer encoding
     int64:pers_rel;      // the relocation of its personality routine, or -1
     int64:first_rel;     // relocations that may lie in the record, numbered in its section
     int64:rel_count;
@@ -417,12 +412,9 @@ pub struct:EhFde = {
     int64:cie_idx;
     SecId:target_sec;    // section of initial_location relocation
     uint64:target_off;
-    uint64:pc_range;
     SecId:lsda_sec;
-    uint64:lsda_off;
     bool:live;
     uint64:out_offset;
-    uint64:resolved_pc;
 };
 
 // Archive metadata & lazy member tracking (WP-12, PORT-05).
@@ -468,8 +460,6 @@ pub struct:VerNode = {
     int64:idx;
     StrId:name;          // NO_STR for anonymous version script
     StrId:parent;        // parent version name, or NO_STR
-    int64:first_rule;
-    int64:rule_count;
     uint16:out_ndx;      // assigned 2..N in output .gnu.version_d
     uint32:name_off;     // offset of its name in .dynstr
 };
@@ -636,8 +626,6 @@ pub struct:ScrItem = {
     int64:target;        // the symbol, in Script.syms, or -1 if it isn't assigned
     int64:width;
     ScrFill:fill;
-    int64:first_pat;     // range in Script.pats
-    int64:pat_count;
     int64:first_member;  // range in Session.members
     int64:member_count;
 };

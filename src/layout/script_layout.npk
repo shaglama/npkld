@@ -196,9 +196,7 @@ func:place_out_sec = NIL(Session->:s, Eval->:ev, Walk->:w, int64:k) never fails 
 
     ev.start = at;
     ev.dot = at;
-    ev.inside = true;
     drop run_items(s, ev, o, id);
-    ev.inside = false;
     uint64:stop = ev.dot;
     uint64:size = stop -% at;
     if (id.i > 0i64) { s.out_secs[id.i - 1i64].size = size; }

@@ -109,7 +109,6 @@ func:pair_function = ScrExprKind(string:f) pure never fails {
     pass ScrExprKind.ExprNum;
 };
 
-// SEGMENT_START("name", default): an option can move a segment.
 // SEGMENT_START(name, otherwise): what -Ttext-segment, -Ttext, -Tdata or -Tbss says.
 func:segment_start = int64(Session->:s, string:name, int64:otherwise) never fails {
     int64:from = otherwise;
@@ -298,8 +297,8 @@ func:read_fill = ScrFill(Session->:s, string:src, Lex->:lx) never fails {
 func:new_item = ScrItem(Lex->:lx, ScrItemKind:kind) never fails {
     pass ScrItem{
         kind: kind, file: lx.file, line: lx.line, name: NO_STR, expr: NONE, provide: false,
-        is_hidden: false, target: NONE, width: 0i64, fill: raw no_fill(), first_pat: 0i64,
-        pat_count: 0i64, first_member: 0i64, member_count: 0i64
+        is_hidden: false, target: NONE, width: 0i64, fill: raw no_fill(),
+        first_member: 0i64, member_count: 0i64
     };
 };
 
@@ -447,7 +446,6 @@ func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quote
         tie_sort: ScrSort.SortNone, block: 0i64, keep: keep, item: s.script.items.count, out: out
     };
     ScrItem:it = raw new_item(lx, ScrItemKind.ItemInput);
-    it.first_pat = s.script.pats.count;
     if (!quoted && raw str_eq(word, "EXCLUDE_FILE")) {
         drop read_excluded(s, src, lx, @pat);
         string:file = raw next_word(src, lx, true);
@@ -461,7 +459,6 @@ func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quote
         pat.block = s.script.pats.count; // all sections of the file
         drop list_push(@s.script.pats, pat);
     }
-    it.pat_count = s.script.pats.count - it.first_pat;
     discard(raw add_item(s, it));
     pass NIL;
 };

@@ -17,13 +17,12 @@ pub struct:ValidatedElfHdr = {
     uint16:e_type;
     uint64:shoff;
     uint64:shnum;
-    uint64:shstrndx;
     BinCursor:shstr_cur;
 };
 
 func:bad_hdr = ValidatedElfHdr() pure never fails {
     pass ValidatedElfHdr{
-        ok: false, e_type: 0u16, shoff: 0u64, shnum: 0u64, shstrndx: 0u64,
+        ok: false, e_type: 0u16, shoff: 0u64, shnum: 0u64,
         shstr_cur: BinCursor{ base: 0i64, len: 0i64 }
     };
 };
@@ -127,7 +126,6 @@ func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
         e_type: e_type,
         shoff: shoff,
         shnum: shnum,
-        shstrndx: shstrndx,
         shstr_cur: shstr_cur
     };
 };

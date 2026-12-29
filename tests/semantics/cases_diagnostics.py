@@ -482,6 +482,18 @@ def broken_version_script(t):
     expect_in("v.map: version script syntax error: line 3:" if t.npkld else "v.map:3:", r.err, "message")
 
 
+@case
+def anonymous_version_beside_others(t):
+    """A version without a name is the only one of its script."""
+    a = t.obj("a.c", "int a(void){ return 1; } int b(void){ return 2; }", "-fPIC")
+    for text in ("{ global: a; };\nV1 { global: b; };", "V1 { global: b; };\n{ global: a; };",
+                 "{ global: a; };\n{ global: b; };"):
+        t.file("v.map", text)
+        r = refuses(t, "NPKLD-SCR-011", "-shared", a, "--version-script=v.map")
+        if t.npkld:
+            expect_in("line 2: a version without a name can't stand beside others", r.err, "message")
+
+
 @case(differs={"lld": "writes the version twice"})
 def version_declared_twice(t):
     """A second version of the same name would never be found."""

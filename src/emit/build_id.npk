@@ -45,7 +45,7 @@ pub func:emit_and_patch_build_id = NIL(Session->:s, uint8[]:img) never fails {
     int64:n = raw id_len(s);
     drop patch_u32(img, base, 4u32);                       // the length of "GNU\0"
     drop patch_u32(img, base + 4i64, n =>! uint32);
-    drop patch_u32(img, base + 8i64, 3u32);                // NT_GNU_BUILD_ID
+    drop patch_u32(img, base + 8i64, NT_GNU_BUILD_ID);
     drop patch_u32(img, base + 12i64, 000554E47hexu32);    // "GNU\0"
     uint8[]:id = img[base + 16i64...base + 16i64 + n];
     for (int64:i in 0i64...n) { id[i] = 0u8; }

@@ -257,7 +257,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             drop list_push(@s.eh_cies, EhCie{
                 idx: cidx, sec: sec_id, offset: rec_start, length: total_len,
                 is_64bit_len: is64, fde_enc: fde_enc, lsda_enc: lsda_enc,
-                pers_enc: pers_enc, pers_rel: pers_rel,
+                pers_rel: pers_rel,
                 first_rel: first_rel, rel_count: rel_count, live: false,
                 canon_cie: cidx, out_offset: 0u64
             });
@@ -286,11 +286,6 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 discard(raw diag_record(s, EHF_TRUNCATED, "truncated FDE initial_location/pc_range", sp));
                 pass false;
             }
-            uint64:pc_range = 0u64;
-            uint64:rng_off = init_loc_off + (enc_sz =>! uint64);
-            if (enc_sz == 2i64) { pc_range = (relay cur_u16(s, cur, rng_off)) => uint64; }
-            else if (enc_sz == 4i64) { pc_range = (relay cur_u32(s, cur, rng_off)) => uint64; }
-            else { pc_range = relay cur_u64(s, cur, rng_off); }
 
             // Link FDE to the target section of its initial_location relocation.
             SecId:tsec = NO_SEC;
@@ -309,32 +304,28 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 }
             }
 
-            // Optional LSDA pointer relocation.
+            // Optional LSDA pointer relocation, behind the start and the length of the range.
             SecId:lsec = NO_SEC;
-            uint64:loff = 0u64;
             if (cie.lsda_enc != DW_EH_PE_OMIT) {
-                uint64:aug_p = rng_off + (enc_sz =>! uint64);
+                uint64:aug_p = init_loc_off + ((enc_sz * 2i64) =>! uint64);
                 if (aug_p < rec_end) {
                     uint64:alen = relay read_uleb(s, cur, @aug_p);
                     if (alen > 0u64 && (aug_p + alen) <= rec_end) {
                         int64:lrel = raw find_reloc_at(s, sec, sorted, aug_p);
                         if (lrel >= 0i64) {
                             InputReloc:lrl = raw reloc_get(s, sec, lrel);
-                            InputSym:lsym = s.input_syms[f.first_sym + lrl.sym_index];
-                            lsec = lsym.sec;
-                            loff = lsym.value +% (lrl.r_addend =>! uint64);
+                            lsec = s.input_syms[f.first_sym + lrl.sym_index].sec;
                         }
                     }
                 }
             }
 
             int64:fid_i = s.eh_fdes.len + 1i64;
-                    s.eh_fdes = raw table_push::<EhFde>(@s.fde_map, EhFde{
+            s.eh_fdes = raw table_push::<EhFde>(@s.fde_map, EhFde{
                 id: FdeId{ i: fid_i }, sec: sec_id, offset: rec_start, length: total_len,
                 is_64bit_len: is64, first_rel: first_rel, rel_count: rel_count,
                 cie_idx: found_cie, target_sec: tsec, target_off: toff,
-                pc_range: pc_range, lsda_sec: lsec, lsda_off: loff, live: false,
-                out_offset: 0u64, resolved_pc: 0u64
+                lsda_sec: lsec, live: false, out_offset: 0u64
             });
         }
         off = rec_end;

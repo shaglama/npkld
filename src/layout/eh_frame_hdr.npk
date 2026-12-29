@@ -221,7 +221,6 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         uint64:cie_pos = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
         drop patch_u32(img, (eh_os.file_off + id_pos) =>! int64, (id_pos - cie_pos) =>! uint32);
         uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
-        s.eh_fdes[fi].resolved_pc = pc;
         drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr +% fde.out_offset) =>! int64 });
     }
 

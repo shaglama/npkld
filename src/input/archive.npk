@@ -430,12 +430,7 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
         pass false;
     }
 
-    // Copy script bytes into an owned string for lexing.
-    wild int8->:sbuf = alloc(len + 1i64);
-    for (int64:bi in 0i64...len) { sbuf[bi] = s.raw_bytes[off + bi] =>! int8; }
-    string:src = string_concat(string_from_bytes(sbuf, len), "");
-    dalloc(sbuf);
-
+    string:src = raw str_copy(raw region_string(s.in_map, off, len));
     List<ImplicitItem>:items = raw list_init::<ImplicitItem>(8i64);
     if (!(raw parse_implicit_script(s, path, src, as_needed, @items))) {
         pass false;

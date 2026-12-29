@@ -240,12 +240,19 @@ func:script_place = Place(Session->:s, string:path) never fails {
 pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_path) never fails {
     Place:at = raw script_place(s, file_path);
     VerLex:lx = VerLex{ pos: 0i64, start: 0i64, ok: true, quoted: false };
+    int64:first = s.ver_nodes.count;
+    bool:alone = false; // a version without a name has been read
     while (true) unbounded { // every round reads a version or ends
         string:w = raw next_word(src, @lx);
         if (!lx.ok) { pass raw bad_script(s, src, @lx, at, "unterminated comment or string"); }
         if (w.len == 0i64) { pass true; }
         StrId:name = NO_STR;
-        if (!(raw str_eq(w, "{"))) {
+        bool:unnamed = raw str_eq(w, "{");
+        if (alone || (unnamed && s.ver_nodes.count > first)) {
+            pass raw bad_script(s, src, @lx, at, "a version without a name can't stand beside others");
+        }
+        alone = unnamed;
+        if (!unnamed) {
             name = raw intern_str(s, w);
             for (int64:i in 0i64...s.ver_nodes.count) {
                 if (s.ver_nodes[i].name.i == name.i) {
@@ -255,7 +262,6 @@ pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_p
             if (!(raw expect(s, src, @lx, at, "{", string_concat("after ", w)))) { pass false; }
         }
         int64:node = s.ver_nodes.count;
-        int64:first_rule = s.ver_rules.count;
         List<VerRule>:rules = raw list_init::<VerRule>(16i64);
         if (!(raw read_block(s, src, @lx, at, true, node, @rules))) { pass false; }
         for (int64:i in 0i64...rules.count) { drop list_push(@s.ver_rules, rules[i]); }
@@ -271,8 +277,7 @@ pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_p
             if (!(raw expect(s, src, @lx, at, ";", "after the parent version"))) { pass false; }
         }
         drop list_push(@s.ver_nodes, VerNode{
-            idx: node, name: name, parent: parent, first_rule: first_rule,
-            rule_count: s.ver_rules.count - first_rule, out_ndx: 0u16, name_off: 0u32
+            idx: node, name: name, parent: parent, out_ndx: 0u16, name_off: 0u32
         });
     }
     pass true;

@@ -31,7 +31,6 @@ pub struct:Eval = {
     uint64:hash;         // of what this round has worked out
     uint64:dot;
     OutSecId:sec;        // the output section `.` belongs to, or NO_OUT_SEC before the first
-    bool:inside;         // in the braces of an output section
     uint64:start;        // and its address
     int64:stmt;          // in Script.stmts
     StrId:file;          // for messages
@@ -43,7 +42,7 @@ pub struct:Eval = {
 
 pub func:new_eval = Eval() never fails {
     pass Eval{
-        round: 0i64, report: false, ok: true, hash: 0u64, dot: 0u64, sec: NO_OUT_SEC, inside: false,
+        round: 0i64, report: false, ok: true, hash: 0u64, dot: 0u64, sec: NO_OUT_SEC,
         start: 0u64, stmt: 0i64, file: NO_STR, line: 0i64, headers: 0u64, data_start: 0u64, relro_end: 0u64
     };
 };

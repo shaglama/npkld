@@ -203,7 +203,6 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         sec.name = sname;
         sec.sh_type = sh_type;
         sec.sh_flags = sh_flags;
-        sec.sh_addr = raw load_u64(raw_b, hdr + 16i64);
         sec.sh_offset = sh_offset;
         sec.sh_size = sh_size;
         sec.sh_link = raw load_u32(raw_b, hdr + 40i64);
@@ -502,7 +501,7 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
             else { s.strings[sig.i].group = grp; }
         }
         drop list_push(@s.groups, ComdatGroup{
-            id: grp, file: fs.fid, signature: sig, flags: flags, kept: keep
+            id: grp, file: fs.fid, flags: flags
         });
         int64:words = (gs.sh_size / 4u64) =>! int64;
         for (int64:wi in 1i64...words) {
@@ -622,10 +621,4 @@ pub func:read_elf_file = FileId(Session->:s, StrId:path_id, StrId:member_id,
         pass NO_FILE;
     }
     pass r.value;
-};
-
-// Backwards-compatible wrapper for ET_REL objects.
-pub func:read_elf_object = FileId(Session->:s, StrId:path_id, StrId:member_id,
-                                  int64:data_off, int64:data_len, int64:order) never fails {
-    pass raw read_elf_file(s, path_id, member_id, data_off, data_len, order, false, false);
 };

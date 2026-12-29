@@ -73,7 +73,7 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
     drop list_clear(@s.dynsym_items);
     // Entry 0: STN_UNDEF
     drop list_push(@s.dynsym_items, DynSymItem{
-        sym: NO_SYM, gnu_hash: 0u32, bucket: 0u32, dynstr_off: 0u32, versym: 0u16, is_export: false
+        sym: NO_SYM, gnu_hash: 0u32, bucket: 0u32, dynstr_off: 0u32, versym: 0u16
     });
 
     List<DynSymItem>:imports = raw list_init::<DynSymItem>(32i64);
@@ -96,7 +96,7 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
             uint32:h = raw gnu_hash_str(bname);
             DynSymItem:it = DynSymItem{
                 sym: gs.id, gnu_hash: h, bucket: 0u32, dynstr_off: 0u32,
-                versym: VER_NDX_GLOBAL, is_export: is_exp
+                versym: VER_NDX_GLOBAL
             };
             if (is_exp) { drop list_push(@exports, it); }
             else        { drop list_push(@imports, it); }

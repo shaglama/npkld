@@ -1,5 +1,5 @@
-// Total bounds-checked binary cursor (PORT-03, plan doc 01 section 1 & WP-06)
-// and little-endian byte emitters/patchers.
+// Total bounds-checked binary cursor (PORT-03, plan doc 01 section 1 & WP-06), and
+// numbers written into the output.
 //
 // Every input read goes through BinCursor, which verifies offset + length
 // without overflow before touching Session.raw_bytes.
@@ -82,11 +82,6 @@ pub func:cur_u64_be = uint64(Session->:s, BinCursor:c, uint64:off) {
     pass ((hi => uint64) << 32u64) | (lo => uint64);
 };
 
-pub func:cur_i64 = int64(Session->:s, BinCursor:c, uint64:off) {
-    uint64:v = relay cur_u64(s, c, off);
-    pass v =>! int64;
-};
-
 // Intern a NUL-terminated C string starting at `off` inside string-table slice `c`.
 // Fails with ECursorBounds if `off` is out of bounds or no NUL exists before end of `c`.
 pub func:cur_intern_cstr = StrId(Session->:s, BinCursor:c, uint64:off) {
@@ -97,42 +92,7 @@ pub func:cur_intern_cstr = StrId(Session->:s, BinCursor:c, uint64:off) {
     pass raw intern_raw(s, start, n);
 };
 
-// --- little-endian byte emitters & in-place patchers -------------------------
-
-pub func:emit_u8 = NIL(List<uint8>->:out, uint8:v) never fails {
-    drop list_push(out, v);
-    pass NIL;
-};
-
-pub func:emit_u16 = NIL(List<uint8>->:out, uint16:v) never fails {
-    drop list_reserve(out, 2i64);
-    drop list_push(out, (v & 0FFhexu16) =>! uint8);
-    drop list_push(out, ((v >> 8u16) & 0FFhexu16) =>! uint8);
-    pass NIL;
-};
-
-pub func:emit_u32 = NIL(List<uint8>->:out, uint32:v) never fails {
-    drop list_reserve(out, 4i64);
-    drop list_push(out, (v & 0FFhexu32) =>! uint8);
-    drop list_push(out, ((v >> 8u32) & 0FFhexu32) =>! uint8);
-    drop list_push(out, ((v >> 16u32) & 0FFhexu32) =>! uint8);
-    drop list_push(out, ((v >> 24u32) & 0FFhexu32) =>! uint8);
-    pass NIL;
-};
-
-pub func:emit_u64 = NIL(List<uint8>->:out, uint64:v) never fails {
-    drop list_reserve(out, 8i64);
-    drop emit_u32(out, (v & 0FFFFFFFFhexu64) =>! uint32);
-    drop emit_u32(out, ((v >> 32u64) & 0FFFFFFFFhexu64) =>! uint32);
-    pass NIL;
-};
-
-pub func:emit_zeros = NIL(List<uint8>->:out, int64:n) never fails {
-    if (n <= 0i64) { pass NIL; }
-    drop list_reserve(out, n);
-    for (int64:i in 0i64...n) { drop list_push(out, 0u8); }
-    pass NIL;
-};
+// --- writing numbers into the output ------------------------------------------
 
 // The patchers write into the output image; each checks its range once.
 pub func:patch_u8 = NIL(uint8[]:img, int64:off, uint8:v) never fails {

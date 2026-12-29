@@ -153,7 +153,7 @@ V2 { global: seek; } V1;
 
 `V2` follows `V1`, which must stand before it. A block without a name, `{ ... };`, gives no version and only selects the exports; it has to be the only one in its file. A name wins over a pattern, a later pattern over an earlier one, and `*` loses to all others. `*`, `?` and `[...]` are patterns; a name in quotes stands for itself. `extern "C" { ... }` is allowed, `extern "C++"` isn't.
 
-A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version.
+A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version. The block of the version can still hide it: if `open` matches something behind `local:` there and nothing behind `global:`.
 
 ## Addresses and layout
 

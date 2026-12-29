@@ -94,9 +94,11 @@ func:excluded_archives = List<bool>(Session->:s) never fails {
 func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) never fails {
     int64:none = 0i64 - 1i64;
     if (g.version.i > 0i64) {
-        // Named by .symver. Patterns don't apply to it.
+        // Named by .symver. Only the block of this version has a say in it.
         for (int64:n in 0i64...s.ver_nodes.count) {
-            if (s.ver_nodes[n].name.i == g.version.i) { pass n; }
+            if (s.ver_nodes[n].name.i != g.version.i) { continue; }
+            (<-hide) = raw version_hides(s, n, raw sym_base_name(s, g.name));
+            pass n;
         }
         if (s.opts.mode == LinkMode.SharedDso) {
             discard(raw diag_record(s, SYM_NO_VERSION, raw str_text(s, g.name),

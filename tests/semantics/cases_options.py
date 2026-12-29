@@ -444,6 +444,20 @@ def lists_of_names_add_up(t):
     expect([n for n in names if n.islower()], ["one", "two"], "exports with several version scripts")
 
 
+@case
+def version_scripts_hide_names_with_a_version(t):
+    """A name that .symver gave a version isn't exported if the block of that version keeps it local."""
+    a = t.obj("a.s", ".globl old, new, user\n.symver old, f@V1\n.symver new, f@@V2\nold: ret\nnew: ret\nuser: ret\n")
+    for blocks, names in (("V1 { global: user; local: *; }; V2 { } V1;", {"f@@V2"}),
+                          ("V1 { global: user; f; local: *; }; V2 { } V1;", {"f@V1", "f@@V2"}),
+                          ("V1 { global: user; local: *; }; V2 { global: f; } V1;", {"f@@V2"}),
+                          ("V1 { global: user; local: old; new; }; V2 { local: f; } V1;", {"f@V1"}),
+                          ("V1 { global: user; local: old; new; }; V2 { } V1;", {"f@V1", "f@@V2"})):
+        t.file("v.map", blocks)
+        t.ld("p", "-shared", a, "--version-script=v.map")
+        expect(t.versioned_names("p"), names | {"user@@V1"}, blocks)
+
+
 @case(differs={"lld": "checks this unless --undefined-version is given, and local names too"})
 def version_scripts_can_be_checked(t):
     """--no-undefined-version: a version script may only name what the library defines."""

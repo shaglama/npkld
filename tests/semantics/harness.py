@@ -248,3 +248,9 @@ class Box:
 
     def elf(self, name):
         return Elf((self.dir / name).read_bytes(), name)
+
+    def versioned_names(self, name):
+        """The dynamic symbols of an output with their versions, as in open@@V1."""
+        lines = self.must(["readelf", "-W", "--dyn-syms", name]).out.splitlines()
+        # GNU ld also defines a symbol for each version, which isn't one of the inputs'.
+        return {w[7] for w in map(str.split, lines) if len(w) > 7 and w[0] != "Num:" and w[6] != "ABS"}

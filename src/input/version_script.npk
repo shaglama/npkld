@@ -323,6 +323,19 @@ pub func:version_rule = int64(Session->:s, int64:exact, string:name) never fails
     pass star;
 };
 
+// Whether a version keeps a name to itself that an object gave this version: its block has
+// the name behind local: and not behind global:.
+pub func:version_hides = bool(Session->:s, int64:node, string:name) never fails {
+    bool:hides = false;
+    for (int64:i in 0i64...s.ver_rules.count) {
+        VerRule:r = s.ver_rules[i];
+        if (r.node_idx != node || !(raw rule_matches(s, r, name))) { continue; }
+        if (!r.is_local) { pass false; }
+        hides = true;
+    }
+    pass hides;
+};
+
 // For every interned string the last rule that has just this name, or -1.
 pub func:exact_version_rules = List<int64>(Session->:s) never fails {
     List<int64>:exact = raw list_init::<int64>(s.strings.len);

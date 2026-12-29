@@ -1,0 +1,75 @@
+// The relocations of rewritten instructions, for --emit-relocs (plan doc 03 section 9).
+//
+// gotpcrelx.npk and tls_rewrite.npk replace instructions that look something up by others
+// that know it already. The old relocation would be wrong about the new instruction: whoever
+// moves the image by its relocations would miss an address, and whoever moves its code
+// would take a number for the distance to a GOT slot.
+
+mod:as_rewritten;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../input/reloc_view.npk".*;
+use "../io/region.npk".*;
+use "./tls_rewrite.npk".*;
+
+// Where offset `off` of a section is among the bytes of the inputs, which have the old
+// instructions.
+func:input_at = int64(Session->:s, InputSec->:sec, uint64:off) never fails {
+    pass s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (off =>! int64);
+};
+
+// A load from the GOT that relax_got_load has rewritten.
+func:describe_load = NIL(Session->:s, InputSec->:sec, InputReloc->:rel) never fails {
+    int64:at = raw input_at(s, sec, rel.r_offset);
+    uint8:op = s.raw_bytes[at - 2i64];
+    if ((op & 0C7hexu8) == 003hexu8 || op == 085hexu8) {
+        // The field holds the address itself, no longer a distance from its own end.
+        rel.r_type = R_X86_64_32S;
+        rel.r_addend = rel.r_addend +% 4i64;
+        pass NIL;
+    }
+    rel.r_type = R_X86_64_PC32;
+    if (op == 0FFhexu8 && s.raw_bytes[at - 1i64] == 025hexu8) { rel.r_offset = rel.r_offset -% 1u64; } // a jump
+    pass NIL;
+};
+
+// A thread-local access that was rewritten. False if nothing is left of the relocation.
+func:describe_access = bool(Session->:s, InputSec->:sec, TlsRelaxKind:relax, InputReloc->:rel) never fails {
+    uint32:rt = raw reloc_base(rel.r_type);
+    if (rt == R_X86_64_TLSLD || rt == R_X86_64_TLSDESC_CALL) { pass false; }
+    if (relax == TlsRelaxKind.LdToLe) {
+        rel.r_type = is (rt == R_X86_64_DTPOFF64) : R_X86_64_TPOFF64 : R_X86_64_TPOFF32;
+        pass true;
+    }
+    if (relax == TlsRelaxKind.GdToLe || relax == TlsRelaxKind.GdToIe) {
+        // The second of the two new instructions has the field.
+        rel.r_offset = rel.r_offset +% (raw ie_field_after(s.raw_bytes, raw input_at(s, sec, rel.r_offset)));
+    }
+    if (relax == TlsRelaxKind.GdToIe || relax == TlsRelaxKind.DescToIe) {
+        rel.r_type = R_X86_64_GOTTPOFF;
+        pass true;
+    }
+    // _TLS_MODULE_BASE_ stands for the thread pointer itself, whose offset is 0.
+    InputSym->:isym = @s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
+    if (isym.global_sym.i > 0i64 && isym.global_sym.i == s.slot_plan.tls_base.i) { pass false; }
+    rel.r_type = R_X86_64_TPOFF32;
+    rel.r_addend = rel.r_addend +% 4i64;
+    pass true;
+};
+
+// Change `rel`, which is relocation `ri` of a section, to what the finished image needs in
+// its place. False if it needs none.
+pub func:as_rewritten = bool(Session->:s, InputSec->:sec, int64:ri, InputReloc->:rel) never fails {
+    if (raw reloc_consumed(s, sec, ri)) { pass false; }
+    if (raw reloc_got_relaxed(s, sec, ri)) {
+        drop describe_load(s, sec, rel);
+        pass true;
+    }
+    TlsRelaxKind:relax = raw reloc_tls_relax(s, sec, ri);
+    if (relax == TlsRelaxKind.TlsNone) { pass true; }
+    pass raw describe_access(s, sec, relax, rel);
+};

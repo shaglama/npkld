@@ -40,6 +40,7 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `-r`, `-i`, `--relocatable`, `-Ur` | One object made of all the inputs, to be linked again later. See [joined objects](#joined-objects). |
 | `--force-group-allocation` | With `-r`: turn section groups into ordinary sections. |
 | `-d`, `-dc`, `-dp` | With `-r`: give common symbols their place in `.bss`. Other outputs do that anyway. |
+| `-q`, `--emit-relocs` | Keep the relocations in the file, for tools that move a finished program or parts of it. See [kept relocations](#kept-relocations). |
 | `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). |
 | `-m EMULATION` | Only `elf_x86_64` is there. |
 | `-I FILE`, `--dynamic-linker=FILE` | The loader of a dynamic program. Default: `/lib64/ld-linux-x86-64.so.2`. |
@@ -63,6 +64,23 @@ Whether a program without `-pie` is static or dynamic follows from its inputs. I
 - `--defsym`, `--wrap`, `-u`, `--build-id`, `-Map` and `--dependency-file` work as in other links.
 
 `-r` can't be combined with `-shared`, `-pie`, `--oformat=binary`, `--image-base`, `-Ttext`, `--section-start` and the like. What else is about programs, such as `--eh-frame-hdr` or `-z now`, has no effect, as compilers pass it anyway.
+
+### Kept relocations
+
+A finished program has its addresses filled in, and nothing says any more where they are. `-q` keeps that knowledge, for programs like these:
+
+- `relocs`, which comes with the Linux kernel and makes the list by which a kernel moves to a random address,
+- `GenFw` of EDK2, which turns the modules of UEFI firmware into PE files,
+- LLVM's BOLT, which puts functions next to each other that run together.
+
+The program is the same as without the option, except for its build ID. Behind it, the file has:
+
+- For each section with relocations, one called `.rela.NAME`, such as `.rela.text`. They speak of addresses and symbols in the output, not in the inputs.
+- The symbols that these refer to, even if `-x`, `-X` or `-s` leaves out the others.
+
+If npkld has replaced an instruction of the compiler, for example one that loaded an address from the GOT, the relocation is about the new one. A reference to something that was left out has none. Nor have the sections that npkld makes, such as `.got` and `.plt`; what the loader has to change in those stands in `.rela.dyn`.
+
+An object made with `-r` has its relocations in any case. A flat image has no place for them, so the option is an error with `--oformat=binary`.
 
 ## Inputs
 
@@ -334,7 +352,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do |
 |---|---|
-| `-q`, `--emit-relocs` | Keep the relocations in the output. |
 | `-N`, `--omagic` | Make the code writable. |
 | `-dT FILE`, `--default-script=FILE` | Use a linker script unless there's another one. |
 | `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |

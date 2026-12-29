@@ -159,6 +159,7 @@ pub struct:Options = {
     bool:oformat_binary;        // --oformat=binary
     bool:export_dynamic;        // -E / --export-dynamic
     bool:strip_all;             // -s / --strip-all
+    bool:emit_relocs;           // -q / --emit-relocs, for an image. An object has its relocations anyway
     bool:strip_debug;           // -S / --strip-debug
     LocalSyms:locals;          // -x, -X, --discard-none
     Packing:packing;            // --compress-debug-sections
@@ -401,6 +402,7 @@ pub func:options_default = Options() never fails {
         oformat_binary: false,
         export_dynamic: false,
         strip_all: false,
+        emit_relocs: false,
         strip_debug: false,
         locals: LocalSyms.LocalsDefault,
         packing: Packing.PackingNone,

@@ -8,7 +8,8 @@ and the commands of a job that fails can be repeated.
 
 In every fourth job npkld joins some of the inputs with -r first. That must change nothing,
 whichever linker goes on with the object. In every third, the objects of the archives stand
-between --start-lib and --end-lib instead, which must change nothing either.
+between --start-lib and --end-lib instead, which must change nothing either. In every fifth,
+unless it asks for -s, both linkers keep the relocations, and the audit looks at npkld's.
 """
 
 import argparse
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 
+import elf_audit
 from tool_paths import LLVM_BIN, NPKLD
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -225,6 +227,8 @@ def make_job(idx: int, pool: dict) -> dict:
     flags += ["-z", "now" if bind_now else "lazy"]
     if strip:
         flags.append("-s")
+    elif idx % 5 == 2:
+        flags.append("--emit-relocs")
     if export_dyn:
         flags.append("-E")
     if uses_so:
@@ -325,6 +329,11 @@ def run_batch(args_tuple):
             if e_lld.returncode != 0 or e_lld.stdout.strip() != job["expect_out"]:
                 failures.append((job["idx"], job["scen"], f"lld run={e_lld.returncode} {e_lld.stdout.strip()!r} != want {job['expect_out']!r}"))
                 continue
+            if "--emit-relocs" in job["flags"]:
+                kept = elf_audit.check_kept_relocs(elf_audit.ElfFile(pathlib.Path(out_npk).read_bytes(), out_npk))
+                if kept["result"] != "Passed":
+                    failures.append((job["idx"], job["scen"], f"kept relocations: {kept}"))
+                    continue
             passed += 1
     return passed, failures
 

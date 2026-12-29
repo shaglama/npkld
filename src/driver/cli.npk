@@ -91,7 +91,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("q emit-relocs N omagic", name) ||
+    pass raw one_of("N omagic", name) ||
          raw one_of("f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
@@ -598,6 +598,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     // What it leaves out.
     if (raw one_of("s strip-all", name)) { s.opts.strip_all = true; pass Applied.Yes; }
     if (raw one_of("S strip-debug", name)) { s.opts.strip_debug = true; s.opts.strip_all = false; pass Applied.Yes; }
+    if (raw one_of("q emit-relocs", name)) { s.opts.emit_relocs = true; pass Applied.Yes; }
     if (raw one_of("x discard-all", name)) { s.opts.locals = LocalSyms.LocalsNone; pass Applied.Yes; }
     if (raw one_of("X discard-locals", name)) { s.opts.locals = LocalSyms.LocalsNoTemps; pass Applied.Yes; }
     if (raw str_eq(name, "discard-none")) { s.opts.locals = LocalSyms.LocalsAll; pass Applied.Yes; }
@@ -760,6 +761,7 @@ func:choose_relocatable = bool(Session->:s, Parse->:ps) never fails {
         pass false;
     }
     s.opts.mode = LinkMode.Relocatable;
+    s.opts.emit_relocs = false;
     s.opts.eh_frame_hdr = false;
     if (!s.opts.entry_given) { s.opts.entry = ""; }
     pass true;
@@ -771,6 +773,10 @@ func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
     if (ps.relocatable) { pass raw choose_relocatable(s, ps); }
     if (ps.shared && ps.pie) {
         discard(raw diag_simple(s, CLI_CONFLICT, "-shared and -pie ask for different files"));
+        pass false;
+    }
+    if (s.opts.emit_relocs && s.opts.oformat_binary) {
+        discard(raw diag_simple(s, CLI_CONFLICT, "--emit-relocs keeps relocations, and a flat image has no place for them"));
         pass false;
     }
     LinkMode:mode = LinkMode.DynamicExec;

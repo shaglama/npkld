@@ -4,7 +4,7 @@ import re
 import struct
 
 from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC,
-                     SHF_COMPRESSED, SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed,
+                     SHF_COMPRESSED, SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Elf, Failed,
                      case, expect, expect_in, expect_not_in)
 
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
@@ -604,3 +604,289 @@ def parts_of_init_run_one_after_the_other(t):
         syscall
         """)
     t.prints(t.ld("p", "a.o", "b.o"), "")
+
+
+# --- relocations that stay ---------------------------------------------------
+
+R_64, R_PC32, R_PLT32, R_32, R_32S, R_GOTTPOFF, R_TPOFF32, R_PC64 = 1, 2, 4, 10, 11, 22, 23, 24
+
+
+@case
+def relocations_stay_on_request(t):
+    """--emit-relocs keeps the relocations of every section beside it, with their new places."""
+    t.obj("a.s", """
+        .globl _start
+        _start: call f
+        movq $table+8, %rax
+        movl inner(%rip), %eax
+        .section .data.a,"aw"
+        .globl table
+        table: .quad f, _start+1
+        inner: .long 5
+        .section .debug_info,"",@progbits
+        .quad f
+        """)
+    t.obj("b.s", ".globl f\nf: jmp .Lb\n.section .text.b,\"ax\"\nnop\n.Lb: ret\n.data\n.byte 1\n.p2align 3\nown: .quad own")
+    plain = t.elf(t.ld("p", "a.o", "b.o"))
+    expect([n for n in plain.section_names() if n.startswith(".rela")], [], "relocations without the option")
+    elf = t.elf(t.ld("q", "-q", "a.o", "b.o"))
+    for name in (".text", ".data", ".debug_info"):
+        expect(elf.content(name), plain.content(name) if name != ".debug_info" else elf.content(name), f"contents of {name}")
+        sh = elf.section(".rela" + name)
+        expect((sh["sh_type"], sh["sh_flags"], sh["sh_addr"], sh["sh_entsize"]), (4, 0x40, 0, 24), f"header of .rela{name}")
+        expect((elf.shdrs[sh["sh_info"]]["name"], elf.shdrs[sh["sh_link"]]["name"]), (name, ".symtab"), f"sections of .rela{name}")
+    at_b = elf.sym("f")["value"] - elf.section(".text")["sh_addr"]
+    expect(sorted(elf.kept_relocs(".text"))[:3],
+           [(1, R_PLT32, "f", -4), (8, R_32S, "table", 8), (14, R_PC32, ".data", 12)], "about .text")
+    expect([r[:3] for r in elf.kept_relocs(".text") if r[0] > at_b], [(at_b + 1, R_PC32, ".text")], "about f")
+    expect(sorted(elf.kept_relocs(".data")),
+           [(0, R_64, "f", 0), (8, R_64, "_start", 1), (32, R_64, ".data", 32)], "about .data")
+    expect(elf.kept_relocs(".debug_info"), [(0, R_64, "f", 0)], "about .debug_info")
+    t.ld("q2", "--emit-relocs", "a.o", "b.o")
+    expect((t.dir / "q2").read_bytes() == (t.dir / "q").read_bytes(), True, "the same by its long name")
+
+
+def move_image(data, by):
+    """Move a program that is linked for a fixed address, by nothing but the relocations that it
+    keeps, as a kernel does that chooses its place at random."""
+    elf, data = Elf(data), bytearray(data)
+    for sh in elf.shdrs[1:]:
+        about = elf.shdrs[sh["sh_info"]]
+        if sh["sh_type"] != 4 or not about["sh_flags"] & SHF_ALLOC:
+            continue
+        syms = elf.symbols()
+        for place, info, _ in struct.iter_unpack("<QQq", elf.section_bytes(sh)):
+            at = place - about["sh_addr"] + about["sh_offset"]
+            form = {R_64: "<Q", R_32: "<I", R_32S: "<i"}.get(info & 0xFFFFFFFF)
+            if form and syms[info >> 32]["shndx"] not in (SHN_UNDEF, SHN_ABS):
+                struct.pack_into(form, data, at, struct.unpack_from(form, data, at)[0] + by)
+    for i, p in enumerate(elf.phdrs):
+        struct.pack_into("<QQ", data, elf.e_phoff + 56 * i + 16, p["p_vaddr"] + by, p["p_paddr"] + by)
+    struct.pack_into("<Q", data, 24, elf.e_entry + by)
+    return bytes(data)
+
+
+@case
+def a_program_can_be_moved_by_its_relocations(t):
+    """Together the kept relocations name every address in the image, so that it runs elsewhere."""
+    flags = ["-O2", "-fno-pic", "-fno-pie", "-ffreestanding", "-fno-stack-protector", "-fcf-protection=none"]
+    t.obj("a.c", """
+        extern const char *const words[]; extern int (*const steps[])(int); int pick(int);
+        int count = 3; int *where = &count; static int hidden = 4; int *there[2] = {&hidden, &hidden + 1};
+        static long call(long n, long a, const void *b, long c) {
+            long r; __asm__ volatile("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory"); return r; }
+        static void say(const char *w) { long n = 0; while (w[n]) n++; call(1, 1, w, n); }
+        void start(void) {
+            for (int i = 0; i < *where; i++) say(words[i]);
+            int v = 1;
+            for (int i = 0; i < *there[0]; i++) v = steps[i](v) + pick(i);
+            say("done\\n");
+            call(60, v - 21 + (there[1] - &hidden - 1), 0, 0);
+        }
+        __asm__(".globl _start\\n_start: and $-16, %rsp\\n call start");
+        """, *flags)
+    t.obj("b.c", """
+        const char *const words[] = {"moved ", "and ", "done\\n"};
+        static int twice(int v) { return 2 * v; } static int more(int v) { return v + 1; }
+        int (*const steps[])(int) = {twice, more, twice, more};
+        int pick(int i) { switch (i) { case 0: return 1; case 1: return 2; case 2: return more(3);
+                          case 3: return 4; case 4: return twice(9); case 5: return 77; default: return 0; } }
+        """, *flags, "-fno-inline", "-fno-tree-switch-conversion", "--param=case-values-threshold=2")
+    t.prints(t.ld("p", "-q", "a.o", "b.o"), "moved and done\ndone")
+    absolute = sum(r[1] in (R_64, R_32, R_32S) for name in (".text", ".rodata", ".data") for r in t.elf("p").kept_relocs(name))
+    expect(absolute > 20, True, f"{absolute} addresses to be changed")
+    t.program("moved", move_image((t.dir / "p").read_bytes(), 0x12340000))
+    t.prints("moved", "moved and done\ndone")
+
+
+@case(differs={"lld": "keeps the type of a load from the GOT for what isn't one any more"})
+def rewritten_loads_have_other_relocations(t):
+    """Where the linker rewrote an instruction, the relocation is about the new one."""
+    a = t.obj("a.s", """
+        .globl _start
+        _start: xorl %edi, %edi
+        movq v@GOTPCREL(%rip), %rax
+        cmpq v@GOTPCREL(%rip), %rax
+        setne %dil
+        movq $v, %rbx
+        testq %rbx, v@GOTPCREL(%rip)
+        sete %cl
+        orb %cl, %dil
+        call *f@GOTPCREL(%rip)
+        jmp *g@GOTPCREL(%rip)
+        .globl f, g
+        f: ret
+        g: movl $60, %eax
+        syscall
+        .data
+        .quad 0
+        .globl v
+        v: .quad 0
+        """)
+    t.prints(t.ld("p", "-q", a), "")
+    elf = t.elf("p")
+    kept = elf.kept_relocs(".text")
+    expect([(kind, about, add) for _, kind, about, add in kept[1:]],
+           [(R_32S, "v", 0), (R_32S, "v", 0), (R_32S, "v", 0), (R_PC32, "f", -4), (R_PC32, "g", -4)], "relocations")
+    expect(kept[0][1:] in ((R_PC32, "v", -4), (R_32S, "v", 0)), True, f"{kept[0]} is about lea or mov")
+    code = elf.content(".text")
+    expect(code[kept[-1][0] - 1], 0xE9, "the jump before its field")
+    t.program("moved", move_image((t.dir / "p").read_bytes(), 0x12340000))
+    t.prints("moved", "")
+
+
+@case(differs={"lld": "keeps the types of the long forms", "bfd": "keeps the types of the long forms"})
+def rewritten_thread_locals_have_other_relocations(t):
+    """What is left of a thread-local access is an offset, or the place of a slot that holds one."""
+    source = """
+        __thread int here = 5; static __thread int own = 6; extern __thread int there;
+        int *a(void) { return &here; } int *b(void) { return &own; } int *c(void) { return &there; }
+        """
+    t.obj("m.c", """
+        #include <stdio.h>
+        int *a(void); int *b(void); int *c(void); int main(void) { printf("%d %d %d\\n", *a(), *b(), *c()); return 0; }""")
+    t.obj("there.c", "__thread int before = 1; __thread int there = 7;")
+    t.link("libthere.so", t.obj("shared.c", "__thread int before = 1; __thread int there = 7;", "-fPIC"), "-shared")
+    for dialect in ("gnu", "gnu2"):
+        t.obj("a.c", source, "-O1", "-fPIC", "-ftls-model=global-dynamic", f"-mtls-dialect={dialect}")
+        t.obj("l.c", "static __thread int x[2] = {1, 2}; int *d(int i) { return &x[i]; }", "-O1", "-fPIC",
+              "-ftls-model=local-dynamic", f"-mtls-dialect={dialect}")
+        for name, args in (("static", ["-static", "there.o"]), ("dynamic", ["libthere.so"])):
+            t.prints(t.link("p", "m.o", "a.o", "l.o", *args, "-Wl,-q"), "5 6 7")
+            elf = t.elf("p")
+            found = {(about, kind) for _, kind, about, _ in elf.kept_relocs(".text") if about in ("here", "own", "there", "x")}
+            expect(found, {("here", R_TPOFF32), ("own", R_TPOFF32), ("x", R_TPOFF32),
+                           ("there", R_TPOFF32 if name == "static" else R_GOTTPOFF)}, f"{dialect}, {name}")
+            expect([r for r in elf.relocs(".rela.text") if r[2] in ("__tls_get_addr", "_TLS_MODULE_BASE_")], [], "calls that are gone")
+
+
+@case
+def kept_relocations_bring_their_symbols(t):
+    """A symbol that a kept relocation refers to stays, whatever -x and --gc-sections say."""
+    t.obj("a.s", """
+        .globl _start
+        _start: leaq .Lword(%rip), %rax
+        leaq word(%rip), %rax
+        movl $absent, %eax
+        .weak absent
+        .section .text.unused,"ax"
+        unused: leaq other(%rip), %rax
+        .section .rodata.str1.1,"aMS",@progbits,1
+        .Lword: .string "one"
+        word: .string "two"
+        other: .string "three"
+        .section .debug_info,"",@progbits
+        .long 1
+        .quad unused, _start
+        """)
+    for flag in ("-x", "-X", "--discard-none"):
+        elf = t.elf(t.ld("p", "-q", flag, "--gc-sections", "a.o"))
+        expect([r[1:] for r in elf.kept_relocs(".text")],
+               [(R_PC32, ".Lword", -4), (R_PC32, "word", -4), (R_32, "absent", 0)], f"relocations with {flag}")
+        expect(elf.sym("absent")["shndx"], SHN_UNDEF, "the absent one")
+        # GNU ld and ld.lld leave one of no type for what was dropped.
+        expect([r for r in elf.kept_relocs(".debug_info") if r[1]], [(12, R_64, "_start", 0)], "about .debug_info")
+    elf = t.elf(t.ld("p", "-q", "-S", "a.o"))
+    expect([n for n in elf.section_names() if "debug" in n], [], "nothing about debug information with -S")
+
+
+@case(differs={"lld": "keeps none about .eh_frame"})
+def unwind_records_keep_their_relocations(t):
+    """The records of .eh_frame move one by one, and their relocations with them."""
+    body = """
+        .cfi_startproc
+        .cfi_personality 0x1b, person
+        nop
+        ret
+        .cfi_endproc
+        """
+    t.obj("a.s", f".globl _start\n_start: {body}.section .text.no,\"ax\"\nno: {body}")
+    t.obj("b.s", f".globl person\nperson: ret\n.globl f\nf: {body}")
+    elf = t.elf(t.ld("p", "-q", "--gc-sections", "-u", "f", "a.o", "b.o"))
+    kept = [r for r in elf.kept_relocs(".eh_frame") if r[1]]
+    text = elf.section(".text")["sh_addr"]
+    expect([r[1:3] for r in kept], [(R_PC32, "person"), (R_PC32, ".text"), (R_PC32, ".text")], "relocations")
+    expect([r[3] for r in kept[1:]], [0, elf.sym("f")["value"] - text], "the two functions that are left")
+
+
+@case(differs={"lld": "takes 1 for the size of pages with -n"})
+def firmware_modules(t):
+    """EDK2 links the modules of UEFI firmware like this. Another program makes PE files of them, by
+    the relocations that they keep."""
+    t.obj("m.c", """
+        extern int other(int); extern const char *names[3]; extern int zero[100]; extern int ext;
+        int *p = &ext; static int (*table[])(int) = { other, other };
+        __attribute__((ms_abi)) int _ModuleEntryPoint(void *h, void *s) {
+            zero[3] = names[1][0]; return other(zero[3]) + *p + table[zero[4] & 1](3) + ext; }""",
+          "-Os", "-fpie", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-mno-red-zone")
+    t.obj("n.c", """
+        const char *names[3] = { "one", "two", "three" }; int zero[100]; int ext = 5;
+        int other(int x) { return x + ext; } int unused(int x) { return x * 3; }""",
+          "-Os", "-fpie", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-mno-red-zone")
+    t.ar("lib.a", "m.o", "n.o")
+    t.file("module.lds", """SECTIONS {
+        . = PECOFF_HEADER_SIZE;
+        .text : ALIGN(CONSTANT(COMMONPAGESIZE)) { *(.text .text.*) *(.rodata .rodata.*) *(.got .got.*) }
+        .data ALIGN(ALIGNOF(.text)) : ALIGN(CONSTANT(COMMONPAGESIZE)) { *(.data .data.*) *(.bss .bss.*) }
+        .eh_frame ALIGN(CONSTANT(COMMONPAGESIZE)) : { KEEP (*(.eh_frame)) }
+        .rela (INFO) : { *(.rela .rela.*) }
+        /DISCARD/ : { *(.note.*) *(.interp) *(.dynsym) *(.dynstr) *(.dynamic) *(.hash .gnu.hash) *(.comment) *(COMMON) } }""")
+    elf = t.elf(t.ld("m.dll", "-n", "-q", "-pie", "--gc-sections", "-z", "common-page-size=0x40", "--oformat=elf64-x86-64",
+                     "--entry", "_ModuleEntryPoint", "-u", "_ModuleEntryPoint", "--defsym=PECOFF_HEADER_SIZE=0x228",
+                     "-T", "module.lds", "--start-group", "lib.a", "--end-group"))
+    code, data = elf.section(".text"), elf.section(".data")
+    expect((code["sh_addr"], data["sh_addr"] % 0x40, data["sh_addr"] < 0x1000), (0x240, 0, True), "addresses")
+    addresses = [r for r in elf.kept_relocs(".data") if r[1] == R_64]
+    loader = {place - data["sh_addr"]: add for place, _, _, add in elf.relocs(".rela")}
+    expect((len(addresses), sorted(loader)), (6, sorted(r[0] for r in addresses)), "places of addresses")
+    for at, value in loader.items():
+        expect(struct.unpack_from("<Q", elf.content(".data"), at)[0], value, f"address at {at:#x} of .data")
+    expect("unused" in [s["name"] for s in elf.symbols()], False, "the unused function")
+
+
+@case(differs={"lld": "leaves out what the loader will write anyway"})
+def moving_images_keep_relocations_too(t):
+    """In a PIE or a library, what the linker is told stands beside what it tells the loader."""
+    a = t.obj("a.c", """
+        #include <stdio.h>
+        extern int far; int near = 1; int *both[] = {&far, &near}; int g(void);
+        int main(void) { printf("%d\\n", *both[0] + *both[1] + g()); return 0; }""", "-fPIC", "-O1")
+    b = t.obj("b.c", "int far = 20; int h(void) { return 300; } int g(void) { return h(); }", "-fPIC", "-O1")
+    t.link("libb.so", b, "-shared", "-Wl,-q")
+    lib = t.elf("libb.so")
+    expect([r[1:] for r in lib.kept_relocs(".text") if r[2] == "h"], [(R_PLT32, "h", -4)], "a call by a stub")
+    t.prints(t.link("p", a, "libb.so", "-pie", "-Wl,-q"), "321")
+    elf = t.elf("p")
+    expect(sorted(r[2:] for r in elf.kept_relocs(".data.rel.ro" if ".rela.data.rel.ro" in elf.section_names() else ".data")
+                  if r[2] in ("far", "near")), [("far", 0), ("near", 0)], "relocations of the table")
+    expect(".rela.dyn" in elf.section_names(), True, "the loader has its own")
+
+
+@case(differs={"lld": "refuses the two together", "bfd": "refuses them if a local symbol has to stay"})
+def stripped_images_keep_what_relocations_need(t):
+    """With -s and --emit-relocs only those symbols stay that a relocation refers to."""
+    a = t.obj("a.s", """
+        .globl _start
+        _start: call f
+        lea named(%rip), %rax
+        .globl f, g
+        f: ret
+        g: ret
+        .section .rodata.str1.1,"aMS",@progbits,1
+        named: .string "x"
+        unnamed: .string "y"
+        """)
+    elf = t.elf(t.ld("p", "-q", "-s", a))
+    expect(elf.sym_names(), ["f", "named"], "symbols")
+    expect([r[1:] for r in elf.kept_relocs(".text")], [(R_PLT32, "f", -4), (R_PC32, "named", -4)], "relocations")
+
+
+@case
+def relocations_of_other_outputs(t):
+    """An object made with -r has relocations anyway, and a flat image has no place for any."""
+    a = t.obj("a.s", ".globl _start\n_start: call f\n.globl f\nf: ret")
+    t.ld("r1", "-r", a)
+    t.ld("r2", "-r", "-q", a)
+    expect((t.dir / "r1").read_bytes() == (t.dir / "r2").read_bytes(), True, "the same object with and without")
+    if t.npkld:  # the others mostly say nothing and leave them out
+        t.refused(t.ld_try("-q", "--oformat=binary", "-o", "p", a), "NPKLD-CLI-007", "a flat image has no place")

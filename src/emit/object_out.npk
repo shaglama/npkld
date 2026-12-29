@@ -17,7 +17,7 @@ use "../io/region.npk".*;
 use "../layout/eh_frame_hdr.npk".*;
 use "../resolve/intern.npk".*;
 use "./build_id.npk".*;
-use "./object_relocs.npk".*;
+use "./kept_relocs.npk".*;
 use "./object_syms.npk".*;
 use "./pack_debug.npk".*;
 use "./str_table.npk".*;
@@ -30,12 +30,12 @@ struct:Numbers = {
     bool:has_far;            // some symbols may need .symtab_shndx
 };
 
-func:give_numbers = Numbers(Session->:s, ObjectRefs->:refs) never fails {
-    Numbers:n = Numbers{ relocs: raw list_init::<uint32>(refs.counts.count + 1i64), symtab: 0u32,
+func:give_numbers = Numbers(Session->:s, KeptRelocs->:kept) never fails {
+    Numbers:n = Numbers{ relocs: raw list_init::<uint32>(kept.counts.count + 1i64), symtab: 0u32,
                          has_far: s.out_secs.count >= (SHN_LORESERVE => int64) };
     int64:next = s.out_secs.count + 1i64;
-    for (int64:i in 0i64...refs.counts.count) {
-        bool:some = refs.counts[i] > 0i64;
+    for (int64:i in 0i64...kept.counts.count) {
+        bool:some = kept.counts[i] > 0i64;
         drop list_push(@n.relocs, is (some) : (next =>! uint32) : 0u32);
         if (some) { next = next + 1i64; }
     }
@@ -115,14 +115,6 @@ func:place_in_file = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Make room for the relocations of every section.
-func:place_relocs = NIL(Session->:s, ObjectRefs->:refs) never fails {
-    for (int64:i in 0i64...refs.counts.count) {
-        if (refs.counts[i] > 0i64) { refs.places[i] = raw append_zeros(s, 8i64, refs.counts[i] * 24i64); }
-    }
-    pass NIL;
-};
-
 func:has_retained = bool(Session->:s) never fails {
     for (int64:i in 0i64...s.out_secs.count) {
         if ((s.out_secs[i].sh_flags & SHF_GNU_RETAIN) != 0u64) { pass true; }
@@ -143,7 +135,7 @@ func:append_far = SecHeader(Session->:s, StrTable->:names, ObjectSyms->:syms, ui
 };
 
 // The headers of all sections, in the order of their numbers, up to the symbol table.
-func:list_headers = List<SecHeader>(Session->:s, StrTable->:names, ObjectRefs->:refs, Numbers->:n, Lists->:groups) never fails {
+func:list_headers = List<SecHeader>(Session->:s, StrTable->:names, KeptRelocs->:kept, Numbers->:n, Lists->:groups) never fails {
     List<SecHeader>:headers = raw list_init::<SecHeader>((s.out_secs.count * 2i64) + 6i64);
     drop list_push(@headers, raw table_header(0u32, SHT_NULL, 0u64, 0u64, 0u64));
     for (int64:i in 0i64...s.out_secs.count) {
@@ -151,43 +143,36 @@ func:list_headers = List<SecHeader>(Session->:s, StrTable->:names, ObjectRefs->:
         if (groups.is_member[i + 1i64]) { h.flags = h.flags | SHF_GROUP; }
         drop list_push(@headers, h);
     }
-    for (int64:i in 1i64...refs.counts.count) {
-        if (refs.counts[i] == 0i64) { continue; }
-        uint64:size = (refs.counts[i] * 24i64) =>! uint64;
-        StrId:name = raw intern_str(s, string_concat(".rela", raw str_text(s, s.out_secs[i - 1i64].name)));
-        // The places have moved on to the ends.
-        SecHeader:h = raw table_header(raw str_table_add(s, names, name), SHT_RELA, (refs.places[i] =>! uint64) - size, size, 8u64);
-        h.flags = SHF_INFO_LINK | (is (groups.is_member[i]) : SHF_GROUP : 0u64);
-        h.link = n.symtab;
-        h.info = i =>! uint32;
-        h.entsize = ELF64_RELA_SIZE;
-        drop list_push(@headers, h);
+    drop list_reloc_headers(s, @headers, names, kept, n.symtab);
+    for (int64:i in 1i64...kept.counts.count) {
+        int64:at = n.relocs[i] => int64;
+        if (at > 0i64 && groups.is_member[i]) { headers[at].flags = headers[at].flags | SHF_GROUP; }
     }
     pass headers;
 };
 
 // Put the object together and write it. False after an error.
 pub func:emit_object = bool(Session->:s) never fails {
-    ObjectRefs:refs = raw new_object_refs(s);
-    if (!(raw take_relocs(s, @refs))) { pass false; }
-    Numbers:n = raw give_numbers(s, @refs);
+    KeptRelocs:kept = raw new_kept_relocs(s);
+    if (!(raw take_relocs(s, @kept))) { pass false; }
+    Numbers:n = raw give_numbers(s, @kept);
     Lists:groups = raw list_groups(s, @n);
     drop place_in_file(s);
     if (!(raw put_plain_contents(s))) { pass false; }
     drop copy_records(s, raw region_view(s.img_map));
     drop put_groups(s, @groups);
-    drop put_marks(s, @refs);
+    drop put_marks(s, @kept);
     drop pack_debug_sections(s);
-    drop place_relocs(s, @refs);
+    drop place_relocs(s, @kept);
 
     StrTable:sym_names = raw str_table_new(s);
-    ObjectSyms:syms = raw emit_object_syms(s, @refs, @sym_names);
+    ObjectSyms:syms = raw emit_object_syms(s, @kept.entries, @sym_names);
     drop link_groups(s, @n, @syms);
-    refs.writes = true;
-    discard(raw take_relocs(s, @refs)); // what is wrong with them has been said
-
     StrTable:names = raw str_table_new(s);
-    List<SecHeader>:headers = raw list_headers(s, @names, @refs, @n, @groups);
+    List<SecHeader>:headers = raw list_headers(s, @names, @kept, @n, @groups);
+    kept.writes = true;
+    discard(raw take_relocs(s, @kept)); // what is wrong with them has been said
+
     SecHeader:h = raw table_header(raw str_table_add(s, @names, raw intern_str(s, ".symtab")), SHT_SYMTAB,
                                    syms.first =>! uint64, (syms.count * 24i64) =>! uint64, 8u64);
     h.entsize = ELF64_SYM_SIZE;

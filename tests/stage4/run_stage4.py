@@ -620,7 +620,7 @@ no_rel_weak:
 def test_at22(td: pathlib.Path):
     d = td / "at22"
     d.mkdir()
-    # 1. Generate 110 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
+    # 1. Generate 125 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
     outputs = []
     # Base objects for fast linking of 110 varied outputs
     (d / "a.c").write_text('#include <stdio.h>\nint addk(int x){return x+1;}\nint main(void){printf("%d\\n", addk(41)); return 0;}\n')
@@ -631,7 +631,7 @@ def test_at22(td: pathlib.Path):
     subprocess.run([CC, "-fPIC", "-O2", "-c", d / "dso.c", "-o", d / "dso.o"], check=True)
     subprocess.run([CC, "-c", d / "tiny.s", "-o", d / "tiny.o"], check=True)
 
-    # 22 variants x 5 modes = 110 outputs!
+    # 25 variants x 5 modes = 125 outputs!
     combos = [
         ([], []),
         (["-z", "now"], ["-z", "now"]),
@@ -655,8 +655,11 @@ def test_at22(td: pathlib.Path):
         (["--gc-sections", "--build-id=fast"], ["--gc-sections"]),
         (["--hash-style=both", "-z", "pack-relative-relocs"], []),
         (["--hash-style=sysv", "--pack-dyn-relocs=relr", "-s"], []),
+        (["-q"], ["-q"]),
+        (["-q", "-s"], ["-q"]),
+        (["--emit-relocs", "--gc-sections"], ["--gc-sections"]),
     ]
-    assert len(combos) == 22
+    assert len(combos) == 25
     reports = []
     for ci, (fl, aud_fl) in enumerate(combos):
         # 1. StaticExec
@@ -681,7 +684,7 @@ def test_at22(td: pathlib.Path):
         assert run_cmd([NPKLD, "-static", "-pie", "--no-dynamic-linker", *fl, "-o", str(o5), str(d / "tiny.o")]).returncode == 0
         outputs.append((o5, "StaticPie", aud_fl))
 
-    assert len(outputs) == 110
+    assert len(outputs) == 125
     for path, mode, afl in outputs:
         rep = elf_audit.audit_elf(str(path), mode, afl, [])
         failed = [c for c in rep["checks"] if c["result"] == "Failed"]
@@ -716,15 +719,17 @@ w_local: .quad 5
     for style in ("gnu", "sysv", "both"):
         for pack in ([], ["-z", "pack-relative-relocs"]):
             for mode, kind in (("SharedDso", ["-shared"]), ("StaticPie", ["-static", "-pie", "-e", "f"])):
-                o = d / f"words_{style}_{len(pack)}_{mode}"
-                r = run_cmd([NPKLD, *kind, *pack, f"--hash-style={style}", "-o", str(o), str(d / "words.o")])
-                assert r.returncode == 0, r.stderr
-                rep = elf_audit.audit_elf(str(o), mode, [], [str(d / "words.o")])
-                failed = [c for c in rep["checks"] if c["result"] == "Failed"]
-                assert not failed, f"AT-22 audit failed on {o}: {failed}"
-                examined = {c["name"]: c["examined"] for c in rep["checks"]}["Relocations"]
-                assert examined >= 2 * 72, f"{o}: only {examined} relocations examined"
-                reports.append(rep)
+                for keep in ([], ["-q"]):
+                    o = d / f"words_{style}_{len(pack)}_{mode}{''.join(keep)}"
+                    r = run_cmd([NPKLD, *kind, *pack, *keep, f"--hash-style={style}", "-o", str(o), str(d / "words.o")])
+                    assert r.returncode == 0, r.stderr
+                    rep = elf_audit.audit_elf(str(o), mode, keep, [str(d / "words.o")])
+                    failed = [c for c in rep["checks"] if c["result"] == "Failed"]
+                    assert not failed, f"AT-22 audit failed on {o}: {failed}"
+                    examined = {c["name"]: c["examined"] for c in rep["checks"]}
+                    assert examined["Relocations"] >= 2 * 72, f"{o}: only {examined} relocations examined"
+                    assert examined["KeptRelocations"] == (73 if keep else 0), f"{o}: {examined} relocations kept"
+                    reports.append(rep)
 
     # Schema-validate representative reports across all 5 LinkModes with jsonschema!
     sample_file = d / "audit_samples.json"
@@ -738,7 +743,7 @@ for r in json.load(open({str(sample_file)!r})):
 """])
     assert sv.returncode == 0, f"ElfAuditReportV1 schema validation failed: {sv.stderr}"
 
-    # 2. 42 planted-fault outputs — each must be caught by its EXACT named check!
+    # 2. 49 planted-fault outputs — each must be caught by its EXACT named check!
     base_pie = (d / "p_0").read_bytes()
     base_dso = (d / "lib_0.so").read_bytes()
     base_static = (d / "s_0").read_bytes()
@@ -890,6 +895,20 @@ helper:
                          bytes(b[eh_hdr["sh_offset"] + 12:eh_hdr["sh_offset"] + 20]),
                      ))
 
+    (d / "kept.s").write_text('''
+.globl _start, f, g
+_start: call f
+mov $words, %edi
+lea words+8(%rip), %rsi
+call g
+f: ret
+g: ret
+.data
+words: .quad f, g
+.section .note.GNU-stack,"",@progbits
+''')
+    subprocess.run([CC, "-c", d / "kept.s", "-o", d / "kept.o"], check=True)
+
     # --- 6 faults in packed relocations and the older hash table ---
     base_words = (d / "words_both_2_SharedDso").read_bytes()
     ef_words = elf_audit.ElfFile(base_words, "words")
@@ -941,8 +960,30 @@ helper:
                               ("41_packed_but_loaded", "header", 8, "<Q", lambda v: v | elf_audit.SHF_ALLOC),
                               ("42_packed_not_smaller", "contents", 8, "<Q", lambda v: 30)])
 
-    print("AT-22 pass: 110 outputs across all 5 LinkModes audited & schema-validated + 12 outputs with their inputs "
-          "+ all 42/42 planted faults caught by exact named check")
+    # --- 7 faults in relocations that stay ---
+    kept_args = ["-q", "-static"]
+    r = run_cmd([NPKLD, *kept_args, "-o", str(d / "kept"), str(d / "kept.o")])
+    assert r.returncode == 0, r.stderr
+    base_kept = (d / "kept").read_bytes()
+    rep = elf_audit.audit_elf(str(d / "kept"), "StaticExec", kept_args, [str(d / "kept.o")])
+    assert not [c for c in rep["checks"] if c["result"] == "Failed"], rep
+    ef_kept = elf_audit.ElfFile(base_kept, "kept")
+    table, header = ef_kept.section_by_name(".rela.text")["sh_offset"], shdr_off(ef_kept, ".rela.text")
+
+    def fault_in_kept(name: str, at: int, fmt: str, change, check: str = "KeptRelocations"):
+        mutate_and_check(name, base_kept, "StaticExec", kept_args, [str(d / "kept.o")], check,
+                         lambda b: struct.pack_into(fmt, b, at, change(struct.unpack_from(fmt, b, at)[0])))
+
+    fault_in_kept("43_kept_other_addend", table + 16, "<q", lambda v: v + 4)
+    fault_in_kept("44_kept_other_place", table + 24, "<Q", lambda v: v + 1)
+    fault_in_kept("45_kept_other_type", table + 8, "<I", lambda v: elf_audit.R_X86_64_32S)
+    fault_in_kept("46_kept_other_symbol", table + 12, "<I", lambda v: v + 1)
+    fault_in_kept("47_kept_for_other_section", header + 44, "<I", lambda v: v + 1)
+    fault_in_kept("48_kept_with_no_symbols", header + 40, "<I", lambda v: 0)
+    fault_in_kept("49_kept_all_but_one", header + 32, "<Q", lambda v: v - 24, check="Relocations")
+
+    print("AT-22 pass: 125 outputs across all 5 LinkModes audited & schema-validated + 24 outputs with their inputs "
+          "+ all 49/49 planted faults caught by exact named check")
 
 
 def main():

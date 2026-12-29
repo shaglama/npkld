@@ -1,8 +1,8 @@
 // Relocations, read where they lie in the mapped input files (plan doc 05 WP-09).
 //
 // A section's relocations are the Elf64_Rela records at InputSec.rel_off, so a
-// big link never copies them. What the scan decides about one of them (its TLS
-// rewrite, a relaxed GOT load, a call it consumed) is one byte in
+// big link never copies them. What the linker decides about one of them (its TLS
+// rewrite, a relaxed GOT load, a call it consumed or led elsewhere) is one byte in
 // Session.rel_state, at InputSec.first_reloc plus the relocation's number.
 
 mod:reloc_view;
@@ -25,6 +25,7 @@ pub struct:InputReloc = {
 fixed uint8:STATE_TLS_MASK    = 7u8;
 fixed uint8:STATE_GOT_RELAXED = 8u8;
 fixed uint8:STATE_CONSUMED    = 16u8;
+fixed uint8:STATE_REDIRECTED  = 32u8;
 
 pub func:reloc_get = InputReloc(Session->:s, InputSec->:sec, int64:ri) never fails {
     if (ri < 0i64 || ri >= sec.reloc_count) { !!! OutOfBounds; }
@@ -125,5 +126,16 @@ pub func:reloc_consumed = bool(Session->:s, InputSec->:sec, int64:ri) never fail
 pub func:reloc_set_consumed = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
     int64:at = sec.first_reloc + ri;
     s.rel_state[at] = s.rel_state[at] | STATE_CONSUMED;
+    pass NIL;
+};
+
+// A call of __morestack that goes to __morestack_non_split instead (reloc/split_stack.npk).
+pub func:reloc_redirected = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass (s.rel_state[sec.first_reloc + ri] & STATE_REDIRECTED) != 0u8;
+};
+
+pub func:reloc_set_redirected = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = s.rel_state[at] | STATE_REDIRECTED;
     pass NIL;
 };

@@ -12,6 +12,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - [Linker scripts](#linker-scripts)
 - [Relocations and thread-local storage](#relocations-and-thread-local-storage)
 - [Joined objects](#joined-objects)
+- [Kept relocations](#kept-relocations)
 - [Reports and messages](#reports-and-messages)
 - [How the files look](#how-the-files-look)
 
@@ -131,6 +132,16 @@ With `-r`, linking the object that comes out gives what linking its parts gives.
 - Equal strings are merged, in debug information too. GNU ld doesn't merge those.
 - Code compiled with `-fsplit-stack` can't be joined with other code (`NPKLD-REL-011`), as with gold: the next link couldn't tell which functions need more stack. GNU ld and ld.lld join them, and the program can crash.
 - `--oformat=binary`, `--image-base`, `-Ttext` and `--section-start` are errors with `-r`. The others ignore them.
+
+## Kept relocations
+
+With `--emit-relocs`, every relocation that npkld keeps says how the bytes in its place come about: work out what it asks for with the symbols of the output, and you get what's there. The others have exceptions:
+
+- **Rewritten instructions.** npkld's relocations are about the new ones. ld.lld keeps the old ones. So where `cmp foo@GOTPCREL(%rip), %rax` has become `cmp $foo, %rax`, the kernel's `relocs` doesn't learn that there is an address. GNU ld describes the new ones for loads from the GOT, but keeps the old ones for thread-local accesses.
+- **Unwind records.** ld.lld keeps no relocations of `.eh_frame`.
+- **References to what was left out.** They have no relocation. The others leave an empty one, of the type `R_X86_64_NONE`.
+- **Addresses that the loader changes.** Both are there, the relocation and the address as it is before the program is moved. ld.lld leaves a 0 in its place.
+- **Together with `-s`**, the symbols that the relocations need stay. ld.lld refuses the two options together, and GNU ld does if one of the symbols is local.
 
 ## Reports and messages
 

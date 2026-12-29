@@ -160,7 +160,7 @@ After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in
 
 **`.symtab`** begins with local symbols: hidden ones that the linker made, then for each file its own local ones and those of its global ones that nobody outside of the output can see, last those that `--defsym` made. The global ones follow in the order in which they were first named.
 
-- Left out are section symbols and all symbols of dropped sections and pieces.
+- Left out are section symbols, unless §9 needs them, and all symbols of dropped sections and pieces.
 - Labels that begin with `.L` are left out where assemblers only keep them for a mergeable section. `-X` leaves out all of them, `-x` all local symbols, and `--discard-none` nothing.
 - An undefined name is listed if something still refers to it and its visibility is the default; with `--gc-sections` only if it's in `.dynsym` too.
 - A name that `.symver` gave a version stands there without it.
@@ -223,6 +223,8 @@ A section that was dropped with its group is another matter if it isn't loaded e
 | something in a group that was dropped, if another copy stays that is the same (§5.2) | that copy |
 | something else that was dropped | nothing: in debug and unwind sections the field gets the marker of §5.2 and the relocation goes, elsewhere it's `NPKLD-REL-009` |
 
+Images can keep their relocations too, by the same table (§9).
+
 Their types and offsets are checked as in other links. Whether a value fits its field, nobody can know yet.
 
 **Symbols.** First those of sections, as far as relocations need them, then file by file the local ones, with the names of the source files, then the signatures of groups, and the global ones in the order in which they were first named. A name has its version, as `name@V` or `name@@V`. Common symbols stay common, with the largest size and alignment, and `-d` gives them a place. An undefined one is there if something refers to it, or if it's asked for by `-u`. `-x`, `-X` and `-s` leave out local ones that neither a relocation nor a group needs. `--defsym` can't give a common symbol another name, as that would need its place (`NPKLD-SYM-002`).
@@ -256,3 +258,34 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 **zlib** (RFC 1950 and 1951, `src/io/deflate.npk`). Blocks of 128 KiB, with Huffman codes made for each, or as they are if that's shorter. A repeat reaches back 32 KiB at most, which is the format's limit. The Adler-32 of the contents ends the data.
 
 **Zstandard** (RFC 8878, `src/io/zstd_pack.npk`). One frame, which states its length and has no checksum, like those of the others. Blocks of 128 KiB, as they are if that's shorter. Literals have a Huffman code, in four streams if they are many; the lengths and distances have tables of their own, the predefined ones, or a single value, whichever takes the least room. A repeat reaches back 1 MiB at most.
+
+## 9. Relocations that stay (`src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`)
+
+`--emit-relocs` keeps the relocations of an image, for whoever moves it or its functions afterwards. One rule stands behind the rest: **a kept relocation is true of the image.** Take its formula from doc 02 §2.1, put in the value of its symbol in the output, its addend and its place, and what comes out is in the field.
+
+**The file.** An output section `NAME` with contents and relocations gets a section `.rela` + `NAME`: `SHT_RELA`, `SHF_INFO_LINK`, not loaded, address 0, `sh_link` to `.symtab`, `sh_info` to the section. They stand behind all other sections and in front of `.symtab`. A place is an address if the section is loaded, and an offset in it if it isn't. Nothing that's loaded changes, except the numbers in the ELF header that say where the section headers are, and the build ID.
+
+**Which ones stay.** Those of all sections that go out, in the order of the inputs, and those of the records in `.eh_frame` that are kept. They refer to what the table in §7 says. None is left where the target was dropped, whatever the field holds then (§5.2), and none of type `NONE` without a symbol. What the linker makes has no relocations but those for the loader. A call that goes to `__morestack_non_split` now (doc 02 §2.4) says so.
+
+**Changed instructions** (doc 02 §2.3 and §4). The old relocation would be wrong about the new instruction. A kernel that moves itself would miss an address, for example.
+
+| Before | Relocation of the new instruction | Addend | Place |
+| :--- | :--- | :---: | :---: |
+| GOT load: `mov`, `call` | `PC32` | same | same |
+| GOT load: `jmp` | `PC32` | same | − 1 |
+| GOT load: `add` to `cmp`, `test` | `32S` | + 4 | same |
+| `TLSGD`, now local-exec | `TPOFF32` | + 4 | + 8, in the large model + 9 |
+| `TLSGD`, now initial-exec | `GOTTPOFF` | same | the same as in the row above |
+| `TLSLD`, and the call behind it or behind `TLSGD` | none | | |
+| `DTPOFF32`, `DTPOFF64` beside a `TLSLD` that has gone | `TPOFF32`, `TPOFF64` | same | same |
+| `GOTTPOFF`, or `GOTPC32_TLSDESC`, now local-exec | `TPOFF32`, but none for `_TLS_MODULE_BASE_` | + 4 | same |
+| `GOTPC32_TLSDESC`, now initial-exec | `GOTTPOFF` | same | same |
+| `TLSDESC_CALL` of either | none | | |
+
+**Symbols.** Those that relocations need are in `.symtab`, whatever `-x`, `-X` and `-s` say, with those of sections first. With `-s` there are no others.
+
+**What the loader changes** has both: the dynamic relocation, and the kept one with the address as it's linked. That's in the field too, although the loader takes it from its own table, because the rule wouldn't hold otherwise. `ld.lld` leaves 0 there.
+
+`-r` keeps relocations by itself, so there the option changes nothing. A flat image has no sections to hold them (`NPKLD-CLI-007`).
+
+**The proof.** The audit works out every field (doc 04 §2, `KeptRelocations`). And a program for a fixed address is moved by nothing but its kept relocations to one 0x12340000 higher, where it must run.

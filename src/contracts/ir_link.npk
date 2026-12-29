@@ -142,7 +142,7 @@ pub fixed uint8:NEED_ADDR    = 4u8;  // an address fixed at link time: a copy of
 pub fixed uint8:NEED_TLSGD   = 8u8;  // a module and offset pair
 pub fixed uint8:NEED_TLSIE   = 16u8; // a slot with its offset from the thread pointer
 pub fixed uint8:NEED_TLSDESC = 32u8; // a descriptor: a function that returns that offset, and its argument
-pub fixed uint8:NEED_ENTRY   = 64u8; // its name, in the symbol table of an object
+pub fixed uint8:NEED_ENTRY   = 64u8; // an entry of the symbol table, for a relocation that stays
 
 // Global symbol table entry (doc 02 section 1.1).
 // References, definition, and archive candidate are tracked separately.

@@ -115,6 +115,8 @@ There are two passes. The first one decides, the second one writes.
 
 Whatever writes an address, asks `src/reloc/addresses.npk` for it: contents, the GOT, unwind tables, dynamic relocations and symbol tables alike.
 
+With `--emit-relocs` they are gone over once more, by the same code as for [joined objects](#joined-objects), which writes them behind the image. For an instruction that was replaced, `src/reloc/as_rewritten.npk` says which relocation the new one has.
+
 ## Layout
 
 **The usual one** has four loads, each with pages of its own: read-only data, code, data that becomes read-only after the start (RELRO), and writable data. Two more stand behind these if there is large data of the medium code model, which may lie further away than ordinary instructions reach: one for constants, one for variables. `src/layout/sec_group.npk` decides which output section an input section goes to and in what order they stand, `src/layout/segments.npk` gives out addresses and file offsets.
@@ -134,7 +136,7 @@ Whatever writes an address, asks `src/reloc/addresses.npk` for it: contents, the
 
 1. `src/layout/object_layout.npk` finds an output section for each section that no script places: one with the same name and of the same kind, or a new one. Section groups stay groups, and each of their members an output section of its own.
 2. `layout_object` in `src/layout/script_layout.npk` gives every section its place in its output section. If there's no script, that's as if there were an empty one.
-3. `src/emit/object_relocs.npk` goes over all relocations, first to count them and to find out which symbols they need, and later to write them. Each one moves with its section, and refers to its symbol or to a place in an output section.
+3. `src/emit/kept_relocs.npk` goes over all relocations, first to count them and to find out which symbols they need, and later to write them. Each one moves with its section, and refers to its symbol or to a place in an output section.
 4. `src/emit/object_syms.npk` writes the symbols in between, and `src/emit/object_out.npk` puts the file together.
 
 Linking the object has to give what linking its parts gives. So what depends on which file a section came from is decided here, as the next link sees only one file, and everything else is left to that link. The rules are in [the specification](../roadmap/plan/03-SEGMENT-LAYOUT-DYNAMIC-TABLES-RELRO-AND-UNWIND-SPEC.md), section 7.
@@ -261,6 +263,7 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/reloc/apply_x64.npk` | writing the values of relocations |
 | `src/reloc/gotpcrelx.npk` | instructions that do without their slot in the GOT |
 | `src/reloc/tls_rewrite.npk` | shortened thread-local accesses |
+| `src/reloc/as_rewritten.npk` | the relocations that the instructions of the last two have, for `--emit-relocs` |
 | `src/reloc/split_stack.npk` | functions with `-fsplit-stack` that call code without it |
 
 ### `emit`: writing
@@ -271,8 +274,8 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/symtab_out.npk` | `.symtab` |
 | `src/emit/str_table.npk` | `.strtab` and `.shstrtab` |
 | `src/emit/object_out.npk` | the file for `-r` |
-| `src/emit/object_relocs.npk` | its relocations |
 | `src/emit/object_syms.npk` | its symbol table |
+| `src/emit/kept_relocs.npk` | the relocations in it, and those that `--emit-relocs` keeps in an image |
 | `src/emit/pack_debug.npk` | `--compress-debug-sections` |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |

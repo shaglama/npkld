@@ -55,11 +55,11 @@ The numbers `AT-01` to `AT-29` are those of [the plan](../roadmap/plan/05-MASTER
 
 | Gate | What it checks |
 | --- | --- |
-| `semantics` | About 330 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
+| `semantics` | About 350 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
 | `semantics-O0` | The same with npkld built without optimization, which would show a fault of the compiler. |
 | `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
-| `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, and for every third, `--start-lib` stands in for archives. |
-| `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output, for some with compressed debug sections. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`. |
+| `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, and every fifth keeps its relocations. |
+| `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output, for some with compressed debug sections or with `--emit-relocs`. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`. |
 | `unpack` | Compressed sections with random contents, and damaged ones. npkld must read what other programs have packed, and they must read what npkld packs. |
 | `seed`, `nikos` | The rules about ranges, alignment and hashes in `src/contracts`, tried out and proved, and the constants there, compared with those of `elf.h`. |
 | `thin` | The smallest programs there are. |

@@ -13,10 +13,10 @@ Every damaged input runs with bounded time and output size:
   - exit 2 is allowed ONLY when the output is over the limit, 256 MiB
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
-Two of five are linked with compressed debug sections, one in each format. Every tenth one is
-also joined with -r, by the same rules and in two of three cases with compression. The object
-that comes out must then link or fail as the input itself did. Another tenth is linked once
-more between --start-lib and --end-lib.
+Two of five are linked with compressed debug sections, one in each format, and every third
+one with --emit-relocs. Every tenth one is also joined with -r, by the same rules and in two of
+three cases with compression. The object that comes out must then link or fail as the input
+itself did. Another tenth is linked once more between --start-lib and --end-lib.
 """
 
 import argparse
@@ -251,7 +251,8 @@ def damaged(seeds: list, number: int) -> tuple:
         base = bytearray(base[:cut1] + other[cut2:])
     # -static doesn't look into shared libraries.
     options = ["-static"] if rng.random() < 0.5 else []
-    return bytes(base), options + ([[], [], [], *PACKED])[number % 5]
+    options += ([[], [], [], *PACKED])[number % 5]
+    return bytes(base), options + ["--emit-relocs"] * (number % 3 == 1)
 
 
 def npkld(corpus: str, *args) -> subprocess.CompletedProcess:
@@ -267,6 +268,26 @@ def bad_exit(r: subprocess.CompletedProcess) -> str:
     if r.returncode == 0 or (r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr):
         return ""
     return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
+
+
+def fields_overlap(data: bytes) -> bool:
+    """Whether two relocations are for the same bytes, so that the second one spoils the first.
+    A thread-local access may be rewritten from 4 bytes before its field to 12 behind it."""
+    if data[:4] != b"\x7fELF":
+        return False
+    elf = elf_audit.ElfFile(data, "")
+    for sh in elf.shdrs:
+        if sh["sh_type"] != elf_audit.SHT_RELA:
+            continue
+        ranges = []
+        for place, _, r_type, _ in elf_audit.relas(elf, dict(sh, sh_size=sh["sh_size"] // 24 * 24)):
+            wide = r_type in (elf_audit.R_X86_64_TLSGD, elf_audit.R_X86_64_TLSLD)
+            width = elf_audit.FIELDS.get(r_type, ("", 0))[1]
+            ranges.append((place - 4 * wide, place + (8 if wide else width)))
+        ranges.sort()
+        if any(second[0] < first[1] for first, second in zip(ranges, ranges[1:])):
+            return True
+    return False
 
 
 def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path: pathlib.Path) -> str:
@@ -287,6 +308,8 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path
     bad = [c for c in rep["checks"] if c["result"] == "Failed"]
     if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
         bad = [c for c in bad if c["name"] != "UnwindTable"]
+    if bad and fields_overlap(data):
+        bad = [c for c in bad if c["name"] != "KeptRelocations"]
     return f"exit 0 failed audit: {bad}" if bad else ""
 
 

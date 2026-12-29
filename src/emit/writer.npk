@@ -24,6 +24,7 @@ use "../layout/package_note.npk".*;
 use "../reloc/apply_x64.npk".*;
 use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
+use "./kept_relocs.npk".*;
 use "./map_file.npk".*;
 use "./pack_debug.npk".*;
 use "./str_table.npk".*;
@@ -200,27 +201,71 @@ pub func:append_headers = int64(Session->:s, List<SecHeader>->:headers, StrTable
     pass table;
 };
 
-// Append the symbol table and the section headers. Returns the offset of the
-// headers.
-func:append_tables = int64(Session->:s) never fails {
+// Make room for the relocations of every section that keeps some, as they have been counted.
+pub func:place_relocs = NIL(Session->:s, KeptRelocs->:kept) never fails {
+    for (int64:i in 0i64...kept.counts.count) {
+        if (kept.counts[i] > 0i64) { kept.places[i] = raw append_zeros(s, 8i64, kept.counts[i] * 24i64); }
+    }
+    pass NIL;
+};
+
+// The headers for the relocations of every section that keeps some, in the order of these.
+// `symtab` is the number of the symbol table. Not yet filled in, they are where place_relocs
+// has put them.
+pub func:list_reloc_headers = NIL(Session->:s, List<SecHeader>->:headers, StrTable->:names, KeptRelocs->:kept,
+                                  uint32:symtab) never fails {
+    for (int64:i in 1i64...kept.counts.count) {
+        if (kept.counts[i] == 0i64) { continue; }
+        StrId:name = raw intern_str(s, string_concat(".rela", raw str_text(s, s.out_secs[i - 1i64].name)));
+        SecHeader:h = raw table_header(raw str_table_add(s, names, name), SHT_RELA, kept.places[i] =>! uint64,
+                                       (kept.counts[i] * 24i64) =>! uint64, 8u64);
+        h.flags = SHF_INFO_LINK;
+        h.link = symtab;
+        h.info = i =>! uint32;
+        h.entsize = ELF64_RELA_SIZE;
+        drop list_push(headers, h);
+    }
+    pass NIL;
+};
+
+// Append the symbol table with its names, and before it the relocations if they are to stay.
+func:append_symbols = NIL(Session->:s, List<SecHeader>->:headers, StrTable->:names) never fails {
+    StrTable:sym_names = raw str_table_new(s);
+    SymtabPlace:syms = SymtabPlace{ off: 0u64, size: 0u64, first_global: 0u32 };
+    if (s.opts.emit_relocs) {
+        KeptRelocs:kept = raw new_kept_relocs(s);
+        discard(raw take_relocs(s, @kept)); // what is wrong with them has been said
+        drop place_relocs(s, @kept);
+        int64:symtab = headers.count;
+        for (int64:i in 0i64...kept.counts.count) { symtab = symtab + (is (kept.counts[i] > 0i64) : 1i64 : 0i64); }
+        drop list_reloc_headers(s, headers, names, @kept, symtab =>! uint32);
+        syms = raw emit_symtab(s, @sym_names, @kept.entries);
+        kept.writes = true;
+        discard(raw take_relocs(s, @kept));
+    } else {
+        Entries:entries = raw global_entries(s);
+        syms = raw emit_symtab(s, @sym_names, @entries);
+    }
+    SecHeader:h = raw table_header(raw str_table_add(s, names, raw intern_str(s, ".symtab")),
+                                   SHT_SYMTAB, syms.off, syms.size, 8u64);
+    h.entsize = ELF64_SYM_SIZE;
+    h.info = syms.first_global;
+    h.link = (headers.count + 1i64) =>! uint32;
+    drop list_push(headers, h);
+    drop append_strings(s, headers, names, ".strtab", @sym_names);
+    pass NIL;
+};
+
+// Append what isn't loaded, and the section headers, which go to `headers` too. Returns the
+// offset of the headers.
+func:append_tables = int64(Session->:s, List<SecHeader>->:headers) never fails {
     StrTable:names = raw str_table_new(s);
-    List<SecHeader>:headers = raw list_init::<SecHeader>(s.out_secs.count + 4i64);
-    drop list_push(@headers, raw table_header(0u32, SHT_NULL, 0u64, 0u64, 0u64));
+    drop list_push(headers, raw table_header(0u32, SHT_NULL, 0u64, 0u64, 0u64));
     for (int64:i in 0i64...s.out_secs.count) {
-        drop list_push(@headers, raw out_sec_header(s, @names, @s.out_secs[i]));
+        drop list_push(headers, raw out_sec_header(s, @names, @s.out_secs[i]));
     }
-    if (!s.opts.strip_all) {
-        StrTable:sym_names = raw str_table_new(s);
-        SymtabPlace:syms = raw emit_symtab(s, @sym_names);
-        SecHeader:h = raw table_header(raw str_table_add(s, @names, raw intern_str(s, ".symtab")),
-                                       SHT_SYMTAB, syms.off, syms.size, 8u64);
-        h.entsize = ELF64_SYM_SIZE;
-        h.info = syms.first_global;
-        h.link = (headers.count + 1i64) =>! uint32;
-        drop list_push(@headers, h);
-        drop append_strings(s, @headers, @names, ".strtab", @sym_names);
-    }
-    pass raw append_headers(s, @headers, @names);
+    if (!s.opts.strip_all || s.opts.emit_relocs) { drop append_symbols(s, headers, @names); }
+    pass raw append_headers(s, headers, @names);
 };
 
 // Where a program starts. Shared libraries mostly don't say.
@@ -295,12 +340,11 @@ pub func:put_file_header = NIL(uint8[]:img, FileHeader:h) never fails {
     pass NIL;
 };
 
-func:file_header = FileHeader(Session->:s, int64:sections) never fails {
+func:file_header = FileHeader(Session->:s, int64:sections, int64:section_count) never fails {
     pass FileHeader{
         e_type: is (raw link_mode_is_pic(s.opts.mode)) : ET_DYN : ET_EXEC,
         os_abi: is (raw has_gnu_symbols(s)) : ELFOSABI_GNU : ELFOSABI_NONE,
-        entry: raw entry_address(s), phdrs: s.phdrs.count, sections: sections,
-        section_count: s.out_secs.count + (is (s.opts.strip_all) : 2i64 : 4i64)
+        entry: raw entry_address(s), phdrs: s.phdrs.count, sections: sections, section_count: section_count
     };
 };
 
@@ -334,9 +378,10 @@ pub func:emit_output = bool(Session->:s) never fails {
     if (!(raw put_contents(s))) { pass false; }
     if (s.opts.mode != LinkMode.FlatBinary) {
         drop pack_debug_sections(s);
-        int64:sections = raw append_tables(s);
+        List<SecHeader>:headers = raw list_init::<SecHeader>(s.out_secs.count + 4i64);
+        int64:sections = raw append_tables(s, @headers);
         uint8[]:img = raw region_view(s.img_map);
-        drop put_file_header(img, raw file_header(s, sections));
+        drop put_file_header(img, raw file_header(s, sections, headers.count));
         drop put_program_headers(s, img);
         // It covers all the rest of the file (doc 03 section 6).
         drop emit_and_patch_build_id(s, img);

@@ -2,8 +2,8 @@
 """Independent ELF64 output auditor for npkld (doc 04 section 2, WP-36).
 
 Shares zero code with npkld. Parses an output ELF64 file and optional input
-object files, verifies all 9 checks (Mapping, Sections, Relro, Exports, GnuHash,
-DynamicTags, Relocations, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
+object files, verifies all 10 checks (Mapping, Sections, Relro, Exports, GnuHash, DynamicTags,
+Relocations, KeptRelocations, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
 """
 
 import argparse
@@ -20,7 +20,7 @@ try:
 except ImportError:
     zstd = None  # it came with Python 3.14
 
-AUDIT_VERSION = "1.1.0"
+AUDIT_VERSION = "1.2.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
@@ -64,6 +64,7 @@ SHF_ALLOC = 0x2
 SHF_EXECINSTR = 0x4
 SHF_MERGE = 0x10
 SHF_STRINGS = 0x20
+SHF_INFO_LINK = 0x40
 SHF_TLS = 0x400
 SHF_COMPRESSED = 0x800
 SHF_X86_64_LARGE = 0x10000000
@@ -76,6 +77,7 @@ STV_HIDDEN = 2
 STV_PROTECTED = 3
 SHN_UNDEF = 0
 SHN_ABS = 0xFFF1
+STT_SECTION = 3
 STT_TLS = 6
 STT_GNU_IFUNC = 10
 
@@ -128,6 +130,7 @@ DF_1_PIE = 0x08000000
 R_X86_64_NONE = 0
 R_X86_64_64 = 1
 R_X86_64_PC32 = 2
+R_X86_64_GOT32 = 3
 R_X86_64_PLT32 = 4
 R_X86_64_COPY = 5
 R_X86_64_GLOB_DAT = 6
@@ -143,13 +146,54 @@ R_X86_64_PC8 = 15
 R_X86_64_DTPMOD64 = 16
 R_X86_64_DTPOFF64 = 17
 R_X86_64_TPOFF64 = 18
+R_X86_64_TLSGD = 19
+R_X86_64_TLSLD = 20
+R_X86_64_DTPOFF32 = 21
+R_X86_64_GOTTPOFF = 22
+R_X86_64_TPOFF32 = 23
 R_X86_64_PC64 = 24
+R_X86_64_GOTOFF64 = 25
+R_X86_64_GOTPC32 = 26
+R_X86_64_GOT64 = 27
+R_X86_64_GOTPCREL64 = 28
+R_X86_64_GOTPC64 = 29
+R_X86_64_GOTPLT64 = 30
+R_X86_64_PLTOFF64 = 31
 R_X86_64_SIZE32 = 32
 R_X86_64_SIZE64 = 33
+R_X86_64_GOTPC32_TLSDESC = 34
+R_X86_64_TLSDESC_CALL = 35
 R_X86_64_IRELATIVE = 37
 R_X86_64_GOTPCRELX = 41
 R_X86_64_REX_GOTPCRELX = 42
 PCREL_TYPES = (R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_PC16, R_X86_64_PC8, R_X86_64_PC64)
+
+# What the field of a relocation holds, by its type: a formula, and the width of the field.
+# S is the symbol's address, A the addend, P the place, Z the symbol's size, B the start of the
+# GOT, T and D the offsets of a thread-local variable from the thread pointer and in its
+# block. G is the address of a GOT slot, of which the audit only knows what it must hold.
+FIELDS = {
+    R_X86_64_64: ("S+A", 8), R_X86_64_32: ("S+A", 4), R_X86_64_32S: ("S+A", 4),
+    R_X86_64_16: ("S+A", 2), R_X86_64_8: ("S+A", 1),
+    R_X86_64_PC64: ("S+A-P", 8), R_X86_64_PC32: ("S+A-P", 4), R_X86_64_PLT32: ("S+A-P", 4),
+    R_X86_64_PC16: ("S+A-P", 2), R_X86_64_PC8: ("S+A-P", 1),
+    R_X86_64_GOTPC32: ("B+A-P", 4), R_X86_64_GOTPC64: ("B+A-P", 8), R_X86_64_GOTOFF64: ("S+A-B", 8),
+    R_X86_64_PLTOFF64: ("S+A-B", 8),
+    R_X86_64_SIZE32: ("Z+A", 4), R_X86_64_SIZE64: ("Z+A", 8),
+    R_X86_64_TPOFF32: ("T+A", 4), R_X86_64_TPOFF64: ("T+A", 8),
+    R_X86_64_DTPOFF32: ("D+A", 4), R_X86_64_DTPOFF64: ("D+A", 8),
+    R_X86_64_GOTPCREL: ("G+A-P", 4), R_X86_64_GOTPCRELX: ("G+A-P", 4), R_X86_64_REX_GOTPCRELX: ("G+A-P", 4),
+    R_X86_64_GOTPCREL64: ("G+A-P", 8), R_X86_64_GOT64: ("G+A-B", 8), R_X86_64_GOTPLT64: ("G+A-B", 8),
+    R_X86_64_GOT32: ("G+A-B", 4),
+    R_X86_64_TLSGD: ("G+A-P", 4), R_X86_64_TLSLD: ("G+A-P", 4), R_X86_64_GOTTPOFF: ("G+A-P", 4),
+    R_X86_64_GOTPC32_TLSDESC: ("G+A-P", 4),
+    # APX: the same with longer prefixes
+    43: ("G+A-P", 4), 44: ("G+A-P", 4), 45: ("G+A-P", 4), 46: ("G+A-P", 4), 47: ("G+A-P", 4), 48: ("G+A-P", 4),
+    49: ("G+A-P", 4), 50: ("G+A-P", 4), 51: ("G+A-P", 4),
+}
+HOLD_ADDRESS = (R_X86_64_GOTPCREL, R_X86_64_GOTPCRELX, R_X86_64_REX_GOTPCRELX, R_X86_64_GOTPCREL64,
+                R_X86_64_GOT64, R_X86_64_GOTPLT64, R_X86_64_GOT32, 43, 46, 49)
+HOLD_OFFSET = (R_X86_64_GOTTPOFF, 44, 47, 50)
 
 
 def gnu_hash(name: str) -> int:
@@ -328,6 +372,7 @@ def parse_z_flags(args: list) -> dict:
         "max_page_size": 4096,
         "export_dynamic": False,
         "gc_sections": False,
+        "emit_relocs": False,
         "has_script": False,
         "has_ver_script": False,
         "has_dyn_list": False,
@@ -346,6 +391,8 @@ def parse_z_flags(args: list) -> dict:
                 flags["export_dynamic"] = True
             elif a == "--gc-sections":
                 flags["gc_sections"] = True
+            elif a in ("-q", "--emit-relocs"):
+                flags["emit_relocs"] = True
             elif a == "-T" or a.startswith("-T") or a.startswith("--script="):
                 flags["has_script"] = True
             elif a.startswith("--version-script"):
@@ -1058,10 +1105,13 @@ def check_packed(elf: ElfFile, findings: list) -> dict:
     return held
 
 
-def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, findings: list) -> int:
+def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, keeps: bool, findings: list) -> int:
     """Compute every relocated field of the inputs again and compare it with the output.
-    `moved` holds what the loader adds the load address to, by place."""
+    `moved` holds what the loader adds the load address to, by place. If the output `keeps`
+    relocations, it must have one for each of these fields."""
     placed = Placement(objs)
+    kept = {(sh["sh_info"], r_off) for sh in elf.shdrs[1:] if sh["sh_type"] == SHT_RELA and not sh["sh_flags"] & SHF_ALLOC
+            for r_off, *_ in relas(elf, sh)}
     headers = {(sh["name"], bool(sh["sh_flags"] & SHF_ALLOC), bool(sh["sh_flags"] & SHF_TLS)): sh
                for sh in elf.shdrs[1:]}
     static = link_mode == "StaticExec"
@@ -1103,6 +1153,9 @@ def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, fi
                     continue
                 P, dst = osh["sh_addr"] + base + r_off, osh["sh_offset"] + base + r_off
                 what = f"{Path(obj.path).name}:{key[0]}+{r_off:#x}"
+                jump = r_type == R_X86_64_GOTPCRELX and elf.data[dst - 2] == 0xE9 and elf.data[dst + 3] == 0x90
+                if keeps and r_type != R_X86_64_NONE and (osh["idx"], P - jump) not in kept:
+                    findings.append(f"{what} type {r_type}: the output doesn't keep it")
                 if r_type == R_X86_64_64 and key[1] and not static and syms[sym]["shndx"] != SHN_ABS:
                     examined += 1
                     if moved.get(P) != S_A:
@@ -1187,12 +1240,131 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
         if obj.e_type == 1:
             objs.append(obj)
     if objs and not zf["gc_sections"] and not zf["has_script"]:
-        examined += check_input_relocs(elf, objs, link_mode, moved, findings)
+        examined += check_input_relocs(elf, objs, link_mode, moved, zf["emit_relocs"], findings)
 
     if examined == 0:
         return {"name": "Relocations", "result": "NotRun", "examined": 0}
     res = "Passed" if not findings else "Failed"
     out = {"name": "Relocations", "result": res, "examined": examined}
+    if findings:
+        out["findings"] = findings[:20]
+    return out
+
+
+class KeptFields:
+    """What the fields of an image's relocations must hold, by its own symbol table."""
+
+    def __init__(self, elf: ElfFile):
+        self.elf = elf
+        self.syms = elf.read_symtab(SHT_SYMTAB)
+        got = elf.section_by_name(".got.plt") or elf.section_by_name(".got")
+        self.got = got["sh_addr"] if got else 0
+        self.slots = [sh for sh in elf.shdrs[1:] if sh["name"] in (".got", ".got.plt")]
+        self.stubs = [sh for sh in elf.shdrs[1:] if sh["name"].startswith((".plt", ".iplt"))]
+        self.tls = next((p for p in elf.phdrs if p["p_type"] == PT_TLS), None)
+        dynsyms = elf.read_symtab(SHT_DYNSYM)
+        self.loader = {}  # what the loader fills in: place -> type, name, addend
+        for sh in elf.shdrs[1:]:
+            if sh["sh_type"] == SHT_RELA and sh["sh_flags"] & SHF_ALLOC:
+                for place, sym, r_type, addend in relas(elf, sh):
+                    self.loader[place] = r_type, dynsyms[sym]["name"] if sym < len(dynsyms) else "", addend
+        self.loader.update({place: (R_X86_64_RELATIVE, "", held) for place, held in check_packed(elf, []).items()})
+
+    def offset(self, sym: dict) -> int:
+        """A thread-local variable's offset in its block. Other symbols have an address."""
+        return sym["value"] - (0 if sym["type"] == STT_TLS else self.tls["p_vaddr"])
+
+    def from_pointer(self, sym: dict) -> int:
+        end = align_up(self.tls["p_vaddr"] + self.tls["p_memsz"], self.tls["p_align"] or 1)
+        return self.tls["p_vaddr"] + self.offset(sym) - end
+
+    def wrong_slot(self, slot: int, sym: dict, r_type: int) -> str:
+        """What is wrong with the GOT slot that a field leads to, or ""."""
+        if slot % 8 or not any(sh["sh_addr"] <= slot < sh["sh_addr"] + sh["sh_size"] for sh in self.slots):
+            return f"leads to {slot:#x}, which is no GOT slot"
+        at = self.elf.vaddr_to_foff(slot)
+        held = int.from_bytes(self.elf.data[at:at + 8], "little")
+        loader = self.loader.get(slot)
+        if r_type in HOLD_ADDRESS:
+            if loader and loader[0] in (R_X86_64_GLOB_DAT, R_X86_64_JUMP_SLOT):
+                same = loader[1] == sym["name"].split("@")[0]  # GNU ld adds the version there
+                return "" if same else f"leads to the slot of {loader[1]}"
+            if loader and loader[0] == R_X86_64_IRELATIVE:
+                return ""
+            held = loader[2] if loader else held
+            return "" if held == sym["value"] else f"leads to a slot with {held:#x}, not {sym['value']:#x}"
+        if r_type in HOLD_OFFSET and not loader and self.tls and sym["shndx"] != SHN_UNDEF:
+            want = self.from_pointer(sym) & (1 << 64) - 1
+            return "" if held == want else f"leads to a slot with {held:#x}, not {want:#x}"
+        return ""
+
+    def wrong(self, field: bytes, place: int, sym: dict, r_type: int, addend: int) -> str:
+        """What is wrong with a field that has this relocation, or "" if nothing is."""
+        formula, width = FIELDS[r_type]
+        base = {"P": place, "B": self.got, "A": 0}[formula[-1]]
+        target = int.from_bytes(field, "little", signed=True) - addend + base
+        if formula[0] == "G":
+            return self.wrong_slot(target, sym, r_type)
+        there = sym["shndx"] != SHN_UNDEF
+        if formula[0] in "TD" and there and not self.tls:
+            return "is about a thread-local variable, and there are none"
+        start = self.tls["p_vaddr"] if sym["type"] == STT_TLS and self.tls else 0
+        first = {"S": lambda: start + sym["value"], "Z": lambda: sym["size"], "B": lambda: self.got,
+                 "T": lambda: self.from_pointer(sym) if there else 0,
+                 "D": lambda: self.offset(sym) if there else 0}[formula[0]]()
+        if (first - target) % (1 << (8 * width)) == 0:
+            return ""
+        if formula in ("S+A-P", "S+A-B") and any(0 <= target - sh["sh_addr"] < sh["sh_size"] for sh in self.stubs):
+            return ""  # a call by a stub
+        return f"leads to {target:#x}, not {first:#x}"
+
+
+def unpacked(elf: ElfFile, sh: dict):
+    """The contents of a section that may be compressed, or None if they can't be read."""
+    raw = elf.section_bytes(sh)
+    if not sh["sh_flags"] & SHF_COMPRESSED:
+        return raw
+    if why_not_compressed(sh, raw) or (raw[0] == 2 and not zstd):
+        return None
+    return zlib.decompress(raw[24:]) if raw[0] == 1 else zstd.decompress(raw[24:])
+
+
+def check_kept_relocs(elf: ElfFile) -> dict:
+    """Relocations that stay in an image say what their fields hold."""
+    # Without flags and a number of a section they are the loader's, which a script has taken out of the image.
+    tables = [sh for sh in elf.shdrs[1:] if sh["sh_type"] == SHT_RELA and not sh["sh_flags"] & SHF_ALLOC and
+              (sh["sh_flags"] or sh["sh_info"])]
+    if not tables:
+        return {"name": "KeptRelocations", "result": "DoesNotApply", "examined": 0}
+    symtab = elf.section_by_type(SHT_SYMTAB)
+    findings, examined = [], 0
+    fields = KeptFields(elf)
+    for sh in tables:
+        target = elf.shdrs[sh["sh_info"]] if sh["sh_info"] < len(elf.shdrs) else elf.shdrs[0]
+        if sh["name"] != ".rela" + target["name"] or not target["sh_type"] or target["sh_type"] == SHT_NOBITS:
+            findings.append(f"{sh['name']} is said to be about section {sh['sh_info']} {target['name']}")
+            continue
+        if not symtab or sh["sh_link"] != symtab["idx"] or sh["sh_flags"] != SHF_INFO_LINK or \
+                sh["sh_entsize"] != 24 or sh["sh_size"] % 24 or sh["sh_offset"] % 8:
+            findings.append(f"{sh['name']} has a wrong header")
+            continue
+        contents = unpacked(elf, target)
+        if contents is None:
+            continue
+        for i, (place, sym, r_type, addend) in enumerate(relas(elf, sh)):
+            examined += 1
+            what = f"{sh['name']}[{i}] at {place:#x}, type {r_type},"
+            if sym >= len(fields.syms):
+                findings.append(f"{what} has no symbol {sym}")
+            elif r_type not in (R_X86_64_NONE, R_X86_64_TLSDESC_CALL):
+                at, width = place - target["sh_addr"], FIELDS.get(r_type, ("", 0))[1]
+                if not width or at < 0 or at + width > len(contents):
+                    findings.append(f"{what} is of an unknown type or outside its section")
+                    continue
+                why = fields.wrong(contents[at:at + width], place, fields.syms[sym], r_type, addend)
+                if why:
+                    findings.append(f"{what} {why}")
+    out = {"name": "KeptRelocations", "result": "Failed" if findings else "Passed", "examined": examined}
     if findings:
         out["findings"] = findings[:20]
     return out
@@ -1417,6 +1589,7 @@ def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -
         check_gnu_hash(elf),
         check_dynamic_tags(elf, link_mode, zf),
         check_relocations(elf, inputs, link_mode, zf),
+        check_kept_relocs(elf),
         check_unwind_table(elf),
         check_compressed(elf),
     ]

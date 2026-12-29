@@ -64,6 +64,7 @@ pub func:is_listed_global = bool(Session->:s, Symbol->:g) never fails {
     if (g.is_local) { pass false; }
     if (g.def == DefKind.None && s.opts.mode == LinkMode.Relocatable) { pass raw is_still_wanted(s, g); }
     if (g.def == DefKind.None || (g.def == DefKind.SharedDef && !g.needs_copy)) {
+        if ((g.needs & NEED_ENTRY) != 0u8) { pass true; }
         // What nothing in the output refers to any more isn't worth a mention.
         if (g.visibility != STV_DEFAULT || (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) == 0u8) { pass false; }
         pass g.in_dynsym || !s.opts.gc_sections;
@@ -78,12 +79,49 @@ func:is_listed_private = bool(Session->:s, Symbol->:g) never fails {
     pass raw is_listed_global(s, g);
 };
 
+// True if -s takes this symbol away: no relocation that stays needs it.
+func:is_stripped = bool(Session->:s, Symbol->:g) never fails {
+    pass s.opts.strip_all && (g.needs & NEED_ENTRY) == 0u8;
+};
+
+// --- the numbers of entries --------------------------------------------------
+
+// An entry that a relocation needs, but that has no number yet.
+pub fixed uint32:WANTED = 0FFFFFFFFhexu32;
+
+// The numbers of entries in the symbol table, for the relocations that refer to them. 0 stands
+// for an entry that isn't there.
+pub struct:Entries = {
+    List<uint32>:sections;   // by number of the output section, for the one that stands for it
+    List<uint32>:locals;     // by index in Session.input_syms
+    List<uint32>:globals;    // by index in Session.symbols
+};
+
+func:zeros = List<uint32>(int64:n) never fails {
+    List<uint32>:out = raw list_init::<uint32>(n + 1i64);
+    for (int64:i in 0i64...n) { drop list_push(@out, 0u32); }
+    pass out;
+};
+
+pub func:all_entries = Entries(Session->:s) never fails {
+    pass Entries{ sections: raw zeros(s.out_secs.count + 1i64), locals: raw zeros(s.input_syms.len),
+                  globals: raw zeros(s.symbols.len) };
+};
+
+// Without relocations, nobody asks for the numbers of sections and local symbols.
+pub func:global_entries = Entries(Session->:s) never fails {
+    pass Entries{ sections: raw zeros(0i64), locals: raw zeros(0i64), globals: raw zeros(s.symbols.len) };
+};
+
+func:is_wanted = bool(Entries->:e, int64:k) never fails {
+    pass k < e.locals.count && e.locals[k] == WANTED;
+};
+
 // --- writing -----------------------------------------------------------------
 
 struct:SymtabOut = {
     int64:first;         // the table's offset in the image
     int64:count;         // its entries so far
-    List<bool>:listed;   // by index in Session.symbols
 };
 
 func:put_symbol = NIL(Session->:s, SymtabOut->:o, StrTable->:names, StrId:name, SymEntry:e, uint8:other) never fails {
@@ -107,46 +145,56 @@ func:plain_name = StrId(Session->:s, StrId:name) never fails {
     pass raw intern_str(s, base);
 };
 
-func:put_global = NIL(Session->:s, SymtabOut->:o, StrTable->:names, int64:i, bool:as_local) never fails {
+func:put_global = NIL(Session->:s, SymtabOut->:o, StrTable->:names, Entries->:entries, int64:i, bool:as_local) never fails {
+    if (raw is_stripped(s, @s.symbols[i])) { pass NIL; }
     SymEntry:e = raw sym_entry(s, @s.symbols[i]);
     if (as_local) { e.info = raw elf64_st_info(STB_LOCAL, e.info & 15u8); }
-    drop put_symbol(s, o, names, raw plain_name(s, s.symbols[i].name), e, s.symbols[i].visibility);
-    o.listed[i] = true;
-    pass NIL;
+    entries.globals[i] = o.count =>! uint32;
+    pass raw put_symbol(s, o, names, raw plain_name(s, s.symbols[i].name), e, s.symbols[i].visibility);
 };
 
-func:put_local = NIL(Session->:s, SymtabOut->:o, StrTable->:names, InputSym:isym) never fails {
-    SymEntry:e = SymEntry{
-        info: raw elf64_st_info(STB_LOCAL, isym.typ), shndx: raw section_number(s, isym.sec),
-        value: isym.value, size: isym.size
-    };
-    if (isym.global_sym.i > 0i64) {
+// The entry of a local symbol. That of a section, which only a relocation can ask for, is one
+// like others and has no name: the section it stands for has become a part of a larger one.
+pub func:local_entry = SymEntry(Session->:s, InputSym->:isym) never fails {
+    SymEntry:e = SymEntry{ info: raw elf64_st_info(STB_LOCAL, isym.typ), shndx: isym.shndx,
+                           value: is (isym.shndx == SHN_UNDEF) : 0u64 : isym.value, size: isym.size };
+    bool:tls = isym.typ == STT_TLS;
+    if (isym.typ == STT_SECTION && isym.sec.i > 0i64) {
+        tls = (s.input_secs[isym.sec.i - 1i64].sh_flags & SHF_TLS) != 0u64;
+        e.info = raw elf64_st_info(STB_LOCAL, is (tls) : STT_TLS : STT_NOTYPE);
+    } else if (isym.global_sym.i > 0i64) {
         // It has a stub or a slot, and so a record of its own.
         SymEntry:known = raw sym_entry(s, @s.symbols[isym.global_sym.i - 1i64]);
-        e.info = raw elf64_st_info(STB_LOCAL, known.info & 15u8);
-        e.shndx = known.shndx;
-        e.value = known.value;
-        e.size = known.size;
-    } else if (isym.sec.i > 0i64) {
-        e.value = raw input_vaddr(s, isym.sec, isym.value);
-        if (isym.typ == STT_TLS) { e.value = e.value -% s.dyn_tbls.tls_vaddr; }
+        known.info = raw elf64_st_info(STB_LOCAL, known.info & 15u8);
+        pass known;
     }
-    drop put_symbol(s, o, names, isym.name, e, isym.vis);
-    pass NIL;
+    if (isym.sec.i > 0i64) {
+        e.shndx = raw section_number(s, isym.sec);
+        e.value = raw input_vaddr(s, isym.sec, isym.value);
+        if (tls) { e.value = e.value -% s.dyn_tbls.tls_vaddr; }
+    }
+    pass e;
 };
 
-func:put_file_locals = NIL(Session->:s, SymtabOut->:o, StrTable->:names, int64:fi) never fails {
+func:put_file_locals = NIL(Session->:s, SymtabOut->:o, StrTable->:names, Entries->:entries, int64:fi) never fails {
     InputFile:f = s.files[fi];
     if (f.kind != InputFileKind.ObjFile) { pass NIL; }
     for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
         InputSym:isym = s.input_syms[k];
-        if (isym.bind == STB_LOCAL) {
-            if (raw is_listed_local(s, @isym)) { drop put_local(s, o, names, isym); }
+        if (isym.bind == STB_LOCAL || isym.global_sym.i <= 0i64) { // nobody else can mean one without a name
+            bool:wanted = raw is_wanted(entries, k);
+            bool:listed = isym.bind == STB_LOCAL && !s.opts.strip_all && (raw is_listed_local(s, @isym));
+            if (!wanted && !listed) { continue; }
+            if (wanted) { entries.locals[k] = o.count =>! uint32; }
+            StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
+            drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
             continue;
         }
         int64:g = isym.global_sym.i - 1i64;
-        if (g < 0i64 || isym.shndx == SHN_UNDEF || s.symbols[g].def_file.i != f.id.i) { continue; }
-        if (!o.listed[g] && (raw is_listed_private(s, @s.symbols[g]))) { drop put_global(s, o, names, g, true); }
+        if (isym.shndx == SHN_UNDEF || s.symbols[g].def_file.i != f.id.i) { continue; }
+        if (entries.globals[g] == 0u32 && (raw is_listed_private(s, @s.symbols[g]))) {
+            drop put_global(s, o, names, entries, g, true);
+        }
     }
     pass NIL;
 };
@@ -159,28 +207,37 @@ pub struct:SymtabPlace = {
     uint32:first_global;
 };
 
-// Append the symbol table to the image, and enter its names in `names`.
-pub func:emit_symtab = SymtabPlace(Session->:s, StrTable->:names) never fails {
+// Append the symbol table to the image, enter its names in `names`, and give the entries that
+// relocations want their numbers.
+pub func:emit_symtab = SymtabPlace(Session->:s, StrTable->:names, Entries->:entries) never fails {
     // Room for every symbol there could be. What stays empty is given back.
-    int64:most = s.input_syms.len + s.symbols.len + 1i64;
+    int64:most = 1i64 + entries.sections.count + s.input_syms.len + s.symbols.len;
     int64:used = s.img_map.used;
     int64:first = (used + 7i64) & (~7i64);
     if (!(raw region_grow(@s.img_map, (first - used) + (most * 24i64)))) { !!! HeapOom; }
-    SymtabOut:o = SymtabOut{ first: first, count: 1i64, listed: raw list_init::<bool>(s.symbols.len + 1i64) };
-    for (int64:i in 0i64...s.symbols.len) { drop list_push(@o.listed, false); }
+    SymtabOut:o = SymtabOut{ first: first, count: 1i64 };
 
+    for (int64:i in 1i64...entries.sections.count) {
+        if (entries.sections[i] != WANTED) { continue; }
+        entries.sections[i] = o.count =>! uint32;
+        SymEntry:e = SymEntry{ info: raw elf64_st_info(STB_LOCAL, STT_SECTION), shndx: i =>! uint32,
+                               value: s.out_secs[i - 1i64].vaddr, size: 0u64 };
+        drop put_symbol(s, @o, names, NO_STR, e, STV_DEFAULT);
+    }
     for (int64:i in 0i64...s.symbols.len) {
         if (s.symbols[i].def_file.i > 0i64) { continue; }
-        if (raw is_listed_private(s, @s.symbols[i])) { drop put_global(s, @o, names, i, true); }
+        if (raw is_listed_private(s, @s.symbols[i])) { drop put_global(s, @o, names, entries, i, true); }
     }
-    for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, names, fi); }
+    for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, names, entries, fi); }
     // What --defsym put in a file's section isn't among the file's symbols.
     for (int64:i in 0i64...s.symbols.len) {
-        if (!o.listed[i] && (raw is_listed_private(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, true); }
+        if (entries.globals[i] != 0u32 || !(raw is_listed_private(s, @s.symbols[i]))) { continue; }
+        drop put_global(s, @o, names, entries, i, true);
     }
     int64:locals = o.count;
     for (int64:i in 0i64...s.symbols.len) {
-        if (!o.listed[i] && (raw is_listed_global(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, false); }
+        if (entries.globals[i] != 0u32 || !(raw is_listed_global(s, @s.symbols[i]))) { continue; }
+        drop put_global(s, @o, names, entries, i, false);
     }
     s.img_map.used = first + (o.count * 24i64);
     pass SymtabPlace{ off: first =>! uint64, size: (o.count * 24i64) =>! uint64, first_global: locals =>! uint32 };

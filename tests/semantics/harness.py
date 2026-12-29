@@ -16,7 +16,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from elf_audit import ElfFile  # noqa: E402
+from elf_audit import ElfFile, check_kept_relocs  # noqa: E402
 from tool_paths import LLVM_BIN, NPKLD  # noqa: E402
 
 LINKERS = {
@@ -149,6 +149,14 @@ class Elf(ElfFile):
             out.append((off, info & 0xFFFFFFFF, called, add))
         return out
 
+    def kept_relocs(self, name):
+        """The same for what --emit-relocs keeps about section `name`, with offsets in it.
+        Their fields must hold what they say."""
+        found = check_kept_relocs(self)
+        expect(found.get("findings", []), [], "relocations that don't fit")
+        start = self.section(name)["sh_addr"]
+        return [(off - start, *rest) for off, *rest in self.relocs(".rela" + name)]
+
 
 class Result:
     def __init__(self, proc):
@@ -192,6 +200,13 @@ class Box:
         if isinstance(content, str):
             content = content.encode()
         path.write_bytes(content)
+        return name
+
+    def program(self, name, content):
+        """Write a file that can be run. Another process writes it, because whatever this one starts
+        in the meantime for another case would hold it open: the "text file" would be "busy"."""
+        self.file(name + ".data", content)
+        self.must(["install", "-m", "755", name + ".data", name])
         return name
 
     def obj(self, name, source, *flags):

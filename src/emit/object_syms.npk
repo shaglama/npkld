@@ -15,7 +15,6 @@ use "../io/region.npk".*;
 use "../reloc/addresses.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
-use "./object_relocs.npk".*;
 use "./str_table.npk".*;
 use "./symtab_out.npk".*;
 
@@ -45,34 +44,18 @@ func:put_symbol = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, StrId:name,
     pass NIL;
 };
 
-// A local symbol of an input. That of a section gets no name, but is one like others: the
-// section it stands for has become a part of a larger one.
-func:put_local = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, InputSym:isym) never fails {
-    SymEntry:e = SymEntry{ info: raw elf64_st_info(STB_LOCAL, isym.typ), shndx: isym.shndx, value: isym.value, size: isym.size };
-    if (isym.sec.i > 0i64) {
-        e.shndx = raw section_number(s, isym.sec);
-        e.value = raw input_vaddr(s, isym.sec, isym.value);
-        if (isym.typ == STT_SECTION) {
-            bool:tls = (s.input_secs[isym.sec.i - 1i64].sh_flags & SHF_TLS) != 0u64;
-            e.info = raw elf64_st_info(STB_LOCAL, is (tls) : STT_TLS : STT_NOTYPE);
-            isym.name = NO_STR;
-        }
-    }
-    drop put_symbol(s, o, names, isym.name, e, isym.vis);
-    pass NIL;
-};
-
-func:put_file_locals = NIL(Session->:s, ObjectSyms->:o, ObjectRefs->:refs, StrTable->:names, int64:fi) never fails {
+func:put_file_locals = NIL(Session->:s, ObjectSyms->:o, Entries->:entries, StrTable->:names, int64:fi) never fails {
     InputFile:f = s.files[fi];
     if (f.kind != InputFileKind.ObjFile) { pass NIL; }
     for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
         InputSym:isym = s.input_syms[k];
         if (isym.global_sym.i > 0i64) { continue; }
-        if (refs.locals[k] != WANTED) {
+        if (entries.locals[k] != WANTED) {
             if (s.opts.strip_all || isym.bind != STB_LOCAL || !(raw is_listed_local(s, @isym))) { continue; }
         }
-        refs.locals[k] = o.count =>! uint32;
-        drop put_local(s, o, names, isym);
+        entries.locals[k] = o.count =>! uint32;
+        StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
+        drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
     }
     pass NIL;
 };
@@ -125,24 +108,24 @@ func:is_group_out = bool(Session->:s, ComdatGroup:g) never fails {
     pass s.input_secs[g.sec.i - 1i64].out_sec.i > 0i64;
 };
 
-func:want_signatures = NIL(Session->:s, ObjectRefs->:refs) never fails {
+func:want_signatures = NIL(Session->:s, Entries->:entries) never fails {
     for (int64:i in 0i64...s.groups.count) {
         if (!(raw is_group_out(s, s.groups[i]))) { continue; }
         Signature:sig = raw signature_of(s, s.groups[i]);
-        if (sig.local >= 0i64) { refs.locals[sig.local] = WANTED; }
+        if (sig.local >= 0i64) { entries.locals[sig.local] = WANTED; }
     }
     pass NIL;
 };
 
 // Give the groups that nothing else is named after a local symbol of their own.
-func:put_signatures = NIL(Session->:s, ObjectSyms->:o, ObjectRefs->:refs, StrTable->:names) never fails {
+func:put_signatures = NIL(Session->:s, ObjectSyms->:o, Entries->:entries, StrTable->:names) never fails {
     for (int64:i in 0i64...s.groups.count) {
         ComdatGroup:g = s.groups[i];
         drop list_push(@o.signatures, 0u32);
         if (!(raw is_group_out(s, g))) { continue; }
         Signature:sig = raw signature_of(s, g);
         if (sig.global >= 0i64) { continue; } // it has no number yet
-        if (sig.local >= 0i64) { o.signatures[i] = refs.locals[sig.local]; continue; }
+        if (sig.local >= 0i64) { o.signatures[i] = entries.locals[sig.local]; continue; }
         o.signatures[i] = o.count =>! uint32;
         SymEntry:e = SymEntry{ info: raw elf64_st_info(STB_LOCAL, STT_NOTYPE), shndx: raw section_number(s, g.sec),
                                value: 0u64, size: 0u64 };
@@ -151,10 +134,10 @@ func:put_signatures = NIL(Session->:s, ObjectSyms->:o, ObjectRefs->:refs, StrTab
     pass NIL;
 };
 
-func:find_global_signatures = NIL(Session->:s, ObjectSyms->:o, ObjectRefs->:refs) never fails {
+func:find_global_signatures = NIL(Session->:s, ObjectSyms->:o, Entries->:entries) never fails {
     for (int64:i in 0i64...s.groups.count) {
         if (o.signatures[i] != 0u32 || !(raw is_group_out(s, s.groups[i]))) { continue; }
-        o.signatures[i] = refs.globals[(raw signature_of(s, s.groups[i])).global];
+        o.signatures[i] = entries.globals[(raw signature_of(s, s.groups[i])).global];
     }
     pass NIL;
 };
@@ -163,7 +146,7 @@ func:find_global_signatures = NIL(Session->:s, ObjectSyms->:o, ObjectRefs->:refs
 
 // Append the symbol table to the image, enter its names in `names`, and give all symbols
 // that the relocations refer to their numbers.
-pub func:emit_object_syms = ObjectSyms(Session->:s, ObjectRefs->:refs, StrTable->:names) never fails {
+pub func:emit_object_syms = ObjectSyms(Session->:s, Entries->:entries, StrTable->:names) never fails {
     // Room for every symbol there could be. What stays empty is given back.
     int64:most = 1i64 + s.out_secs.count + s.input_syms.len + s.groups.count + s.symbols.len;
     int64:used = s.img_map.used;
@@ -175,22 +158,22 @@ pub func:emit_object_syms = ObjectSyms(Session->:s, ObjectRefs->:refs, StrTable-
     };
     drop list_push(@o.far, 0u32);
 
-    for (int64:i in 1i64...refs.sections.count) {
-        if (refs.sections[i] != WANTED) { continue; }
-        refs.sections[i] = o.count =>! uint32;
+    for (int64:i in 1i64...entries.sections.count) {
+        if (entries.sections[i] != WANTED) { continue; }
+        entries.sections[i] = o.count =>! uint32;
         SymEntry:e = SymEntry{ info: raw elf64_st_info(STB_LOCAL, STT_SECTION), shndx: i =>! uint32, value: 0u64, size: 0u64 };
         drop put_symbol(s, @o, names, NO_STR, e, STV_DEFAULT);
     }
-    drop want_signatures(s, refs);
-    for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, refs, names, fi); }
-    drop put_signatures(s, @o, refs, names);
+    drop want_signatures(s, entries);
+    for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, entries, names, fi); }
+    drop put_signatures(s, @o, entries, names);
     o.locals = o.count;
     for (int64:i in 0i64...s.symbols.len) {
         if (!(raw is_listed_global(s, @s.symbols[i]))) { continue; }
-        refs.globals[i] = o.count =>! uint32;
+        entries.globals[i] = o.count =>! uint32;
         drop put_global(s, @o, names, s.symbols[i]);
     }
-    drop find_global_signatures(s, @o, refs);
+    drop find_global_signatures(s, @o, entries);
     s.img_map.used = first + (o.count * 24i64);
     pass o;
 };

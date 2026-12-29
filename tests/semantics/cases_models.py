@@ -478,6 +478,10 @@ def checks_of_split_stacks(t):
         expect(body(name)[0][:len(start) // 2].hex(), start, f"start of {name}")
         expect(asks(name), to, f"what {name} calls for more")
 
+    if t.npkld:  # ld.lld names the other function
+        kept = t.elf(t.ld("q", "-q", a, b, more, lib, "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2")).kept_relocs(".text")
+        expect([about for _, _, about, _ in kept if about.startswith("__morestack")],
+               ["__morestack_non_split"] * 3 + ["__morestack"], "relocations of these calls")
     if t.npkld:  # as gold; ld.lld takes the option too, but looks at it only for PowerPC
         elf = t.elf(t.ld("p2", a, b, more, lib, "--split-stack-adjust-size=256", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"))
         text, base = elf.content(".text"), elf.section(".text")["sh_addr"]

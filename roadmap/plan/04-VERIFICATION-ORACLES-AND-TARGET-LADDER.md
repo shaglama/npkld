@@ -23,14 +23,15 @@ A separate reader of ELF, which shares no code with `npkld`. It's given the outp
 | `Exports` | The set is worked out from the inputs and options, and must be equal to the defined part of `.dynsym` |
 | `GnuHash` | `symoffset` is the first export; **looking up** each export by the loader's algorithm gives its own index; 1,000 names that aren't there give nothing; every chain ends. The same for `.hash`, if there is one |
 | `DynamicTags` | Each tag of doc 03 §2.1, present exactly when it should be, with the value worked out again |
-| `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target |
+| `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target. With `--emit-relocs`, no relocation of an input may be missing |
+| `KeptRelocations` | Each relocation that `--emit-relocs` left says what's in its field (doc 03 §9): its value is worked out from the output's own symbols, and a slot of the GOT is looked into. The headers of the sections that hold them are right |
 | `UnwindTable` | Sorted, one entry for each kept FDE that covers something, each pointing at the record that covers its address |
 | `Compressed` | A section with `SHF_COMPRESSED` isn't loaded, has the alignment 8, begins with a method that is known, an alignment that is a power of two, and a length that isn't less than its own, and unpacks to just that length |
 
 The audit itself is tested (`AT-22`):
 
-- It passes 110 outputs, which are 22 sets of options in five kinds of link, and 12 outputs together with their inputs.
-- It's given 42 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
+- It passes 125 outputs, which are 25 sets of options in five kinds of link, and 24 outputs together with their inputs.
+- It's given 49 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
 
 It looks at the file only. Whether the kernel and the loader protect what they should is seen by a program that writes to its GOT and to a string, each in a child process, and must get a signal at that address (`AT-16`).
 
@@ -38,7 +39,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 
 **Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Together they raise every diagnostic code that can be raised.
 
-**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them.
+**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them. Every fifth keeps its relocations, unless it's linked with `-s`, and then the audit looks at `npkld`'s output.
 
 **Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Each has 10 seconds and may write 256 MiB.
 
@@ -49,7 +50,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 | exit 2 | only when the output would be over the limit |
 | exit 3, a signal, no end | failure |
 
-Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well.
+Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well. Every third link keeps its relocations.
 
 **Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. `npkld` then packs the same contents in both ways, and Python's libraries must unpack them to the same bytes. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
 

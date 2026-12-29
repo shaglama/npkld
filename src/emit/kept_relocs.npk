@@ -1,14 +1,16 @@
-// The relocations of an object that is made of others, for -r (plan doc 03 section 7).
+// The relocations that stay in the output: for -r, where they aren't applied, and for
+// --emit-relocs, where they are (plan doc 03 sections 7 and 9).
 //
-// They aren't applied. Each one moves along with its section, and refers to what has become
-// of its symbol: to the same symbol, or to a place in the section that the symbol's section
-// was joined to.
+// Each one moves along with its section, and refers to what has become of its symbol: to the
+// same symbol, or to a place in the section that the symbol's section was joined to. In an
+// image it's an address that they apply to, and where an instruction was rewritten, its
+// relocation describes the new one.
 //
 // All of them are gone through twice: first to count them and to find out which symbols they
 // need, and again to write them, once these have their numbers. Those that refer to something
-// that was dropped leave a mark in the contents instead.
+// that was dropped are left out. With -r they leave a mark in the contents instead.
 
-mod:object_relocs;
+mod:kept_relocs;
 
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
@@ -21,11 +23,10 @@ use "../input/reloc_view.npk".*;
 use "../layout/made_secs.npk".*;
 use "../reloc/addresses.npk".*;
 use "../reloc/apply_x64.npk".*;
+use "../reloc/as_rewritten.npk".*;
+use "../reloc/split_stack.npk".*;
 use "../target/x86_64_scan.npk".*;
 use "./symtab_out.npk".*;
-
-// The entry of a symbol table that is needed, but has no number yet.
-pub fixed uint32:WANTED = 0FFFFFFFFhexu32;
 
 // What the contents have in the place of a dropped relocation.
 #[derive(Copy)]
@@ -36,29 +37,19 @@ struct:Mark = {
     uint64:value;
 };
 
-// What the relocations need. In the lists of entries, 0 means that nothing refers to it.
-pub struct:ObjectRefs = {
-    List<uint32>:sections;   // by number of the output section: the entry that stands for it
-    List<uint32>:locals;     // by index in Session.input_syms
-    List<uint32>:globals;    // by index in Session.symbols
+pub struct:KeptRelocs = {
+    Entries:entries;         // of the symbols that they need
     List<int64>:counts;      // by number of the output section: how many relocations it has
     List<int64>:places;      // and where the next one of them goes in the image
     List<Mark>:marks;
     bool:writes;             // it's the second time
 };
 
-func:numbers = List<uint32>(int64:n) never fails {
-    List<uint32>:out = raw list_init::<uint32>(n + 1i64);
-    for (int64:i in 0i64...n) { drop list_push(@out, 0u32); }
-    pass out;
-};
-
-pub func:new_object_refs = ObjectRefs(Session->:s) never fails {
+pub func:new_kept_relocs = KeptRelocs(Session->:s) never fails {
     int64:n = s.out_secs.count + 1i64;
-    ObjectRefs:o = ObjectRefs{
-        sections: raw numbers(n), locals: raw numbers(s.input_syms.len), globals: raw numbers(s.symbols.len),
-        counts: raw list_init::<int64>(n), places: raw list_init::<int64>(n), marks: raw list_init::<Mark>(16i64),
-        writes: false
+    KeptRelocs:o = KeptRelocs{
+        entries: raw all_entries(s), counts: raw list_init::<int64>(n), places: raw list_init::<int64>(n),
+        marks: raw list_init::<Mark>(16i64), writes: false
     };
     for (int64:i in 0i64...n) {
         drop list_push(@o.counts, 0i64);
@@ -94,9 +85,9 @@ func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
     int64:k = s.files[sec.file.i - 1i64].first_sym + rel.sym_index;
     InputSym:isym = s.input_syms[k];
     uint64:addend = rel.r_addend =>! uint64;
-    if (isym.global_sym.i > 0i64) {
+    if (isym.global_sym.i > 0i64 && !s.symbols[isym.global_sym.i - 1i64].is_local) {
         int64:g = isym.global_sym.i - 1i64;
-        SecId:home = s.symbols[g].def_sec;
+        SecId:home = is (s.symbols[g].def == DefKind.SharedDef) : NO_SEC : s.symbols[g].def_sec;
         bool:gone = home.i > 0i64 && !(raw is_in_output(s, home, s.symbols[g].def_value));
         pass raw goal(is (gone) : Stand.Dropped : Stand.Global, g, addend);
     }
@@ -118,22 +109,21 @@ func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
     if (!is_sum) { pass raw goal(Stand.Dropped, 0i64, 0u64); } // there's only the symbol of another file
     uint32:number = raw section_number(s, home);
     if (number == SEC_ABS) { pass raw goal(Stand.Dropped, 0i64, 0u64); }
-    // Every output section begins at the address 0.
     RelocValue:v = raw reloc_value(s, @isym, rel);
-    pass raw goal(Stand.Section, number => int64, v.sym +% v.add);
+    pass raw goal(Stand.Section, number => int64, (v.sym +% v.add) -% s.out_secs[(number => int64) - 1i64].vaddr);
 };
 
-func:want = NIL(Session->:s, ObjectRefs->:o, Goal:g) never fails {
-    if (g.kind == Stand.Section) { o.sections[g.at] = WANTED; }
-    else if (g.kind == Stand.Local) { o.locals[g.at] = WANTED; }
+func:want = NIL(Session->:s, KeptRelocs->:o, Goal:g) never fails {
+    if (g.kind == Stand.Section) { o.entries.sections[g.at] = WANTED; }
+    else if (g.kind == Stand.Local) { o.entries.locals[g.at] = WANTED; }
     else if (g.kind == Stand.Global) { s.symbols[g.at].needs = s.symbols[g.at].needs | NEED_ENTRY; }
     pass NIL;
 };
 
-func:number_of = uint32(ObjectRefs->:o, Goal:g) never fails {
-    if (g.kind == Stand.Section) { pass o.sections[g.at]; }
-    if (g.kind == Stand.Local) { pass o.locals[g.at]; }
-    if (g.kind == Stand.Global) { pass o.globals[g.at]; }
+func:number_of = uint32(KeptRelocs->:o, Goal:g) never fails {
+    if (g.kind == Stand.Section) { pass o.entries.sections[g.at]; }
+    if (g.kind == Stand.Local) { pass o.entries.locals[g.at]; }
+    if (g.kind == Stand.Global) { pass o.entries.globals[g.at]; }
     pass 0u32;
 };
 
@@ -144,17 +134,17 @@ func:number_of = uint32(ObjectRefs->:o, Goal:g) never fails {
 struct:Stretch = {
     uint64:first;
     uint64:stop;
-    uint64:shift;        // from offsets in the input section to those in the output section
+    uint64:shift;        // from offsets in the input section to addresses. With -r all sections are at 0
     int64:out;           // the number of that
 };
 
 // Relocation `ri` of `sec` refers to something that was dropped, as in a linked file (doc 03
 // section 5.2). Only what describes code may do that. It has the value 0 or another
 // that says so, and no relocation any more. False after an error.
-func:drop_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {
+func:drop_reloc = bool(Session->:s, KeptRelocs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {
     InputReloc:rel = raw reloc_get(s, sec, ri);
     bool:loaded = (sec.sh_flags & SHF_ALLOC) != 0u64;
-    if (o.writes || rel.r_type == R_X86_64_NONE) { pass true; }
+    if (s.opts.mode != LinkMode.Relocatable || o.writes || rel.r_type == R_X86_64_NONE) { pass true; }
     if (loaded && !(raw may_miss_its_code(s, sec))) { pass raw bad_reloc(s, sec, ri, REL_DISCARDED, ""); }
     drop list_push(@o.marks, Mark{ out: part.out, offset: rel.r_offset +% part.shift, width: raw reloc_width(rel.r_type),
                                    value: is (loaded) : 0u64 : (raw debug_tombstone(s, sec)) });
@@ -162,7 +152,7 @@ func:drop_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, St
 };
 
 // Write the marks, once the sections have their places in the image.
-pub func:put_marks = NIL(Session->:s, ObjectRefs->:o) never fails {
+pub func:put_marks = NIL(Session->:s, KeptRelocs->:o) never fails {
     uint8[]:img = raw region_view(s.img_map);
     for (int64:i in 0i64...o.marks.count) {
         Mark:m = o.marks[i];
@@ -171,10 +161,13 @@ pub func:put_marks = NIL(Session->:s, ObjectRefs->:o) never fails {
     pass NIL;
 };
 
-func:take_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {
+func:take_reloc = bool(Session->:s, KeptRelocs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {
     InputReloc:rel = raw reloc_get(s, sec, ri);
-    if (!o.writes && !(raw check_reloc(s, sec, ri, rel, part.stop))) { pass false; }
+    if (s.opts.mode != LinkMode.Relocatable) {
+        if (!(raw as_rewritten(s, sec, ri, @rel))) { pass true; }
+    } else if (!o.writes && !(raw check_reloc(s, sec, ri, rel, part.stop))) { pass false; }
     Goal:g = raw goal_of(s, sec, rel);
+    if (raw reloc_redirected(s, sec, ri)) { g.at = (raw other_morestack(s)).i - 1i64; }
     if (g.kind == Stand.Dropped) { pass raw drop_reloc(s, o, sec, ri, part); }
     if (g.kind == Stand.Number && rel.r_type == R_X86_64_NONE) { pass true; }
     if (!o.writes) {
@@ -192,7 +185,7 @@ func:take_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, St
 };
 
 // The relocations of a record of .eh_frame.
-func:take_record = bool(Session->:s, ObjectRefs->:o, SecId:sec, int64:first_rel, int64:rel_count, Stretch:part) never fails {
+func:take_record = bool(Session->:s, KeptRelocs->:o, SecId:sec, int64:first_rel, int64:rel_count, Stretch:part) never fails {
     InputSec:from = s.input_secs[sec.i - 1i64];
     bool:ok = true;
     for (int64:ri in first_rel...(first_rel + rel_count)) {
@@ -203,7 +196,7 @@ func:take_record = bool(Session->:s, ObjectRefs->:o, SecId:sec, int64:first_rel,
     pass ok;
 };
 
-func:take_records = bool(Session->:s, ObjectRefs->:o) never fails {
+func:take_records = bool(Session->:s, KeptRelocs->:o) never fails {
     int64:out = (raw made_out(s, Made.EhFrame)).i;
     uint64:base = raw made_vaddr(s, Made.EhFrame);
     bool:ok = true;
@@ -223,7 +216,7 @@ func:take_records = bool(Session->:s, ObjectRefs->:o) never fails {
 };
 
 // Go through all relocations, in the order in which the output has them. False after an error.
-pub func:take_relocs = bool(Session->:s, ObjectRefs->:o) never fails {
+pub func:take_relocs = bool(Session->:s, KeptRelocs->:o) never fails {
     bool:ok = true;
     int64:eh_frame = is (raw has_made(s, Made.EhFrame)) : ((raw made_id(s, Made.EhFrame)).i - 1i64) : (0i64 - 1i64);
     for (int64:oi in 0i64...s.out_secs.count) {
@@ -237,7 +230,7 @@ pub func:take_relocs = bool(Session->:s, ObjectRefs->:o) never fails {
             }
             InputSec:sec = s.input_secs[si];
             if (sec.sh_type == SHT_NOBITS) { continue; }
-            Stretch:part = Stretch{ first: 0u64, stop: sec.sh_size, shift: sec.out_offset, out: oi + 1i64 };
+            Stretch:part = Stretch{ first: 0u64, stop: sec.sh_size, shift: os.vaddr +% sec.out_offset, out: oi + 1i64 };
             for (int64:ri in 0i64...sec.reloc_count) {
                 if (!(raw take_reloc(s, o, @sec, ri, part))) { ok = false; }
             }

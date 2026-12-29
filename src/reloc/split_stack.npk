@@ -47,6 +47,11 @@ pub struct:SplitStacks = {
     List<Function>:functions; // in order of section and offset
 };
 
+// The function that a caller of unchecked code asks for more stack.
+pub func:other_morestack = SymId(Session->:s) never fails {
+    pass raw sym_find(s, raw intern_str(s, "__morestack_non_split"));
+};
+
 pub func:split_stacks = SplitStacks(Session->:s) never fails {
     bool:some_check = false;
     bool:some_dont = false;
@@ -60,7 +65,7 @@ pub func:split_stacks = SplitStacks(Session->:s) never fails {
     SymId:non_split = NO_SYM;
     if (some_check && some_dont) {
         name = raw intern_str(s, "__morestack");
-        SymId:id = raw sym_find(s, raw intern_str(s, "__morestack_non_split"));
+        SymId:id = raw other_morestack(s);
         if (id.i > 0i64) {
             Symbol->:g = @s.symbols[id.i - 1i64];
             if (g.def_sec.i > 0i64 && !s.input_secs[g.def_sec.i - 1i64].discarded) { non_split = id; }
@@ -202,6 +207,7 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
         if (k < 0i64 || !st.functions[k].changed) { continue; }
         if (raw redirect(s, st, img, rel, (sec_off + rel.r_offset) =>! int64, sec_va +% rel.r_offset)) {
             st.functions[k].asks = true;
+            drop reloc_set_redirected(s, sec, ri);
         }
     }
     for (int64:k in first...(last + 1i64)) {

@@ -49,7 +49,7 @@ To see which linker ran, add `-Wl,--version` to the compiler's command line.
 - **Kinds of output**: static programs, static PIE, PIE, position-dependent dynamic programs, shared libraries, flat binary images, and objects joined into one (`-r`).
 - **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, compressed debug sections, and any file as data.
 - **Symbols**: weak, common, hidden, protected, unique and versioned symbols, version scripts, `--wrap`, `--defsym`, `-Bsymbolic`, and duplicates resolved as the other linkers do.
-- **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC.
+- **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC. They can stay in the output, for tools that move it (`-q`).
 - **Smaller outputs**: `--gc-sections`, equal strings and constants once, unwind records without those of dropped code, packed relocations, debug sections compressed with zlib or Zstandard.
 - **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels and their modules, firmware, and the script that GNU ld has built in.
 - **Protection**: no memory is both writable and executable, tables of the loader are read-only after the start, and the stack isn't executable, unless you ask for it.

@@ -65,7 +65,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
          raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols", name) ||
-         raw one_of("pack-dyn-relocs icf compress-debug-sections", name) ||
+         raw one_of("pack-dyn-relocs icf compress-debug-sections split-stack-adjust-size", name) ||
          raw one_of("O plugin plugin-opt error-limit", name);
 };
 
@@ -91,7 +91,8 @@ func:is_unsupported = bool(string:name) pure never fails {
     pass raw one_of("r i relocatable q emit-relocs N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
-         raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name);
+         raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name) ||
+         raw one_of("start-lib end-lib cref default-script dT", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -446,6 +447,14 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "orphan-handling")) { pass raw apply_orphans(s, v); }
     if (raw str_eq(name, "unresolved-symbols")) { pass raw apply_unresolved(s, v); }
     if (raw str_eq(name, "pack-dyn-relocs")) { pass raw apply_packing(s, v); }
+    if (raw str_eq(name, "split-stack-adjust-size")) {
+        uint64:more = 0u64;
+        if (!(raw parse_number(v, @more)) || more >= 040000000hexu64) {
+            pass raw refuse(s, CLI_USAGE, string_concat("--split-stack-adjust-size needs a number below 1 GiB: ", v));
+        }
+        s.opts.split_stack_more = more =>! uint32;
+        pass Applied.Yes;
+    }
     if (raw one_of("icf compress-debug-sections", name)) {
         if (raw str_eq(v, "none")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--", string_concat(name, string_concat("=", v))));

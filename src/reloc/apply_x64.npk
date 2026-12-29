@@ -19,6 +19,7 @@ use "../io/diag_json.npk".*;
 use "./addresses.npk".*;
 use "./tls_rewrite.npk".*;
 use "./gotpcrelx.npk".*;
+use "./split_stack.npk".*;
 
 func:value_fits = bool(uint32:rt, uint64:val) pure never fails {
     int64:width = raw reloc_width(rt);
@@ -155,6 +156,7 @@ pub func:apply_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
 pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
     bool:ok = true;
     uint64:got_base = raw got_base_vaddr(s);
+    SplitStacks:stacks = raw split_stacks(s);
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64 || sec.out_sec.i == 0i64 ||
@@ -168,6 +170,7 @@ pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
         for (int64:ri in 0i64...sec.reloc_count) {
             if (!(raw apply_reloc(s, img, sec, ri, off, va, got_base))) { ok = false; }
         }
+        if (stacks.mixed && !(raw widen_stacks(s, @stacks, img, sec, off, va))) { ok = false; }
     }
     pass ok;
 };

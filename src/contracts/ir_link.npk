@@ -37,6 +37,8 @@ pub struct:InputFile = {
     bool:has_gnu_stack;
     bool:gnu_stack_exec;
     bool:has_code;
+    bool:split_stack;    // its functions check that there's enough stack (reloc/split_stack.npk)
+    bool:no_split_stack; // some of them don't
     int64:archive;       // the archive it was taken from (index in Session.archives), or -1
     uint64:relro_lo;     // PT_GNU_RELRO of a shared library, as [relro_lo, relro_hi)
     uint64:relro_hi;

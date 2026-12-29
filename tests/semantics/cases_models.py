@@ -1,6 +1,8 @@
-"""Code that compilers only make on demand: for data and code more than 2 GiB apart, and for APX."""
+"""Code that compilers only make on demand: for data and code more than 2 GiB apart, for APX, for split stacks."""
 
-from harness import SHF_WRITE, case, expect, expect_in
+import os
+
+from harness import LLVM_BIN, SHF_WRITE, case, expect, expect_in
 
 SHF_X86_64_LARGE = 0x10000000
 RET = ".globl _start\n_start: ret\n"
@@ -379,3 +381,115 @@ def large_data_with_ttext(t):
     expect(order, [".data", ".bss", ".lbss", ".lrodata", ".ldata"], "order")
     expect(elf.sym("_edata")["value"] <= elf.section(".bss")["sh_addr"], True, "_edata")
     expect(elf.sym("_end")["value"] >= elf.section(".ldata")["sh_addr"] + 8, True, "_end")
+
+
+# --- split stacks ------------------------------------------------------------
+
+# A function that checks its stack, and takes more of it at each level than a new piece has to
+# spare. What it calls was compiled without that and just takes 200 kB.
+DEEP = """
+    #include <stdio.h>
+    int deep(int);
+    __attribute__((noinline)) int level(int n){
+        volatile char b[700]; b[n & 511] = (char)n;
+        int r = deep(n) + b[n & 511]; return n ? r + level(n - 1) : r; }
+    int main(void){ printf("%d\\n", level(300)); return 0; }"""
+TAKES_MUCH = """int deep(int n){ volatile char big[200000]; big[n] = 1;
+                 for (int i = 0; i < 200000; i += 1000) big[i] = (char)i; return 1; }"""
+
+
+def split_stack_programs(t, protection):
+    deep = t.obj("deep.c", TAKES_MUCH, "-O1")
+    for cc in ("gcc", os.path.join(LLVM_BIN, "clang")):
+        for opt in ("-O0", "-O2"):
+            t.file("level.c", DEEP)
+            t.must([cc, "-c", "level.c", "-o", "level.o", opt, "-fPIE", "-fsplit-stack", protection])
+            for kind in ("-pie", "-static"):
+                t.prints(t.link("p", "level.o", deep, kind, "-fsplit-stack"), "1163")
+
+
+@case(differs={"bfd": "leaves the check as it is, and the program crashes"})
+def split_stack_programs_call_ordinary_code(t):
+    """Functions that check their stack see to it that ordinary code finds enough of it."""
+    split_stack_programs(t, "-fcf-protection=none")
+
+
+@case(differs={"lld": "doesn't look for the check behind endbr64", "bfd": "leaves the check as it is"})
+def split_stack_programs_with_endbr64(t):
+    """They do that too when they begin with a mark for indirect calls, as GCC often writes them."""
+    split_stack_programs(t, "-fcf-protection=full")
+
+
+NOTE_SPLIT = '.section .note.GNU-split-stack,"",@progbits\n'
+NOTE_NO_SPLIT = '.section .note.GNU-no-split-stack,"",@progbits\n'
+
+
+def checking(name, check, *calls):
+    return f"""
+        .globl {name}\n .type {name}, @function
+        {name}: {check}\n jb 1f
+        2: """ + "".join(f"call {c}\n" for c in calls) + f""" ret
+        1: call __morestack\n ret\n jmp 2b
+        .size {name}, . - {name}\n"""
+
+
+@case(differs={"bfd": "leaves such functions as they are"})
+def checks_of_split_stacks(t):
+    """The check at the start of a function asks for 16 KiB more, or always says no, if ordinary code is called."""
+    small = "cmp %fs:0x70, %rsp"
+    large = "lea -0x1234(%rsp), %{0}\n cmp %fs:0x70, %{0}"
+    a = t.obj("a.s", RET + checking("small", small, "ordinary") + checking("large", large.format("r11"), "ordinary")
+              + checking("other", large.format("r10"), "small", "of_library") + checking("same", small, "small", "label")
+              + NOTE_SPLIT)
+    b = t.obj("b.s", ".globl ordinary, label\n .type ordinary, @function\n ordinary: ret\n label: ret\n")
+    more = t.obj("more.s", """.globl __morestack, __morestack_non_split
+        .type __morestack, @function\n __morestack: ret
+        .type __morestack_non_split, @function\n __morestack_non_split: ret\n""" + NOTE_SPLIT + NOTE_NO_SPLIT)
+    lib = t.link("lib.so", t.obj("lib.c", "void of_library(void){}", "-fPIC"), "-shared")
+    elf = t.elf(t.ld("p", a, b, more, lib, "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"))
+    text, base = elf.content(".text"), elf.section(".text")["sh_addr"]
+
+    def body(name):
+        s = elf.sym(name)
+        return text[s["value"] - base:s["value"] - base + s["size"]], s["value"]
+
+    # What the function calls when its stack doesn't do.
+    def asks(name):
+        code, at = body(name)
+        call = len(code) - 2 - 1 - 5  # before the ret and a short jmp
+        expect(code[call], 0xE8, f"opcode of the call in {name}")
+        to = at + call + 5 + int.from_bytes(code[call + 1:call + 5], "little", signed=True)
+        return next(n for n in ("__morestack", "__morestack_non_split") if elf.sym(n)["value"] == to)
+
+    for name, start, to in (("small", "f90f1f840000000000", "__morestack_non_split"),
+                            ("large", "4c8d9c24ccadffff644c3b1c2570000000", "__morestack_non_split"),
+                            ("other", "4c8d9424ccadffff644c3b142570000000", "__morestack_non_split"),
+                            ("same", "64483b242570000000", "__morestack")):
+        expect(body(name)[0][:len(start) // 2].hex(), start, f"start of {name}")
+        expect(asks(name), to, f"what {name} calls for more")
+
+    if t.npkld:  # as gold; ld.lld takes the option too, but looks at it only for PowerPC
+        elf = t.elf(t.ld("p2", a, b, more, lib, "--split-stack-adjust-size=256", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"))
+        text, base = elf.content(".text"), elf.section(".text")["sh_addr"]
+        expect(body("large")[0][:8].hex(), "4c8d9c24ccecffff", "start of large with 256 bytes more")
+
+
+@case(differs={"bfd": "links them as they are"})
+def split_stacks_that_cannot_grow(t):
+    """If a function that checks its stack calls ordinary code and can't ask for more, that's an error."""
+    b = t.obj("b.s", ".globl ordinary\n .type ordinary, @function\n ordinary: ret\n")
+    more = t.obj("more.s", ".globl __morestack, __morestack_non_split\n __morestack: ret\n __morestack_non_split: ret\n"
+                 + NOTE_SPLIT + NOTE_NO_SPLIT)
+    # An unknown check, unless a note says that some functions of the file have none.
+    unknown = RET + checking("odd", "sub $8, %rsp\n cmp %fs:0x70, %rsp", "ordinary")
+    a = t.obj("a.s", unknown + NOTE_SPLIT)
+    t.refused(t.ld_try("-o", "p", a, b, more), "NPKLD-REL-010", "odd: its check of the stack has an unknown form")
+    t.ld("p", t.obj("a2.s", unknown + NOTE_SPLIT + NOTE_NO_SPLIT), b, more)
+    # Nothing to call for more.
+    c = t.obj("c.s", RET + checking("small", "cmp %fs:0x70, %rsp", "ordinary") + NOTE_SPLIT)
+    only = t.obj("only.s", ".globl __morestack\n __morestack: ret\n" + NOTE_SPLIT)
+    t.refused(t.ld_try("-o", "p", c, b, only), "NPKLD-REL-010", "__morestack_non_split isn't defined")
+    if t.npkld:  # ld.lld doesn't notice
+        d = t.obj("d.s", RET + checking("far", "cmp %fs:0x70, %rsp", "ordinary").replace("1: call __morestack", "1: call *there(%rip)")
+                  + ".data\n there: .quad __morestack\n" + NOTE_SPLIT)
+        t.refused(t.ld_try("-o", "p", d, b, more), "NPKLD-REL-010", "far: it has no direct call of __morestack")

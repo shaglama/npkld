@@ -168,6 +168,7 @@ pub struct:Options = {
     bool:execstack;             // -z execstack (default false, noexecstack)
     bool:shstk;                 // -z shstk: claim shadow stack support, whatever the objects say
     uint64:stack_size;          // -z stack-size
+    uint32:split_stack_more;    // --split-stack-adjust-size
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
     uint64:dt_flags;            // -z origin
@@ -401,6 +402,7 @@ pub func:options_default = Options() never fails {
         execstack: false,
         shstk: false,
         stack_size: 0u64,
+        split_stack_more: 04000hexu32,
         z_muldefs: false,
         z_nocopyreloc: false,
         dt_flags: 0u64,

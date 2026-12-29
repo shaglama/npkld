@@ -120,6 +120,8 @@ struct:FileScan = {
     bool:has_gnu_stack;
     bool:gnu_stack_exec;
     bool:has_code;
+    bool:split_stack;
+    bool:no_split_stack;
     uint64:relro_lo;
     uint64:relro_hi;
     int64:first_need;
@@ -185,9 +187,13 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
             // Its place in the file is all that depends on this one.
             if (!loaded && align > 4096u64) { align = 1u64; }
             if (loaded && (sh_flags & SHF_EXECINSTR) != 0u64 && sh_size > 0u64) { fs.has_code = true; }
-            if (raw str_eq_lit(s, sname, ".note.GNU-stack")) {
-                fs.has_gnu_stack = true;
-                if ((sh_flags & SHF_EXECINSTR) != 0u64) { fs.gnu_stack_exec = true; }
+            if (raw str_starts_lit(s, sname, ".note.GNU-")) {
+                if (raw str_eq_lit(s, sname, ".note.GNU-stack")) {
+                    fs.has_gnu_stack = true;
+                    if ((sh_flags & SHF_EXECINSTR) != 0u64) { fs.gnu_stack_exec = true; }
+                }
+                else if (raw str_eq_lit(s, sname, ".note.GNU-split-stack")) { fs.split_stack = true; }
+                else if (raw str_eq_lit(s, sname, ".note.GNU-no-split-stack")) { fs.no_split_stack = true; }
             }
         }
         // What isn't loaded has no copy for each thread.
@@ -581,6 +587,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
         has_groups: false, has_packed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        split_stack: false, no_split_stack: false,
         relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count
     };
     if (!(relay read_sections(s, @fs, vh))) { pass NO_FILE; }
@@ -608,7 +615,8 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         first_sym: fs.first_sym, sym_count: fs.sym_count, local_sym_end: fs.local_sym_end,
         as_needed: fs.is_dso && as_needed, needed: fs.is_dso && !as_needed,
         has_gnu_stack: fs.is_dso || fs.has_gnu_stack, gnu_stack_exec: fs.gnu_stack_exec,
-        has_code: fs.has_code, archive: 0i64 - 1i64, relro_lo: fs.relro_lo, relro_hi: fs.relro_hi,
+        has_code: fs.has_code, split_stack: fs.split_stack, no_split_stack: fs.no_split_stack,
+        archive: 0i64 - 1i64, relro_lo: fs.relro_lo, relro_hi: fs.relro_hi,
         first_need: fs.first_need, need_count: s.lib_needs.count - fs.first_need
     });
     pass fs.fid;

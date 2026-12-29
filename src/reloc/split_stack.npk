@@ -1,0 +1,215 @@
+// Functions that check their stack and call code that doesn't (plan doc 02 section 2.4).
+//
+// What GCC and Clang compile with -fsplit-stack, and all that Nitpick compiles, begins like
+// this, where 0x70 is the place of the limit:
+//   lea -SIZE(%rsp), %r11    if the frame is large
+//   cmp %fs:0x70, %r11       or else %rsp itself
+//   jb  there                to a call of __morestack
+// Such functions can call each other. But what was compiled without that option takes what
+// it needs, so whoever calls it has to see to it that there's enough: with a larger SIZE,
+// by 16 KiB if --split-stack-adjust-size doesn't say otherwise, or by asking in any case,
+// and by calling __morestack_non_split instead.
+// In libgcc that one provides 1 MiB. Nitpick's runtime stops the program.
+
+mod:split_stack;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../input/reloc_view.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "./addresses.npk".*;
+
+#[derive(Copy)]
+struct:Function = {
+    SecId:sec;
+    uint64:start;        // in its section
+    uint64:size;
+    StrId:name;
+    bool:seen;
+    bool:changed;        // it asks for more stack now
+    bool:asks;           // and calls __morestack_non_split for that
+};
+
+pub struct:SplitStacks = {
+    bool:mixed;          // code that checks its stack may call code that doesn't
+    StrId:morestack;
+    SymId:non_split;     // __morestack_non_split
+    FileId:file;         // the file that has these functions:
+    List<Function>:functions; // in order of section and offset
+};
+
+pub func:split_stacks = SplitStacks(Session->:s) never fails {
+    bool:some_check = false;
+    bool:some_dont = false;
+    for (int64:i in 0i64...s.files.count) {
+        InputFile->:f = @s.files[i];
+        if (f.kind == InputFileKind.SharedFile) { some_dont = true; }
+        else if (f.split_stack) { some_check = true; }
+        else if (f.has_code) { some_dont = true; }
+    }
+    StrId:name = NO_STR;
+    SymId:non_split = NO_SYM;
+    if (some_check && some_dont) {
+        name = raw intern_str(s, "__morestack");
+        SymId:id = raw sym_find(s, raw intern_str(s, "__morestack_non_split"));
+        if (id.i > 0i64) {
+            Symbol->:g = @s.symbols[id.i - 1i64];
+            if (g.def_sec.i > 0i64 && !s.input_secs[g.def_sec.i - 1i64].discarded) { non_split = id; }
+        }
+    }
+    pass SplitStacks{ mixed: some_check && some_dont, morestack: name, non_split: non_split,
+                      file: NO_FILE, functions: raw list_init::<Function>(4i64) };
+};
+
+func:list_functions = NIL(Session->:s, SplitStacks->:st, FileId:fid) never fails {
+    st.file = fid;
+    drop list_clear(@st.functions);
+    InputFile:f = s.files[fid.i - 1i64];
+    List<SortItem>:order = raw list_init::<SortItem>(16i64);
+    for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+        InputSym->:isym = @s.input_syms[k];
+        if (isym.typ != STT_FUNC || isym.sec.i <= 0i64 || isym.size == 0u64) { continue; }
+        drop list_push(@order, SortItem{ key: isym.value, val: k });
+    }
+    drop sort_items(@order);
+    for (int64:i in 0i64...order.count) { order[i].key = s.input_syms[order[i].val].sec.i =>! uint64; }
+    drop sort_items(@order);
+    for (int64:i in 0i64...order.count) {
+        InputSym->:isym = @s.input_syms[order[i].val];
+        drop list_push(@st.functions, Function{ sec: isym.sec, start: isym.value, size: isym.size, name: isym.name,
+                                                seen: false, changed: false, asks: false });
+    }
+    pass NIL;
+};
+
+// The function that has offset `off` of a section, or -1.
+func:function_at = int64(SplitStacks->:st, SecId:sec, uint64:off) never fails {
+    int64:lo = 0i64;
+    int64:hi = st.functions.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        Function:m = st.functions[mid];
+        if (m.sec.i < sec.i || (m.sec.i == sec.i && m.start <= off)) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    if (lo == 0i64) { pass 0i64 - 1i64; }
+    Function:f = st.functions[lo - 1i64];
+    if (f.sec.i != sec.i || (off - f.start) >= f.size) { pass 0i64 - 1i64; }
+    pass lo - 1i64;
+};
+
+// True for a function that was compiled without a check of the stack. Nobody knows that
+// of what is in a library.
+func:is_unchecked = bool(Session->:s, SymId:id) never fails {
+    if (id.i <= 0i64) { pass false; } // a local symbol, so it's in the same file
+    Symbol->:g = @s.symbols[id.i - 1i64];
+    if (g.def == DefKind.None || (g.def_type != STT_FUNC && g.def_type != STT_GNU_IFUNC)) { pass false; }
+    if (g.def != DefKind.SharedDef && g.def_file.i > 0i64 && s.files[g.def_file.i - 1i64].split_stack) { pass false; }
+    pass !(raw str_starts_lit(s, g.name, "__morestack"));
+};
+
+// Change the check at the start of a function, whose bytes in the image are `at` up to
+// `stop`, so that it asks for `more`. False if it has none of the forms that compilers use.
+func:ask_for_more = bool(uint8[]:img, int64:at, int64:stop, uint32:more) never fails {
+    int64:p = at;
+    if ((stop - p) >= 4i64 && (raw load_u32(img, p)) == 0FA1E0FF3hexu32) { p = p + 4i64; } // endbr64
+    if ((stop - p) < 17i64) { pass false; }
+    uint32:start = raw load_u32(img, p);
+    if (start == 0243B4864hexu32 && img[p + 4i64] == 025hexu8) {
+        // cmp %fs:LIMIT, %rsp becomes stc, which stands for "too little", and a nop.
+        drop patch_u64(img, p, 0841F0FF9hexu64);
+        drop patch_u8(img, p + 8i64, 0u8);
+        pass true;
+    }
+    // lea -SIZE(%rsp), %r10 or %r11, and cmp %fs:LIMIT with that register
+    uint32:compare = is (start == 024948D4Chexu32) : 0143B4C64hexu32 : 01C3B4C64hexu32;
+    if (start != 024948D4Chexu32 && start != 0249C8D4Chexu32) { pass false; }
+    if ((raw load_u32(img, p + 8i64)) != compare || img[p + 12i64] != 025hexu8) { pass false; }
+    uint32:size = raw load_u32(img, p + 4i64);
+    if (size < (080000000hexu32 + more)) { pass false; } // not negative, or almost -2 GiB
+    drop patch_u32(img, p + 4i64, size - more);
+    pass true;
+};
+
+// Let a call of __morestack go to the other one. False if it isn't a direct call.
+func:redirect = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputReloc:rel, int64:dst, uint64:place) never fails {
+    bool:direct = rel.r_type == R_X86_64_PLT32 || rel.r_type == R_X86_64_PC32;
+    if (rel.r_type == R_X86_64_GOTPCRELX && dst >= 2i64) {
+        direct = img[dst - 2i64] == 067hexu8 && img[dst - 1i64] == 0E8hexu8; // as gotpcrelx.npk left it
+    }
+    uint64:dist = ((raw sym_address(s, st.non_split)) +% (rel.r_addend =>! uint64)) -% place;
+    if (!direct || !(raw fits_i32s(dist))) { pass false; }
+    drop patch_u32(img, dst, (dist & 0FFFFFFFFhexu64) =>! uint32);
+    pass true;
+};
+
+func:cannot_change = NIL(Session->:s, StrId:name, string:why, Place:place) never fails {
+    string:what = string_concat(raw str_copy(raw str_text(s, name)), why);
+    discard(raw diag_record(s, REL_SPLIT_STACK, what, place));
+    pass NIL;
+};
+
+// Look after the functions of a section whose relocations have been applied. It begins at
+// offset `sec_off` of the image and at the address `sec_va`.
+pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSec->:sec,
+                             uint64:sec_off, uint64:sec_va) never fails {
+    InputFile->:f = @s.files[sec.file.i - 1i64];
+    if (!st.mixed || !f.split_stack || (sec.sh_flags & SHF_EXECINSTR) == 0u64) { pass true; }
+    bool:ok = true;
+    int64:first = st.functions.count; // of those that were changed
+    int64:last = 0i64 - 1i64;
+    for (int64:ri in 0i64...sec.reloc_count) {
+        InputReloc:rel = raw reloc_get(s, sec, ri);
+        if (!(raw is_unchecked(s, s.input_syms[f.first_sym + rel.sym_index].global_sym))) { continue; }
+        if (st.file.i != sec.file.i) {
+            drop list_functions(s, st, sec.file);
+            first = st.functions.count;
+        }
+        int64:k = raw function_at(st, sec.id, rel.r_offset);
+        if (k < 0i64 || st.functions[k].seen) { continue; }
+        st.functions[k].seen = true;
+        Function:fun = st.functions[k];
+        if (st.non_split.i == 0i64) {
+            drop cannot_change(s, fun.name, ": __morestack_non_split isn't defined", raw reloc_place(s, sec, ri));
+            st.mixed = false; // once is enough
+            pass false;
+        }
+        uint64:stop = is (fun.size > (sec.sh_size - fun.start)) : sec.sh_size : (fun.start + fun.size);
+        if (raw ask_for_more(img, (sec_off + fun.start) =>! int64, (sec_off + stop) =>! int64, s.opts.split_stack_more)) {
+            st.functions[k].changed = true;
+            if (k < first) { first = k; }
+            if (k > last) { last = k; }
+        } else if (!f.no_split_stack) {
+            // The other note says that the file has functions without a check.
+            drop cannot_change(s, fun.name, ": its check of the stack has an unknown form", raw reloc_place(s, sec, ri));
+            ok = false;
+        }
+    }
+    if (last < 0i64) { pass ok; }
+    for (int64:ri in 0i64...sec.reloc_count) {
+        InputReloc:rel = raw reloc_get(s, sec, ri);
+        if (s.input_syms[f.first_sym + rel.sym_index].name.i != st.morestack.i) { continue; }
+        int64:k = raw function_at(st, sec.id, rel.r_offset);
+        if (k < 0i64 || !st.functions[k].changed) { continue; }
+        if (raw redirect(s, st, img, rel, (sec_off + rel.r_offset) =>! int64, sec_va +% rel.r_offset)) {
+            st.functions[k].asks = true;
+        }
+    }
+    for (int64:k in first...(last + 1i64)) {
+        Function:fun = st.functions[k];
+        if (!fun.changed || fun.asks) { continue; }
+        drop cannot_change(s, fun.name, ": it has no direct call of __morestack",
+                           raw definition_place(s, sec.file, sec.id, fun.name));
+        ok = false;
+    }
+    pass ok;
+};

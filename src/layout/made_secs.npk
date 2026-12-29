@@ -36,6 +36,7 @@ pub enum:Made = {
     EhFrame;
     Plt;
     PltGot;
+    PltSec;
     Iplt;
     Dynamic;
     Got;
@@ -61,6 +62,11 @@ func:add_made = NIL(Session->:s, string:name, uint32:sh_type, uint64:flags,
     pass NIL;
 };
 
+// The size of a stub in .plt.got. All others have 16 bytes.
+pub func:plt_got_entry = uint64(Session->:s) never fails {
+    pass is (s.marked_stubs) : 16u64 : 8u64;
+};
+
 pub func:add_made_sections = NIL(Session->:s) never fails {
     uint64:w = SHF_WRITE;
     uint64:x = SHF_EXECINSTR;
@@ -83,7 +89,8 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".eh_frame_hdr",      SHT_PROGBITS,    0u64, 4u64,  0u64);
     drop add_made(s, ".eh_frame",          SHT_PROGBITS,    0u64, 8u64,  0u64);
     drop add_made(s, ".plt",               SHT_PROGBITS,    x,    16u64, 16u64);
-    drop add_made(s, ".plt.got",           SHT_PROGBITS,    x,    16u64, 8u64);
+    drop add_made(s, ".plt.got",           SHT_PROGBITS,    x,    16u64, raw plt_got_entry(s));
+    drop add_made(s, ".plt.sec",           SHT_PROGBITS,    x,    16u64, 16u64);
     drop add_made(s, ".iplt",              SHT_PROGBITS,    x,    16u64, 16u64);
     drop add_made(s, ".dynamic",           SHT_DYNAMIC,     w,    8u64,  ELF64_DYN_SIZE);
     drop add_made(s, ".got",               SHT_PROGBITS,    w,    8u64,  8u64);

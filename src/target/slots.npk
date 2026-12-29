@@ -181,18 +181,19 @@ func:give_plt = NIL(Session->:s, SymId:sid) never fails {
     g.in_dynsym = true;
     if (g.got_slot.i > 0i64 && !g.canonical_plt) {
         drop list_push(@s.plt_slots, PltSlot{
-            id: stub_id, sym: sid, plt_off: (s.slot_plan.plt_got_count =>! uint64) * 8u64,
+            id: stub_id, sym: sid, plt_off: (s.slot_plan.plt_got_count =>! uint64) * (raw plt_got_entry(s)),
             got_plt_off: s.got_slots[g.got_slot.i - 1i64].offset,
             is_ifunc: false, is_plt_got: true, rela_plt_idx: 0i64 - 1i64
         });
         s.slot_plan.plt_got_count = s.slot_plan.plt_got_count + 1i64;
         pass NIL;
     }
-    // .plt starts with PLT0 and .got.plt with three reserved words.
+    // .plt starts with PLT0 and .got.plt with three reserved words. .plt.sec has just stubs.
     int64:n = s.slot_plan.plt_count;
+    uint64:first = is (s.marked_stubs) : 0u64 : 16u64;
     uint64:got_off = 24u64 + ((n =>! uint64) * 8u64);
     drop list_push(@s.plt_slots, PltSlot{
-        id: stub_id, sym: sid, plt_off: 16u64 + ((n =>! uint64) * 16u64), got_plt_off: got_off,
+        id: stub_id, sym: sid, plt_off: first + ((n =>! uint64) * 16u64), got_plt_off: got_off,
         is_ifunc: false, is_plt_got: false, rela_plt_idx: n
     });
     s.slot_plan.plt_count = n + 1i64;

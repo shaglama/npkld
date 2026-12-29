@@ -256,7 +256,7 @@
         },
         "checks": {
           "type": "array",
-          "minItems": 10,
+          "minItems": 11,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -277,6 +277,7 @@
                   "DynamicTags",
                   "Relocations",
                   "KeptRelocations",
+                  "Stubs",
                   "UnwindTable",
                   "Compressed"
                 ]

@@ -136,6 +136,11 @@ pub enum:Symbolic = { SymbolicNone; SymbolicFunctions; SymbolicAll; };
 #[derive(Copy)]
 pub enum:OwnPages = { OwnPagesNone; OwnPagesCode; OwnPagesAll; };
 
+// What it is if the code of an object isn't known to work with indirect branch tracking and
+// a shadow stack.
+#[derive(Copy)]
+pub enum:CetReport = { CetReportNone; CetReportWarning; CetReportError; };
+
 // Whether it's an error that nothing defines a symbol.
 #[derive(Copy)]
 pub enum:UndefCheck = {
@@ -200,6 +205,9 @@ pub struct:Options = {
     bool:execstack;             // -z execstack (default false, noexecstack)
     bool:stack_given;           // one of the two was
     bool:shstk;                 // -z shstk: claim shadow stack support, whatever the objects say
+    bool:ibt;                   // -z ibt: the same for indirect branch tracking
+    bool:ibt_plt;               // -z ibtplt: only the stubs have to work with that
+    CetReport:cet_report;       // -z cet-report: about objects without the two
     uint64:stack_size;          // -z stack-size
     uint32:split_stack_more;    // --split-stack-adjust-size
     bool:define_common;         // -d: common symbols get their place in a relocatable object too
@@ -411,6 +419,7 @@ pub struct:Session = {
     List<DynEntry>:dyn_entries;
     uint32:soname_off;
     List<Property>:properties; // for .note.gnu.property (layout/property_note.npk)
+    bool:marked_stubs;         // the stubs of the PLT begin with ENDBR64
     uint64:base_vaddr;         // where the image begins
     uint64:headers_vaddr;      // where the headers of the file are in memory, or 0
     uint64:contents_size;      // of the file up to the end of the last section with contents
@@ -473,6 +482,9 @@ pub func:options_default = Options() never fails {
         execstack: false,
         stack_given: false,
         shstk: false,
+        ibt: false,
+        ibt_plt: false,
+        cet_report: CetReport.CetReportNone,
         stack_size: 0u64,
         split_stack_more: 04000hexu32,
         define_common: false,
@@ -631,6 +643,7 @@ pub func:session_init = Session() never fails {
         dyn_entries: raw list_init::<DynEntry>(40i64),
         soname_off: 0u32,
         properties: raw list_init::<Property>(4i64),
+        marked_stubs: false,
         base_vaddr: 0400000hexu64,
         headers_vaddr: 0u64,
         contents_size: 0u64,

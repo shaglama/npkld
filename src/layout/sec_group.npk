@@ -333,11 +333,12 @@ func:rank_code = int64(string:name) pure never fails {
     if (raw str_eq(name, ".init")) { pass 0i64; }
     if (raw str_eq(name, ".plt")) { pass 1i64; }
     if (raw str_eq(name, ".plt.got")) { pass 2i64; }
-    if (raw str_eq(name, ".iplt")) { pass 3i64; }
-    if (raw str_eq(name, ".text")) { pass 4i64; }
-    if (raw str_eq(name, ".fini")) { pass 6i64; }
-    if (raw str_eq(name, ".ltext")) { pass 7i64; }
-    pass 5i64;
+    if (raw str_eq(name, ".plt.sec")) { pass 3i64; }
+    if (raw str_eq(name, ".iplt")) { pass 4i64; }
+    if (raw str_eq(name, ".text")) { pass 5i64; }
+    if (raw str_eq(name, ".fini")) { pass 7i64; }
+    if (raw str_eq(name, ".ltext")) { pass 8i64; }
+    pass 6i64;
 };
 
 // Sections without contents come last in their load, so that they take no room

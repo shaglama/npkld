@@ -22,7 +22,7 @@ The page size is 0x1000. `-z max-page-size` may raise it, or lower it for images
 | | Flags | Contents, in order |
 | :--- | :---: | :--- |
 | LOAD 0 | R | ELF header, program headers, `.interp`, `.note.gnu.property`, `.note.gnu.build-id`, other notes, `.gnu.hash`, `.hash`, `.dynsym`, `.dynstr`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.rela.dyn`, `.relr.dyn`, `.rela.plt`, `.rela.iplt`, `.rodata`, other constants, `.gcc_except_table`, `.eh_frame_hdr`, `.eh_frame` |
-| LOAD 1 | R X | `.init`, `.plt`, `.plt.got`, `.iplt`, `.text`, other code, `.fini`, `.ltext` |
+| LOAD 1 | R X | `.init`, `.plt`, `.plt.got`, `.plt.sec`, `.iplt`, `.text`, other code, `.fini`, `.ltext` |
 | LOAD 2 | R W, read-only after start | `.tdata`, `.tbss`, `.preinit_array`, `.init_array`, `.fini_array`, `.data.rel.ro`, `.dynamic`, `.got`, with `-z now` also `.got.plt`, then `.bss.rel.ro` and padding |
 | LOAD 3 | R W | with `-z lazy` `.got.plt`, then `.data`, other data, `.tm_clone_table`, `.bss`, other zeroed sections |
 | LOAD 4 | R | `.lrodata` and other large constants |
@@ -57,7 +57,7 @@ A program with `-z now`, `.rodata` 0x100, code 0x1D0, `.tdata` 4 bytes and `.tbs
 
 ### Notes that the linker makes
 
-- `.note.gnu.property` is made from those of the objects, whose own ones don't go out. It says that the output works with a shadow stack if all objects do or `-z shstk` is given, and it names each level of the instruction set that some object needs. It never says that every indirect jump leads to an `ENDBR64`, because the stubs of the PLT have none.
+- `.note.gnu.property` is made from those of the objects, whose own ones don't go out. It says that the output works with a shadow stack if all objects do or `-z shstk` is given, and that each indirect jump leads to an `ENDBR64` if all objects do or `-z ibt` is given. The PLT suits the latter (§2.3). And it names each level of the instruction set that some object needs.
 - `.note.gnu.build-id` is described in §6, and `.note.package` has the text of `--package-metadata`.
 - §7 says what's different in an object.
 
@@ -122,7 +122,24 @@ PLTn   FF 25 <slot n - next>       jump through the slot
        68 <n>                      its number in .rela.plt
        E9 <PLT0 - next>
 ```
-The slot begins with the address of the `push`. With `-z now` the same entries are used, all slots are filled before the program starts, and `.got.plt` is in RELRO. A function that also has a data slot, because its address is taken, gets the 8-byte entry `FF 25 <slot> 66 90` in `.plt.got` instead and no `JUMP_SLOT`. That can't be done if the stub itself is the function's address, as the slot would then lead back to it. Entries for CET (`endbr64`) are a later step, so `-z ibt` is refused.
+The slot begins with the address of the `push`. With `-z now` the same entries are used, all slots are filled before the program starts, and `.got.plt` is in RELRO. A function that also has a data slot, because its address is taken, gets the 8-byte entry `FF 25 <slot> 66 90` in `.plt.got` instead and no `JUMP_SLOT`. That can't be done if the stub itself is the function's address, as the slot would then lead back to it.
+
+If the output says that each indirect jump leads to an `ENDBR64` (§1), or `-z ibtplt` is given, everything that a slot or a pointer can lead to begins with one. The two halves of an entry don't fit into 16 bytes then, so the jumps have a section of their own, `.plt.sec`:
+```
+PLT0       as above, since only direct jumps lead there
+
+.plt       F3 0F 1E FA                 ENDBR64
+           68 <n>                      its number in .rela.plt
+           E9 <PLT0 - next>
+           66 90
+
+.plt.sec   F3 0F 1E FA                 ENDBR64
+           FF 25 <slot n - next>       jump through the slot
+           66 0F 1F 44 00 00
+```
+Calls and addresses lead to `.plt.sec`, and the slot to `.plt` at first. In `.plt.got` and `.iplt`, the entries are as in `.plt.sec`.
+
+A linker script can put the slots anywhere. If one is more than 2 GiB from its entry, that's `NPKLD-REL-004`.
 
 IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 

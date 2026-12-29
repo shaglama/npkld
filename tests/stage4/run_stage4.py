@@ -620,7 +620,7 @@ no_rel_weak:
 def test_at22(td: pathlib.Path):
     d = td / "at22"
     d.mkdir()
-    # 1. Generate 125 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
+    # 1. Generate 135 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
     outputs = []
     # Base objects for fast linking of 110 varied outputs
     (d / "a.c").write_text('#include <stdio.h>\nint addk(int x){return x+1;}\nint main(void){printf("%d\\n", addk(41)); return 0;}\n')
@@ -631,7 +631,7 @@ def test_at22(td: pathlib.Path):
     subprocess.run([CC, "-fPIC", "-O2", "-c", d / "dso.c", "-o", d / "dso.o"], check=True)
     subprocess.run([CC, "-c", d / "tiny.s", "-o", d / "tiny.o"], check=True)
 
-    # 25 variants x 5 modes = 125 outputs!
+    # 27 variants x 5 modes = 135 outputs!
     combos = [
         ([], []),
         (["-z", "now"], ["-z", "now"]),
@@ -658,8 +658,10 @@ def test_at22(td: pathlib.Path):
         (["-q"], ["-q"]),
         (["-q", "-s"], ["-q"]),
         (["--emit-relocs", "--gc-sections"], ["--gc-sections"]),
+        (["-z", "ibt"], []),
+        (["-z", "ibtplt", "-z", "lazy"], ["-z", "lazy"]),
     ]
-    assert len(combos) == 25
+    assert len(combos) == 27
     reports = []
     for ci, (fl, aud_fl) in enumerate(combos):
         # 1. StaticExec
@@ -684,7 +686,7 @@ def test_at22(td: pathlib.Path):
         assert run_cmd([NPKLD, "-static", "-pie", "--no-dynamic-linker", *fl, "-o", str(o5), str(d / "tiny.o")]).returncode == 0
         outputs.append((o5, "StaticPie", aud_fl))
 
-    assert len(outputs) == 125
+    assert len(outputs) == 135
     for path, mode, afl in outputs:
         rep = elf_audit.audit_elf(str(path), mode, afl, [])
         failed = [c for c in rep["checks"] if c["result"] == "Failed"]
@@ -743,7 +745,7 @@ for r in json.load(open({str(sample_file)!r})):
 """])
     assert sv.returncode == 0, f"ElfAuditReportV1 schema validation failed: {sv.stderr}"
 
-    # 2. 49 planted-fault outputs — each must be caught by its EXACT named check!
+    # 2. 55 planted-fault outputs — each must be caught by its EXACT named check!
     base_pie = (d / "p_0").read_bytes()
     base_dso = (d / "lib_0.so").read_bytes()
     base_static = (d / "s_0").read_bytes()
@@ -982,8 +984,26 @@ words: .quad f, g
     fault_in_kept("48_kept_with_no_symbols", header + 40, "<I", lambda v: 0)
     fault_in_kept("49_kept_all_but_one", header + 32, "<Q", lambda v: v - 24, check="Relocations")
 
-    print("AT-22 pass: 125 outputs across all 5 LinkModes audited & schema-validated + 24 outputs with their inputs "
-          "+ all 49/49 planted faults caught by exact named check")
+    # --- 6 faults in stubs, in the lazy form and in the one with ENDBR64 ---
+    # p_0 has a stub for printf in .plt. Its note names the instruction set that the C library's
+    # objects need, the first one. With another number that's a claim about branches.
+    base_marked = (d / f"p_{len(combos) - 2}").read_bytes()
+    ef_marked = elf_audit.ElfFile(base_marked, "marked")
+
+    def fault_in_stub(name: str, elf, section: str, at: int, fmt: str, change):
+        where = elf.section_by_name(section)["sh_offset"] + at
+        mutate_and_check(name, elf.data, "PieExec", [], [], "Stubs",
+                         lambda b: struct.pack_into(fmt, b, where, change(struct.unpack_from(fmt, b, where)[0])))
+
+    fault_in_stub("50_stub_through_other_slot", ef_pie, ".plt", 16 + 2, "<i", lambda v: v - 8)
+    fault_in_stub("51_stub_asks_for_other_name", ef_pie, ".plt", 16 + 7, "<I", lambda v: v + 1)
+    fault_in_stub("52_slot_leads_into_jump", ef_pie, ".got.plt", 24, "<Q", lambda v: v - 6)
+    fault_in_stub("53_plt_starts_with_other_word", ef_pie, ".plt", 2, "<i", lambda v: v + 8)
+    fault_in_stub("54_stub_without_endbr64", ef_marked, ".plt.sec", 0, "<I", lambda v: 0x90909090)
+    fault_in_stub("55_branch_tracking_claimed", ef_pie, ".note.gnu.property", 16, "<I", lambda v: v & ~0x8000)
+
+    print("AT-22 pass: 135 outputs across all 5 LinkModes audited & schema-validated + 24 outputs with their inputs "
+          "+ all 55/55 planted faults caught by exact named check")
 
 
 def main():

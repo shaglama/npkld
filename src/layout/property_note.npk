@@ -3,10 +3,11 @@
 //
 // The number of a property says how those of several objects are joined: some hold
 // only if every object has them, others if one does.
-// An image says two things. Shadow stack support holds if every object has it, or if
-// -z shstk says so, and the instruction sets that some object needs, the image needs.
-// Indirect branch tracking is never claimed, because the stubs of the PLT don't
-// begin with ENDBR64. An object that is made of others (-r) says all that holds for them.
+// An image says two things. What the processor may check about its jumps holds if every
+// object says so, or if an option does: shadow stacks (-z shstk), and that each indirect
+// jump leads to an ENDBR64 (-z ibt). The PLT is made to suit the latter. And the
+// instruction sets that some object needs, the image needs. An object that is made of
+// others (-r) says all that holds for them.
 
 mod:property_note;
 
@@ -14,9 +15,12 @@ use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../input/elf_reader.npk".*;
 use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "../io/sort.npk".*;
 use "./made_secs.npk".*;
@@ -125,13 +129,14 @@ func:join_claims = Property(List<Claim>->:claims, List<SortItem>->:sorted, int64
     pass Property{ kind: kind, value: value };
 };
 
-// The part of a property that an image has.
-func:value_for_image = uint64(Property:p) pure never fails {
-    if (p.kind == X86_FEATURE_1_AND) { pass p.value & (FEATURE_SHSTK => uint64); }
-    pass is (p.kind == X86_ISA_1_NEEDED) : p.value : 0u64;
+// The bits of X86_FEATURE_1_AND that options ask for.
+func:features_asked = uint64(Session->:s) never fails {
+    uint32:bits = is (s.opts.ibt) : FEATURE_IBT : 0u32;
+    pass (bits | (is (s.opts.shstk) : FEATURE_SHSTK : 0u32)) => uint64;
 };
 
-func:claim_shadow_stack = NIL(Session->:s) never fails {
+// Add bits to X86_FEATURE_1_AND, whatever the objects say.
+func:claim_features = NIL(Session->:s, uint64:bits) never fails {
     int64:at = 0i64;
     while (at < s.properties.count && s.properties[at].kind < X86_FEATURE_1_AND) decreases s.properties.count - at {
         at = at + 1i64;
@@ -139,11 +144,27 @@ func:claim_shadow_stack = NIL(Session->:s) never fails {
     if (at == s.properties.count || s.properties[at].kind != X86_FEATURE_1_AND) {
         drop list_insert(@s.properties, at, Property{ kind: X86_FEATURE_1_AND, value: 0u64 });
     }
-    s.properties[at].value = s.properties[at].value | (FEATURE_SHSTK => uint64);
+    s.properties[at].value = s.properties[at].value | bits;
     pass NIL;
 };
 
-// Take the property notes from the inputs, which don't go out themselves.
+// For -z cet-report: say what's missing in an object, whose claims begin with `first`.
+func:report_features = NIL(Session->:s, InputFile->:f, List<Claim>->:claims, int64:first) never fails {
+    uint64:has = raw features_asked(s);
+    for (int64:i in first...claims.count) {
+        if ((<-claims)[i].kind == X86_FEATURE_1_AND) { has = has | (<-claims)[i].value; }
+    }
+    bool:ibt = (has & (FEATURE_IBT => uint64)) != 0u64;
+    bool:shstk = (has & (FEATURE_SHSTK => uint64)) != 0u64;
+    if (ibt && shstk) { pass NIL; }
+    string:what = is (ibt) : "SHSTK" : (is (shstk) : "IBT" : "IBT and SHSTK");
+    DiagSeverity:severity = is (s.opts.cet_report == CetReport.CetReportError) : DiagSeverity.Error : DiagSeverity.Warning;
+    discard(raw diag_record_as(s, LAY_NO_CET, severity, what, raw file_place(f.path, f.member)));
+    pass NIL;
+};
+
+// Take the property notes from the inputs, which don't go out themselves, and decide on the
+// kind of stubs.
 pub func:combine_property_notes = NIL(Session->:s) never fails {
     List<Claim>:claims = raw list_init::<Claim>(16i64);
     int64:objects = 0i64;
@@ -151,6 +172,7 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
         InputFile:f = s.files[fi];
         if (f.kind != InputFileKind.ObjFile || f.is_data) { continue; }
         objects = objects + 1i64;
+        int64:before = claims.count;
         for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
             InputSec:sec = s.input_secs[i];
             if (sec.discarded || sec.sh_type != SHT_NOTE) { continue; }
@@ -159,6 +181,7 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
             drop read_notes(s, at, at + (sec.sh_size =>! int64), objects, @claims);
             s.input_secs[i].discarded = true;
         }
+        if (s.opts.cet_report != CetReport.CetReportNone) { drop report_features(s, @f, @claims, before); }
     }
     List<SortItem>:sorted = raw list_init::<SortItem>(claims.count + 1i64);
     for (int64:i in 0i64...claims.count) {
@@ -170,15 +193,20 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
         int64:stop = first + 1i64;
         while (stop < sorted.count && sorted[stop].key == sorted[first].key) decreases sorted.count - stop { stop = stop + 1i64; }
         Property:p = raw join_claims(@claims, @sorted, first, stop, objects);
-        if (s.opts.mode != LinkMode.Relocatable) { p.value = raw value_for_image(p); }
-        if (p.value != 0u64) { drop list_push(@s.properties, p); }
+        bool:goes_out = s.opts.mode == LinkMode.Relocatable || p.kind == X86_FEATURE_1_AND || p.kind == X86_ISA_1_NEEDED;
+        if (goes_out && p.value != 0u64) { drop list_push(@s.properties, p); }
         first = stop;
     }
     if (objects == 0i64 && s.opts.mode == LinkMode.Relocatable) {
         // It's all data (-b binary), which is in the way of none of these.
         drop list_push(@s.properties, Property{ kind: X86_FEATURE_1_AND, value: (FEATURE_IBT | FEATURE_SHSTK) => uint64 });
     }
-    if (s.opts.shstk) { drop claim_shadow_stack(s); }
+    if ((raw features_asked(s)) != 0u64) { drop claim_features(s, raw features_asked(s)); }
+    s.marked_stubs = s.opts.ibt_plt;
+    for (int64:i in 0i64...s.properties.count) {
+        Property:p = s.properties[i];
+        if (p.kind == X86_FEATURE_1_AND && (p.value & (FEATURE_IBT => uint64)) != 0u64) { s.marked_stubs = true; }
+    }
     pass NIL;
 };
 

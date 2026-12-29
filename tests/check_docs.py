@@ -170,8 +170,11 @@ class Links:
             self.plain[kind] = (self.folder / "out").read_bytes()
 
     def assemble(self, name, text):
+        """The object says all that npkld may ask about, so that no option gives a warning."""
+        text += '\n.section .note.GNU-stack,"",@progbits\n.section .note.gnu.property,"a",@note\n.balign 8\n'
+        text += '.long 4, 16, 5\n.asciz "GNU"\n.long 0xc0000002, 4, 3, 0\n'
         subprocess.run([os.path.join(LLVM_BIN, "clang"), "-c", "-Wa,-L", "-x", "assembler", "-", "-o", name], cwd=self.folder,
-                       input=text + '\n.section .note.GNU-stack,"",@progbits\n', text=True, check=True)
+                       input=text, text=True, check=True)
 
     def run(self, *arguments):
         self.count += 1
@@ -263,7 +266,7 @@ VALUES = {
     "version-script": "versions.map", "dynamic-list": "names.list", "export-dynamic-symbol-list": "names.list",
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
-    "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd",
+    "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd", "-z cet-report": "error",
     "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.

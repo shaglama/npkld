@@ -189,6 +189,7 @@ The details begin with the number of the line.
 | `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off. |
 | `NPKLD-LAY-005` | Error | output is too big | Its addresses reach beyond 2^47, or it has more than 65,000 sections. |
 | `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. |
+| `NPKLD-LAY-021` | Warning | object doesn't have the properties that -z cet-report looks for | IBT, SHSTK or both. Compile it with `-fcf-protection`, or let assembly code say it. With `-z cet-report=error` this is an error. |
 
 ### Unwind tables
 

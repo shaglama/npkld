@@ -42,7 +42,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-20` | `Stage 3 / Track D` | `src/target/target_ops.npk` | `PORT-01, PORT-02 -> NONE` | `TargetOps`: where the image begins, and how large it may be for changed loads (`AT-12`) |
 | `WP-21` | `Stage 3 / Track D` | `src/target/tls_ifunc_plan.npk` | `PORT-06, PORT-07 -> NONE` | Which row of doc 02 §3 and §4 applies to each reference (`AT-13`, `AT-19`) |
 | `WP-22` | `Stage 3 / Track D` | `src/target/x86_64_scan.npk`, `src/target/slots.npk` | `PORT-06, PORT-07, WP-20, WP-21 -> PORT-08` | `SlotPlan`: every slot, stub, copy, dynamic relocation and changed instruction, before layout (`AT-12`, `AT-13`) |
-| `WP-23` | `Stage 3 / Track D` | `src/target/plt_stubs.npk` | `PORT-08 -> NONE` | The bytes of `.plt`, `.plt.got` and `.iplt` (`AT-12`) |
+| `WP-23` | `Stage 3 / Track D` | `src/target/plt_stubs.npk` | `PORT-08 -> NONE` | The bytes of `.plt`, `.plt.got`, `.plt.sec` and `.iplt` (`AT-12`) |
 | `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, and the order of constructors; the linker's own sections (`AT-14`, `AT-28`) |
 | `WP-25` | `Stage 3 / Track E` | `src/layout/script_match.npk`, `src/layout/script_expr.npk`, `src/layout/script_group.npk`, `src/layout/script_layout.npk` | `PORT-05, PORT-07 -> NONE` | The layout that a script of `-T` asks for (`AT-15`, `AT-28`) |
 | `WP-26` | `Stage 3 / Track E` | `src/layout/segments.npk` | `PORT-07, PORT-08, WP-24, WP-25 -> PORT-09` | Doc 03 §1 with its worked examples (`AT-14`, `AT-16`) |
@@ -55,7 +55,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, SHA-1 or SHA-256 (`AT-21`) |
 | `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
 | `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_syms.npk`, `src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), relocations that stay (doc 03 §9), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
-| `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 49 planted faults (`AT-22`) |
+| `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 55 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
 | `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28`, `AT-29`) |
 | `WP-39` | `Stage 5` | `tests/trophies/` | `PORT-12 -> NONE` | The six rungs of doc 04 §4 (`AT-26`) |
@@ -87,7 +87,7 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-19` | Each row of doc 02 §4: the instruction bytes, then value and address of the variable in 8 threads, with alignments of 1, 16 and 64 | The table; the program checks itself |
 | `AT-20` | The absolute types with 8, 16 and 32 bits at both limits and one past each, the relative ones past a limit; all that count from the GOT; each refused and each reserved number; the changed loads and the reasons not to change one | Bytes by hand |
 | `AT-21` | Doc 04 §3, "the same bytes again" | `b2sum`, `sha1sum`, `sha256sum` |
-| `AT-22` | The audit on 125 outputs of all kinds, on 24 with their inputs, and its 49 planted faults | Doc 04 §2 |
+| `AT-22` | The audit on 135 outputs of all kinds, on 24 with their inputs, and its 55 planted faults | Doc 04 §2 |
 | `AT-23` | Rung 1's self-link: N1 and N2 are the same bytes, and N1 passes the thin path | Itself |
 | `AT-24` | 5,000 links as doc 04 §3 says | The generator, and `ld.lld` |
 | `AT-25` | 100,000 damaged inputs as doc 04 §3 says | The rules there |

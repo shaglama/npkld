@@ -1,5 +1,11 @@
-// Canonical x86-64 .plt (16B), .plt.got (8B), and .iplt (16B) machine-code
-// emitters (plan doc 02 §3, doc 03 §2.3, doc 05 WP-23).
+// The stubs for functions that only the loader can find, and what the linker itself
+// writes into the GOT (plan doc 02 §3, doc 03 §2.3, doc 05 WP-23).
+//
+// A stub jumps through its slot. Those in .plt can do more: until the function has been
+// found, the slot leads back to `push n; jmp PLT0`, which asks the loader for it.
+// If the image says that it works with indirect branch tracking, everything that is
+// jumped to through a slot or a pointer begins with ENDBR64. Then there's no room for
+// both halves in 16 bytes, so the jumps have their own section, .plt.sec.
 
 mod:plt_stubs;
 
@@ -7,106 +13,128 @@ use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
 use "../reloc/addresses.npk".*;
 use "../layout/made_secs.npk".*;
 use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
 
-// Emit PLT0 (16B):
-//   FF 35 <GOTPLT+8 - next>     push qword ptr [rip + disp32]
-//   FF 25 <GOTPLT+16 - next>    jmp  qword ptr [rip + disp32]
-//   0F 1F 40 00                 nop  dword ptr [rax + 0]
-func:write_plt0 = NIL(uint8[]:img, int64:foff, uint64:plt0_va, uint64:gotplt_va) never fails {
-    uint64:d1 = (gotplt_va +% 8u64) -% (plt0_va +% 6u64);
-    uint64:d2 = (gotplt_va +% 16u64) -% (plt0_va +% 12u64);
-    drop patch_u8(img, foff + 0i64, 0FFhexu8);
-    drop patch_u8(img, foff + 1i64, 035hexu8);
-    drop patch_u32(img, foff + 2i64, (d1 & 0FFFFFFFFhexu64) =>! uint32);
-    drop patch_u8(img, foff + 6i64, 0FFhexu8);
-    drop patch_u8(img, foff + 7i64, 025hexu8);
-    drop patch_u32(img, foff + 8i64, (d2 & 0FFFFFFFFhexu64) =>! uint32);
-    drop patch_u8(img, foff + 12i64, 00Fhexu8);
-    drop patch_u8(img, foff + 13i64, 01Fhexu8);
-    drop patch_u8(img, foff + 14i64, 040hexu8);
-    drop patch_u8(img, foff + 15i64, 000hexu8);
+fixed uint32:ENDBR64 = 0FA1E0FF3hexu32; // F3 0F 1E FA
+fixed uint16:JUMP    = 025FFhexu16;     // FF 25 <distance>   jmp qword ptr [rip + distance]
+fixed uint16:PUSH    = 035FFhexu16;     // FF 35 <distance>   push qword ptr [rip + distance]
+
+// Write an instruction of 6 bytes that uses the word at `slot`. False if that is too far
+// away, counted from the end of the instruction.
+func:put_access = bool(uint8[]:img, int64:pos, uint64:vaddr, uint16:op, uint64:slot) never fails {
+    uint64:distance = slot -% (vaddr +% 6u64);
+    drop patch_u16(img, pos, op);
+    drop patch_u32(img, pos + 2i64, (distance & 0FFFFFFFFhexu64) =>! uint32);
+    pass (distance +% 080000000hexu64) < 0100000000hexu64;
+};
+
+// The first 16 bytes of .plt push the loader's own number for this module and jump to it.
+//   FF 35 <.got.plt + 8>    push qword ptr [rip + distance]
+//   FF 25 <.got.plt + 16>   jmp  qword ptr [rip + distance]
+//   0F 1F 40 00             nop  dword ptr [rax]
+func:put_plt0 = bool(uint8[]:img, int64:pos, uint64:vaddr, uint64:got_plt) never fails {
+    bool:near = raw put_access(img, pos, vaddr, PUSH, got_plt +% 8u64);
+    drop patch_u32(img, pos + 12i64, 000401F0Fhexu32);
+    pass (raw put_access(img, pos + 6i64, vaddr +% 6u64, JUMP, got_plt +% 16u64)) && near;
+};
+
+// How the loader is asked for function n, at `off` in .plt:
+//   68 <n>                  push n
+//   E9 <PLT0>               jmp PLT0
+func:put_request = NIL(uint8[]:img, int64:plt_pos, uint64:off, int64:n) never fails {
+    int64:pos = plt_pos + (off =>! int64);
+    drop patch_u8(img, pos, 068hexu8);
+    drop patch_u32(img, pos + 1i64, n =>! uint32);
+    drop patch_u8(img, pos + 5i64, 0E9hexu8);
+    drop patch_u32(img, pos + 6i64, ((0u64 -% (off + 10u64)) & 0FFFFFFFFhexu64) =>! uint32);
     pass NIL;
 };
 
-// Emit PLTn (16B):
-//   FF 25 <slot - next>   jmp qword ptr [rip + disp32]
-//   68 <rela_plt_idx>     push imm32
-//   E9 <PLT0 - next>      jmp PLT0
-func:write_pltn = NIL(uint8[]:img, int64:foff, uint64:pltn_va,
-                      uint64:plt0_va, uint64:slot_va, uint32:rela_idx) never fails {
-    uint64:d_slot = slot_va -% (pltn_va +% 6u64);
-    uint64:d_plt0 = plt0_va -% (pltn_va +% 16u64);
-    drop patch_u8(img, foff + 0i64, 0FFhexu8);
-    drop patch_u8(img, foff + 1i64, 025hexu8);
-    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
-    drop patch_u8(img, foff + 6i64, 068hexu8);
-    drop patch_u32(img, foff + 7i64, rela_idx);
-    drop patch_u8(img, foff + 11i64, 0E9hexu8);
-    drop patch_u32(img, foff + 12i64, (d_plt0 & 0FFFFFFFFhexu64) =>! uint32);
-    pass NIL;
-};
-
-// Emit 8-byte .plt.got stub: `FF 25 <slot - next> 66 90` (doc 03 §2.3).
-func:write_plt_got = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
-    uint64:d_slot = slot_va -% (stub_va +% 6u64);
-    drop patch_u8(img, foff + 0i64, 0FFhexu8);
-    drop patch_u8(img, foff + 1i64, 025hexu8);
-    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
-    drop patch_u8(img, foff + 6i64, 066hexu8);
-    drop patch_u8(img, foff + 7i64, 090hexu8);
-    pass NIL;
-};
-
-// Emit 16-byte .iplt stub: `FF 25 <slot - next>` padded to 16 bytes with NOPs (doc 02 §3).
-func:write_iplt = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
-    uint64:d_slot = slot_va -% (stub_va +% 6u64);
-    drop patch_u8(img, foff + 0i64, 0FFhexu8);
-    drop patch_u8(img, foff + 1i64, 025hexu8);
-    drop patch_u32(img, foff + 2i64, (d_slot & 0FFFFFFFFhexu64) =>! uint32);
-    for (int64:k in 6i64...16i64) {
-        drop patch_u8(img, foff + k, 090hexu8);
+// The jump of a stub, and what fills it up:
+//   FF 25 <slot> 66 90                         in .plt.got
+//   FF 25 <slot> 90 ...                        in .iplt
+//   FF 25 <slot>                               in .plt, where the request follows
+//   F3 0F 1E FA FF 25 <slot> 66 0F 1F 44 00 00 anywhere, with ENDBR64
+func:put_stub = bool(uint8[]:img, int64:pos, uint64:vaddr, uint64:slot, PltSlot->:ps, bool:marked) never fails {
+    if (marked) {
+        drop patch_u32(img, pos, ENDBR64);
+        drop patch_u16(img, pos + 10i64, 00F66hexu16);
+        drop patch_u32(img, pos + 12i64, 00000441Fhexu32);
+        pass raw put_access(img, pos + 4i64, vaddr +% 4u64, JUMP, slot);
     }
+    if (ps.is_plt_got) { drop patch_u16(img, pos + 6i64, 09066hexu16); }
+    if (ps.is_ifunc) {
+        for (int64:k in 6i64...16i64) { drop patch_u8(img, pos + k, 090hexu8); }
+    }
+    pass raw put_access(img, pos, vaddr, JUMP, slot);
+};
+
+// A linker script can put the two anywhere.
+func:stub_error = NIL(Session->:s, Made:home, Made:slots, SymId:sym) never fails {
+    string:what = string_concat("a stub in ", raw str_text(s, s.input_secs[(raw made_id(s, home)).i - 1i64].name));
+    what = string_concat(what, string_concat(" is more than 2 GiB from ", raw str_text(s, s.input_secs[(raw made_id(s, slots)).i - 1i64].name)));
+    Place:p = raw no_place();
+    if (sym.i > 0i64) { p.symbol = s.symbols[sym.i - 1i64].name; }
+    discard(raw diag_record(s, REL_OVERFLOW, what, p));
     pass NIL;
 };
 
-// Write all .plt, .plt.got, .iplt, .got.plt reserved/lazy entries, and .got initial values.
-pub func:emit_plt_and_got = NIL(Session->:s, uint8[]:img) never fails {
-    uint64:got_va = raw made_vaddr(s, Made.Got);
-    uint64:gotplt_va = raw made_vaddr(s, Made.GotPlt);
-    int64:gotplt_foff = 0i64;
+// Fill in .plt, .plt.sec, .plt.got and .iplt, and .got.plt with them. False after an error.
+func:put_stubs = bool(Session->:s, uint8[]:img) never fails {
+    bool:ok = true;
+    int64:plt_pos = 0i64;
+    int64:got_plt_pos = 0i64;
+    uint64:plt = raw made_vaddr(s, Made.Plt);
+    uint64:got = raw made_vaddr(s, Made.Got);
+    uint64:got_plt = raw made_vaddr(s, Made.GotPlt);
     if (raw has_made(s, Made.GotPlt)) {
         // The first word is the address of .dynamic. The loader fills in the next two.
-        gotplt_foff = raw made_pos(s, Made.GotPlt);
-        drop patch_u64(img, gotplt_foff, raw made_vaddr(s, Made.Dynamic));
+        got_plt_pos = raw made_pos(s, Made.GotPlt);
+        drop patch_u64(img, got_plt_pos, raw made_vaddr(s, Made.Dynamic));
     }
-
     if (raw has_made(s, Made.Plt)) {
-        drop write_plt0(img, raw made_pos(s, Made.Plt), raw made_vaddr(s, Made.Plt), gotplt_va);
+        plt_pos = raw made_pos(s, Made.Plt);
+        ok = raw put_plt0(img, plt_pos, plt, got_plt);
+        if (!ok) { drop stub_error(s, Made.Plt, Made.GotPlt, NO_SYM); }
     }
     for (int64:i in 0i64...s.plt_slots.count) {
         PltSlot:ps = s.plt_slots[i];
-        Made:where_to = raw stub_section(@ps);
-        uint64:stub_va = (raw made_vaddr(s, where_to)) +% ps.plt_off;
-        int64:pos = (raw made_pos(s, where_to)) + (ps.plt_off =>! int64);
-        if (ps.is_ifunc) {
-            drop write_iplt(img, pos, stub_va, got_va +% ps.got_plt_off);
-        } else if (ps.is_plt_got) {
-            drop write_plt_got(img, pos, stub_va, got_va +% ps.got_plt_off);
-        } else {
-            drop write_pltn(img, pos, stub_va, raw made_vaddr(s, Made.Plt), gotplt_va +% ps.got_plt_off,
-                            ps.rela_plt_idx =>! uint32);
-            // For lazy binding, the slot leads back to the push behind the jump.
-            drop patch_u64(img, gotplt_foff + (ps.got_plt_off =>! int64), stub_va +% 6u64);
+        Made:home = raw stub_section(s, @ps);
+        Made:slots = is (ps.is_ifunc || ps.is_plt_got) : Made.Got : Made.GotPlt;
+        uint64:vaddr = (raw made_vaddr(s, home)) +% ps.plt_off;
+        int64:pos = (raw made_pos(s, home)) + (ps.plt_off =>! int64);
+        uint64:slot = (is (slots == Made.Got) : got : got_plt) +% ps.got_plt_off;
+        if (!(raw put_stub(img, pos, vaddr, slot, @ps, s.marked_stubs))) {
+            drop stub_error(s, home, slots, ps.sym);
+            ok = false;
         }
+        if (slots == Made.Got) { continue; }
+        // Entry n of .plt. Until the function has been found, the slot leads to its request.
+        uint64:entry = 16u64 + ((ps.rela_plt_idx =>! uint64) * 16u64);
+        uint64:request = entry + (is (s.marked_stubs) : 4u64 : 6u64);
+        if (s.marked_stubs) {
+            drop patch_u32(img, plt_pos + (entry =>! int64), ENDBR64);
+            drop patch_u16(img, plt_pos + (entry =>! int64) + 14i64, 09066hexu16);
+        }
+        drop put_request(img, plt_pos, request, ps.rela_plt_idx);
+        drop patch_u64(img, got_plt_pos + (ps.got_plt_off =>! int64), plt +% (is (s.marked_stubs) : entry : request));
     }
+    pass ok;
+};
+
+// Fill in the stubs and the GOT. False after an error.
+pub func:emit_plt_and_got = bool(Session->:s, uint8[]:img) never fails {
+    if (!(raw put_stubs(s, img))) { pass false; }
 
     // .got: whatever the loader doesn't have to look up. An address that moves
     // with the image is here too, under its RELATIVE relocation.
-    if (!(raw has_made(s, Made.Got))) { pass NIL; }
+    if (!(raw has_made(s, Made.Got))) { pass true; }
     int64:got_foff = raw made_pos(s, Made.Got);
     for (int64:i in 0i64...s.got_slots.count) {
         GotSlot:gs = s.got_slots[i];
@@ -120,5 +148,5 @@ pub func:emit_plt_and_got = NIL(Session->:s, uint8[]:img) never fails {
             drop patch_u64(img, dst + 8i64, g.final_vaddr -% s.dyn_tbls.tls_vaddr);
         }
     }
-    pass NIL;
+    pass true;
 };

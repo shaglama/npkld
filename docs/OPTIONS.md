@@ -297,6 +297,9 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z nocopyreloc` | Report an error instead. |
 | `-z execstack` | Ask for an executable stack. Without this option the stack isn't executable, whatever the objects ask for. |
 | `-z shstk` | Say in the property note that the output works with a shadow stack, even if not all objects say so. |
+| `-z ibt`, `-z force-ibt` | Say there that each indirect jump leads to an `ENDBR64`, even if not all objects say so. |
+| `-z ibtplt` | Begin the stubs of the PLT with an `ENDBR64`, without saying that. |
+| `-z cet-report=HOW` | Name the objects that don't say one of these two things, unless `-z shstk` or `-z ibt` says it for them. That's a `warning` or an `error` (`NPKLD-LAY-021`). `none` is the default. |
 | `-z noexecstack` | The default. |
 | `-z stack-size=SIZE` | The size of the main thread's stack, for loaders that look at it. |
 | `-z start-stop-gc` | Let `--gc-sections` take sections that are only reachable through `__start_NAME` and `__stop_NAME`. |
@@ -365,7 +368,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. |
 | `-EB` | Make a big-endian file. |
 | `-z notext`, `-z textoff` | Allow relocations in read-only sections. |
-| `-z ibt` | Claim that every indirect jump leads to an `ENDBR64`. The stubs of the PLT have none. |
 | `-z keep-text-section-prefix` | Keep `.text.hot` and the like as sections of the output. |
 
 `--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: the same inputs always give the same output, MD5 has no use here, only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.

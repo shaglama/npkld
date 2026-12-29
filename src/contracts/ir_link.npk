@@ -287,11 +287,11 @@ pub struct:GotSlot = {
 pub struct:PltSlot = {
     PltSlotId:id;
     SymId:sym;
-    uint64:plt_off;      // offset in .plt or .iplt
-    uint64:got_plt_off;  // offset in .got.plt (or .got for .plt.got)
-    bool:is_ifunc;
-    bool:is_plt_got;     // 8-byte entry using data GOT slot
-    int64:rela_plt_idx;
+    uint64:plt_off;      // of the stub that calls go to, in its section
+    uint64:got_plt_off;  // of its slot in .got.plt, or in .got for one of the next two kinds
+    bool:is_ifunc;       // in .iplt
+    bool:is_plt_got;     // in .plt.got
+    int64:rela_plt_idx;  // of its relocation in .rela.plt, and so of its entry in .plt
 };
 
 // The table a dynamic relocation is written to.

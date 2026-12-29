@@ -377,11 +377,12 @@ func:size_slots = NIL(Session->:s) never fails {
     if (sp.relr_count > 0i64) { drop set_made_size(s, Made.RelrDyn, 8u64); }
     drop set_made_size(s, Made.RelaPlt, (sp.rela_plt_count =>! uint64) * ELF64_RELA_SIZE);
     drop set_made_size(s, Made.RelaIplt, (sp.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE);
-    drop set_made_size(s, Made.PltGot, (sp.plt_got_count =>! uint64) * 8u64);
+    drop set_made_size(s, Made.PltGot, (sp.plt_got_count =>! uint64) * (raw plt_got_entry(s)));
     drop set_made_size(s, Made.Iplt, (sp.iplt_count =>! uint64) * 16u64);
     drop set_made_size(s, Made.Got, (sp.got_count =>! uint64) * 8u64);
     // PLT0 and the three reserved words of .got.plt serve all stubs.
     if (plts > 0u64) { drop set_made_size(s, Made.Plt, 16u64 + (plts * 16u64)); }
+    if (s.marked_stubs) { drop set_made_size(s, Made.PltSec, plts * 16u64); }
     if (plts > 0u64 || (raw refers_to_got(s))) {
         drop set_made_size(s, Made.GotPlt, 24u64 + (plts * 8u64));
     }

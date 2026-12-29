@@ -49,7 +49,7 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)\n");
     t = string_concat(t, "    *(.text.startup .text.startup.*) *(.text.hot .text.hot.*) *(.text .text.*) }\n");
     t = string_concat(t, "  .init : { KEEP(*(.init)) } .fini : { KEEP(*(.fini)) }\n");
-    t = string_concat(t, "  .plt : { *(.plt) } .plt.got : { *(.plt.got) } .iplt : { *(.iplt) }\n");
+    t = string_concat(t, "  .plt : { *(.plt) } .plt.got : { *(.plt.got) } .plt.sec : { *(.plt.sec) } .iplt : { *(.iplt) }\n");
     t = string_concat(t, "  PROVIDE(__etext = .); PROVIDE(_etext = .); PROVIDE(etext = .);\n");
     t = string_concat(t, page);
     t = string_concat(t, "  .rodata : { *(.rodata .rodata.*) } .rodata1 : { *(.rodata1) } .eh_frame_hdr : { *(.eh_frame_hdr) }\n");

@@ -117,7 +117,7 @@ func:put_contents = bool(Session->:s) never fails {
     uint8[]:img = raw region_view(s.img_map);
     if (!(raw apply_x64_relocs(s, img))) { pass false; }
     if (!(raw apply_debug_relocs(s, img))) { pass false; }
-    drop emit_plt_and_got(s, img);
+    if (!(raw emit_plt_and_got(s, img))) { pass false; }
     drop emit_dynamic_tables(s, img);
     pass raw emit_eh_frame_and_hdr(s, img);
 };

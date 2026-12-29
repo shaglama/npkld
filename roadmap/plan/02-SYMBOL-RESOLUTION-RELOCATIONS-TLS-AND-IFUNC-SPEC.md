@@ -200,7 +200,7 @@ An IFUNC symbol **defined in the image** that something refers to gets a slot in
 
 | Reference | Leads to | Symbol in the tables |
 | :--- | :--- | :--- |
-| a call: `PLT32`, `PLTOFF64` | an entry in `.iplt`: `FF 25 slot`, padded to 16 bytes with NOPs | as defined: an IFUNC at its resolver |
+| a call: `PLT32`, `PLTOFF64` | an entry in `.iplt`: `FF 25 slot`, padded to 16 bytes with NOPs, or one with `ENDBR64` (doc 03 §2.3) | as defined: an IFUNC at its resolver |
 | a load from the GOT | the same slot, so the function itself | the same |
 | any that needs an address now: `PC32`, `64`, `32` and their like | the entry, which is then the function's address everywhere. Loads from the GOT find it in a slot of their own. | a function at the entry, without a size, so that nobody takes the entry for the resolver |
 

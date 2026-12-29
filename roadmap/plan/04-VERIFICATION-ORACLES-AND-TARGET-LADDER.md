@@ -25,13 +25,14 @@ A separate reader of ELF, which shares no code with `npkld`. It's given the outp
 | `DynamicTags` | Each tag of doc 03 §2.1, present exactly when it should be, with the value worked out again |
 | `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target. With `--emit-relocs`, no relocation of an input may be missing |
 | `KeptRelocations` | Each relocation that `--emit-relocs` left says what's in its field (doc 03 §9): its value is worked out from the output's own symbols, and a slot of the GOT is looked into. The headers of the sections that hold them are right |
+| `Stubs` | The PLT consists of the instructions of doc 03 §2.3 and nothing else. Each stub jumps through a slot that the loader fills; each lazy slot leads to the request for its own relocation at first; and if the property note says so, each entry begins with `ENDBR64` |
 | `UnwindTable` | Sorted, one entry for each kept FDE that covers something, each pointing at the record that covers its address |
 | `Compressed` | A section with `SHF_COMPRESSED` isn't loaded, has the alignment 8, begins with a method that is known, an alignment that is a power of two, and a length that isn't less than its own, and unpacks to just that length |
 
 The audit itself is tested (`AT-22`):
 
-- It passes 125 outputs, which are 25 sets of options in five kinds of link, and 24 outputs together with their inputs.
-- It's given 49 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
+- It passes 135 outputs, which are 27 sets of options in five kinds of link, and 24 outputs together with their inputs.
+- It's given 55 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
 
 It looks at the file only. Whether the kernel and the loader protect what they should is seen by a program that writes to its GOT and to a string, each in a child process, and must get a signal at that address (`AT-16`).
 

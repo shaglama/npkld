@@ -28,16 +28,17 @@ pub func:got_slot_vaddr = uint64(Session->:s, GotSlotId:id) never fails {
     pass (raw made_vaddr(s, Made.Got)) +% s.got_slots[id.i - 1i64].offset;
 };
 
-// The section that holds a stub.
-pub func:stub_section = Made(PltSlot->:ps) never fails {
+// The section with the stub that calls go to.
+pub func:stub_section = Made(Session->:s, PltSlot->:ps) never fails {
     if (ps.is_ifunc) { pass Made.Iplt; }
-    pass is (ps.is_plt_got) : Made.PltGot : Made.Plt;
+    if (ps.is_plt_got) { pass Made.PltGot; }
+    pass is (s.marked_stubs) : Made.PltSec : Made.Plt;
 };
 
 pub func:plt_entry_vaddr = uint64(Session->:s, PltSlotId:id) never fails {
     if (id.i <= 0i64) { pass 0u64; }
     PltSlot->:ps = @s.plt_slots[id.i - 1i64];
-    pass (raw made_vaddr(s, raw stub_section(ps))) +% ps.plt_off;
+    pass (raw made_vaddr(s, raw stub_section(s, ps))) +% ps.plt_off;
 };
 
 // The address every reference to a symbol uses, except for calls. For a function whose

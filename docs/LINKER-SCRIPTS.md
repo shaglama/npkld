@@ -312,7 +312,7 @@ The types are `PT_LOAD`, `PT_PHDR`, `PT_INTERP`, `PT_DYNAMIC`, `PT_TLS`, `PT_NOT
 
 ## What npkld adds
 
-The sections that the linker makes itself can be placed like input sections: `.got`, `.got.plt`, `.plt`, `.plt.got`, `.iplt`, `.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.relr.dyn`, `.dynsym`, `.dynstr`, `.gnu.hash`, `.hash`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.dynamic`, `.interp`, `.eh_frame`, `.eh_frame_hdr`, `.note.gnu.build-id`, `.note.gnu.property` and `.note.package`. Those that the script doesn't mention are orphans.
+The sections that the linker makes itself can be placed like input sections: `.got`, `.got.plt`, `.plt`, `.plt.got`, `.plt.sec`, `.iplt`, `.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.relr.dyn`, `.dynsym`, `.dynstr`, `.gnu.hash`, `.hash`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.dynamic`, `.interp`, `.eh_frame`, `.eh_frame_hdr`, `.note.gnu.build-id`, `.note.gnu.property` and `.note.package`. Those that the script doesn't mention are orphans.
 
 - The unwind table `.eh_frame` is built anew even if the script renames it. `.eh_frame_hdr`, by which it's searched, needs `--eh-frame-hdr`, which GCC and Clang pass.
 - Protection of relocated data (`PT_GNU_RELRO`) needs `DATA_SEGMENT_ALIGN` and `DATA_SEGMENT_RELRO_END` in the script, as it is there that everything is arranged on pages. The built-in script and GNU ld's have them.

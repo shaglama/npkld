@@ -127,6 +127,7 @@ Where npkld isn't like GNU ld:
 
 - npkld shortens thread-local code only if the instructions are the ones of the ABI, and reports others. ld.lld changes the bytes all the same.
 - An address of a library's function that a PIE computes by distance works, as with ld.lld. GNU ld refuses it.
+- A stub that is too far from its slot is an error, as with GNU ld. A linker script can lead to it. ld.lld doesn't notice, and the stub jumps somewhere else.
 - A shared library can use an IFUNC of the program, which exports the stub of it. GNU ld and ld.lld export the resolver, and glibc refuses to start the program.
 - NASM's references from code to strings, which only name the section and a distance, find their strings. GNU ld warns and takes another place, and ld.lld refuses some. The strings of such a section aren't merged.
 - A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
@@ -177,7 +178,8 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 None of these changes what a program does. They matter if you compare files byte by byte.
 
 - The order of sections, and the padding between them, is npkld's own. Padding in code is `INT3`, as in ld.lld; only `.init` and `.fini` have NOPs, because control runs through them.
-- The PLT has no `.plt.sec`, and no unwind information. The property note never claims IBT because of that; it keeps SHSTK if all objects have it, and the needed level of the instruction set.
+- The stubs of the PLT are the same as in GNU ld and ld.lld, also those with `ENDBR64`, but an IFUNC of the program always has its stub in `.iplt`. There's no unwind information for them, as in ld.lld.
+- The property note says what all objects say about IBT and shadow stacks, and which level of the instruction set they need. ld.lld leaves out the latter, and GNU ld adds a few more properties.
 - Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
 - Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.

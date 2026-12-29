@@ -7,6 +7,7 @@ from harness import (LINKERS, DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_G
                      SHF_COMPRESSED, SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Elf, Failed,
                      case, expect, expect_in, expect_not_in)
 
+R_X86_64_JUMP_SLOT = 7
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 
 
@@ -457,6 +458,79 @@ def property_notes_are_merged(t):
             expect(properties(elf).get(0xC0000002), None, f"features with {other}")
         elf = t.elf(t.ld("y", "-z", "shstk", a, other))
         expect(properties(elf)[0xC0000002] & 2, 2, f"shadow stack with {other} and -z shstk")
+
+
+def unmarked(elf):
+    """The stubs, and the places where slots lead to at first, that don't begin with ENDBR64."""
+    mark, places = bytes.fromhex("f30f1efa"), []
+    for name in (".plt", ".plt.got", ".plt.sec", ".iplt"):
+        if name in elf.section_names():
+            code, start = elf.content(name), elf.section(name)["sh_addr"]
+            places += [start + at for at in range(16 * (name == ".plt"), len(code), 16)]
+    for slot, kind, _, _ in elf.relocs(".rela.plt"):
+        if kind == R_X86_64_JUMP_SLOT:
+            places.append(struct.unpack_from("<Q", elf.data, elf.vaddr_to_foff(slot))[0])
+    return [hex(at) for at in places if elf.data[elf.vaddr_to_foff(at):][:4] != mark]
+
+
+@case
+def stubs_for_branch_tracking(t):
+    """If the output says that each indirect jump leads to an ENDBR64, that holds for the stubs too."""
+    there = "int called(int x){ return x + 1; } int held(int x){ return x * 2; } int once(int x){ return x - 3; }"
+    t.link("libl.so", t.obj("l.c", there, "-fPIC", "-fcf-protection=full"), "-shared")
+    main = """
+        #include <stdio.h>
+        int called(int), held(int), once(int);
+        static int five(void){ return 5; }
+        static void *choose(void){ return five; }
+        int chosen(void) __attribute__((ifunc("choose")));
+        int (*volatile pointer)(int) = held;
+        int main(void){ printf("%d %d %d %d %d", called(1), held(2), pointer(3), once(4), chosen()); return 0; }"""
+    # The C library's objects say it on some systems only.
+    claim = "-Wl,-z,force-ibt" if t.linker == "lld" else "-Wl,-z,ibt"
+    for kind, code in (("-pie", "-fPIC"), ("-no-pie", "-fno-pic")):
+        a = t.obj("a.c", main, "-fcf-protection=full", code)
+        for binding in ("now", "lazy"):
+            elf = t.elf(t.link("p", a, "libl.so", kind, claim, f"-Wl,-z,{binding}"))
+            t.prints("p", "2 4 6 1 5")
+            expect(properties(elf)[0xC0000002] & 1, 1, f"the claim with {kind} and {binding}")
+            expect(unmarked(elf), [], f"places without the mark with {kind} and {binding}")
+
+
+@case
+def branch_tracking_needs_every_object(t):
+    """One object that doesn't say it is enough for an output without the claim, and with plain stubs."""
+    marked = t.obj("a.s", property_note(3) + ".globl f\nf: call there@PLT")
+    plain = t.obj("b.s", property_note(2) + "nop")
+    elf = t.elf(t.ld("a.so", "-shared", marked))
+    expect((properties(elf)[0xC0000002], unmarked(elf)), (3, []), "claims and unmarked stubs")
+    expect(len(elf.content(".plt.sec")), 16, "size of .plt.sec")
+    elf = t.elf(t.ld("b.so", "-shared", marked, plain))
+    expect((properties(elf)[0xC0000002], ".plt.sec" in elf.section_names()), (2, False), "claims and .plt.sec")
+    if t.linker != "lld":
+        elf = t.elf(t.ld("c.so", "-shared", "-z", "ibtplt", marked, plain))
+        expect((properties(elf)[0xC0000002], unmarked(elf)), (2, []), "claims and unmarked stubs with -z ibtplt")
+
+
+@case
+def objects_without_protection_are_reported(t):
+    """-z cet-report names the objects because of which the output can't claim something."""
+    full = t.obj("full.s", property_note(3) + RET)
+    half = t.obj("half.s", property_note(1) + "nop")
+    none = t.obj("none.s", "nop")
+    for how in ("none", "warning", "error"):
+        r = t.ld_try("-o", "p", "-z", f"cet-report={how}", full, half, none)
+        expect(r.rc, int(how == "error"), f"exit code with {how}")
+        named = [name for name in (full, half, none) if name in r.err]
+        expect(named, [] if how == "none" else [half, none], f"objects with {how}")
+    if t.npkld:
+        expect_in("half.o: object doesn't have the properties that -z cet-report looks for: SHSTK", r.err)
+        expect_in("none.o: object doesn't have the properties that -z cet-report looks for: IBT and SHSTK", r.err)
+        # What an option claims is nobody's fault.
+        r = t.ld_try("-o", "p", "-z", "cet-report=error", "-z", "shstk", full, half)
+        expect((r.rc, r.err), (0, ""), "with -z shstk")
+        r = t.ld_try("-o", "p", "-z", "cet-report=error", "-z", "shstk", "-z", "ibt", full, none)
+        expect((r.rc, r.err), (0, ""), "with -z shstk and -z ibt")
 
 
 @case(differs={"lld": "doesn't know the old form, .zdebug_info"})

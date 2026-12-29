@@ -3,7 +3,8 @@
 
 Shares zero code with npkld. Parses an output ELF64 file and optional input
 object files, verifies all 10 checks (Mapping, Sections, Relro, Exports, GnuHash, DynamicTags,
-Relocations, KeptRelocations, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
+Relocations, KeptRelocations, Stubs, UnwindTable,
+Compressed), and emits ElfAuditReportV1 JSON.
 """
 
 import argparse
@@ -20,7 +21,7 @@ try:
 except ImportError:
     zstd = None  # it came with Python 3.14
 
-AUDIT_VERSION = "1.2.0"
+AUDIT_VERSION = "1.3.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
@@ -1428,6 +1429,100 @@ def decode_eh_ptr(buf: bytes, pos: int, enc: int, field_va: int):
     return v, pos
 
 
+# The code of the PLT, by what it's for. The letters name the distances and the number in it.
+ENDBR64 = b"\xf3\x0f\x1e\xfa"
+STUB_CODE = [(kind, re.compile(code, re.DOTALL)) for kind, code in (
+    ("start", rb"\xff\x35(?P<word>.{4})\xff\x25(?P<slot>.{4})\x0f\x1f\x40\x00"),
+    ("jump and request", rb"\xff\x25(?P<slot>.{4})(?P<request>\x68)(?P<n>.{4})\xe9(?P<start>.{4})"),
+    ("jump", rb"\xff\x25(?P<slot>.{4})(?:\x66\x90|\x90{10})"),
+    ("marked request", ENDBR64 + rb"\x68(?P<n>.{4})\xe9(?P<start>.{4})\x66\x90"),
+    ("marked jump", ENDBR64 + rb"\xff\x25(?P<slot>.{4})\x66\x0f\x1f\x44\x00\x00"),
+    ("padding", rb"\xcc+"),
+)]
+
+
+def claims_branch_tracking(elf: ElfFile) -> bool:
+    """Whether the property note says that each indirect jump leads to an ENDBR64."""
+    sh = elf.section_by_name(".note.gnu.property")
+    data = elf.section_bytes(sh) if sh else b""
+    at = 16
+    while at + 12 <= len(data):
+        kind, size, value = struct.unpack_from("<III", data, at)
+        if kind == 0xC0000002:
+            return bool(value & 1)
+        at += 8 + align_up(size, 8)
+    return False
+
+
+def check_stubs(elf: ElfFile) -> dict:
+    """Decode the PLT. Each stub jumps through a slot that the loader fills. Until it has filled one
+    for lazy binding, that leads to the request for the relocation of just this slot."""
+    parts = [sh for sh in elf.shdrs[1:] if sh["name"] in (".plt", ".plt.got", ".plt.sec", ".iplt") and
+             sh["sh_type"] == SHT_PROGBITS and sh["sh_size"]]
+    if not parts:
+        return {"name": "Stubs", "result": "DoesNotApply", "examined": 0}
+    findings, examined = [], 0
+    dynamic = dict(elf.read_dynamic())
+    filled = {}  # by the loader: slot -> type
+    for sh in elf.shdrs[1:]:
+        if sh["sh_type"] == SHT_RELA and sh["sh_flags"] & SHF_ALLOC:
+            filled.update({place: r_type for place, _, r_type, _ in relas(elf, sh)})
+    lazy = []  # entry n of .rela.plt is for the slot lazy[n]
+    if DT_JMPREL in dynamic:
+        at, size = elf.vaddr_to_foff(dynamic[DT_JMPREL]), dynamic.get(DT_PLTRELSZ, 0)
+        if at is not None:
+            lazy = [struct.unpack_from("<Q", elf.data, i)[0] for i in range(at, min(at + size, len(elf.data) - 23), 24)]
+    tracked = claims_branch_tracking(elf)
+    got = dynamic.get(DT_PLTGOT, 0)
+    start, requests, jumps = None, {}, []
+    for sh in parts:
+        code, at = elf.section_bytes(sh), 0
+        while at < len(code):
+            where = f"{sh['name']}+{at:#x}"
+            kind, m = next(((kind, m) for kind, pattern in STUB_CODE if (m := pattern.match(code, at))), ("", None))
+            if m is None:
+                findings.append(f"{where}: no known code: {code[at:at + 16].hex()}")
+                break
+            at = m.end()
+            if kind == "padding":
+                continue
+            examined += 1
+            # Distances count from the end of the instruction, which is that of the field.
+            to = {name: sh["sh_addr"] + m.end(name) + int.from_bytes(m[name], "little", signed=True)
+                  for name in m.groupdict() if name in ("word", "slot", "start")}
+            if tracked and kind in ("jump", "jump and request"):
+                findings.append(f"{where}: no ENDBR64, though the property note claims it")
+            if kind == "start":
+                start = sh["sh_addr"] + m.start()
+                if (to["word"], to["slot"]) != (got + 8, got + 16):
+                    findings.append(f"{where}: uses {to['word']:#x} and {to['slot']:#x}, but the GOT is at {got:#x}")
+                continue
+            if "slot" in to:
+                jumps.append(to["slot"])
+                if filled.get(to["slot"]) not in (R_X86_64_JUMP_SLOT, R_X86_64_GLOB_DAT, R_X86_64_IRELATIVE):
+                    findings.append(f"{where}: jumps through {to['slot']:#x}, which the loader doesn't fill")
+            if "start" in to:
+                n = int.from_bytes(m["n"], "little")
+                requests[n] = sh["sh_addr"] + (m.start("request") if kind == "jump and request" else m.start())
+                if to["start"] != start:
+                    findings.append(f"{where}: goes on at {to['start']:#x}, not at the start of .plt")
+                if n >= len(lazy) or (kind == "jump and request" and lazy[n] != to["slot"]):
+                    findings.append(f"{where}: asks for relocation {n}, which is for another slot")
+    for n, slot in enumerate(lazy):
+        if filled.get(slot) != R_X86_64_JUMP_SLOT:
+            continue
+        at = elf.vaddr_to_foff(slot)
+        held = int.from_bytes(elf.data[at:at + 8], "little") if at is not None else None
+        if held is None or held != requests.get(n):
+            findings.append(f"slot {slot:#x} doesn't lead to the request for relocation {n}")
+        if jumps.count(slot) != 1:
+            findings.append(f"{jumps.count(slot)} stubs jump through the slot {slot:#x}")
+    out = {"name": "Stubs", "result": "Failed" if findings else "Passed", "examined": examined}
+    if findings:
+        out["findings"] = findings[:20]
+    return out
+
+
 def check_unwind_table(elf: ElfFile) -> dict:
     eh_sh = elf.section_by_name(".eh_frame")
     hdr_sh = elf.section_by_name(".eh_frame_hdr")
@@ -1590,6 +1685,7 @@ def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -
         check_dynamic_tags(elf, link_mode, zf),
         check_relocations(elf, inputs, link_mode, zf),
         check_kept_relocs(elf),
+        check_stubs(elf),
         check_unwind_table(elf),
         check_compressed(elf),
     ]

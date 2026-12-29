@@ -1305,6 +1305,31 @@ def tables_of_the_linker_can_be_discarded(t):
             t.refused(t.ld_try("-o", "p", b, "libx.so", "-pie", script(t, text.format(name))), "NPKLD-SCR-017", name)
 
 
+@case(differs={"lld": "writes stubs that jump somewhere else"})
+def stubs_reach_their_slots(t):
+    """A stub has 32 bits for the distance to its slot, and a script may put more between them."""
+    t.link("libl.so", t.obj("l.c", "int f(void){ return 1; } int g(void){ return 2; }", "-fPIC"), "-shared")
+    a = t.obj("a.s", """
+        .globl _start
+        _start: call f@PLT
+        call g@PLT
+        call chosen@PLT
+        .type chosen, @gnu_indirect_function
+        chosen: ret
+        .data
+        .quad g""")
+    layout = """SECTIONS {{ . = 0x400000 + SIZEOF_HEADERS;
+        .plt : {{ *(.plt .plt.*) }} .iplt : {{ *(.iplt) }} .text : {{ *(.text) }}
+        . = {:#x}; .got : {{ *(.got) }} .got.plt : {{ *(.got.plt) }} .data : {{ *(.data) }} }}"""
+    t.ld("p", script(t, layout.format(0x80000000)), a, "libl.so")
+    for option in ("ibtplt", "relro"):
+        r = t.refused(t.ld_try("-o", "p", "-z", option, script(t, layout.format(0x80800000)), a, "libl.so"), "NPKLD-REL-004")
+        expect_in("'f'" if t.npkld else "f", r.err)
+        if t.npkld:
+            expect_in("is more than 2 GiB from .got.plt", r.err)
+            expect_in("'chosen': relocation value out of range: a stub in .iplt is more than 2 GiB from .got", r.err)
+
+
 # --- commands ----------------------------------------------------------------
 
 @case

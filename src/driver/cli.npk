@@ -134,6 +134,13 @@ func:index_of = int64(string:t, uint8:c) pure never fails {
     pass 0i64 - 1i64;
 };
 
+func:apply_cet_report = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "none")) { s.opts.cet_report = CetReport.CetReportNone; pass Applied.Yes; }
+    if (raw str_eq(v, "warning")) { s.opts.cet_report = CetReport.CetReportWarning; pass Applied.Yes; }
+    if (raw str_eq(v, "error")) { s.opts.cet_report = CetReport.CetReportError; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("-z cet-report=", v));
+};
+
 func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "relro")) { s.opts.relro = true; pass Applied.Yes; }
     if (raw str_eq(a, "norelro")) { s.opts.relro = false; pass Applied.Yes; }
@@ -145,6 +152,8 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
         pass Applied.Yes;
     }
     if (raw str_eq(a, "shstk")) { s.opts.shstk = true; pass Applied.Yes; }
+    if (raw one_of("ibt force-ibt", a)) { s.opts.ibt = true; pass Applied.Yes; }
+    if (raw str_eq(a, "ibtplt")) { s.opts.ibt_plt = true; pass Applied.Yes; }
     if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
     if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
     if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
@@ -179,12 +188,13 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {
         pass Applied.Yes;
     }
-    if (raw one_of("notext textoff ibt keep-text-section-prefix", a)) {
+    if (raw one_of("notext textoff keep-text-section-prefix", a)) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
     }
     int64:eq = raw index_of(a, 61u8);
     if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
     string:key = raw str_slice_safe(a, 0i64, eq);
+    if (raw str_eq(key, "cet-report")) { pass raw apply_cet_report(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
     uint64:n = 0u64;
     bool:is_page = raw one_of("max-page-size common-page-size", key);
     if (!is_page && !(raw str_eq(key, "stack-size"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }

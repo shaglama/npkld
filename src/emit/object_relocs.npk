@@ -119,7 +119,7 @@ func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
     uint32:number = raw section_number(s, home);
     if (number == SEC_ABS) { pass raw goal(Stand.Dropped, 0i64, 0u64); }
     // Every output section begins at the address 0.
-    RelocValue:v = raw reloc_value(s, @isym, rel.r_addend);
+    RelocValue:v = raw reloc_value(s, @isym, rel);
     pass raw goal(Stand.Section, number => int64, v.sym +% v.add);
 };
 

@@ -13,6 +13,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../io/region.npk".*;
 use "../input/elf_reader.npk".*;
+use "../input/reloc_view.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../layout/made_secs.npk".*;
@@ -157,8 +158,8 @@ func:dropped_value = RelocValue() pure never fails {
     pass RelocValue{ sym: 0u64, add: 0u64, size: 0u64, undefined: false, dropped: true };
 };
 
-pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, int64:addend) never fails {
-    uint64:add = addend =>! uint64;
+pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, InputReloc:rel) never fails {
+    uint64:add = rel.r_addend =>! uint64;
     if (isym.global_sym.i > 0i64) {
         Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
         if (g.def_sec.i > 0i64 && g.def != DefKind.SharedDef) {
@@ -174,7 +175,8 @@ pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, int64:addend) ne
     }
     SecId:home = raw kept_section(s, isym.sec);
     if (home.i <= 0i64) { pass raw dropped_value(); }
-    if (s.input_secs[home.i - 1i64].body == SecBody.Pieces && isym.typ == STT_SECTION) {
+    if (s.input_secs[home.i - 1i64].body == SecBody.Pieces && isym.typ == STT_SECTION &&
+        (raw reloc_is_sum(rel.r_type))) {
         // The section stands for the piece the addend selects (doc 01 section 1.3).
         pass RelocValue{ sym: raw input_vaddr(s, home, isym.value +% add), add: 0u64, size: isym.size,
                          undefined: false, dropped: false };

@@ -248,6 +248,18 @@ def code_refers_to_a_string_by_its_section(t):
 
 
 @case
+def sizes_of_symbols(t):
+    """A field can hold the size of a symbol and a number, even if it names a section of merged strings."""
+    fields = "".join(f".reloc ., R_X86_64_SIZE64, {what} + 8\n.quad 0\n" for what in (".rodata.str1.1", "three"))
+    a = t.obj("a.s", STRINGS + '.string "a"\n.string "wanted"\n.text\n.globl _start\n_start: ret\n'
+                     + ".data\n.type three, @object\n.size three, 24\nthree: .quad 1, 2, 3\n"
+                     + '.section about,"a",@progbits\n' + fields + ".section .debug_about\n" + fields)
+    elf = t.elf(t.ld("p", a))
+    for section in ("about", ".debug_about"):
+        expect(struct.unpack("<2Q", elf.content(section)), (8, 32), f"sizes in {section}")
+
+
+@case
 def descriptions_stand_like_the_described(t):
     """Sections with SHF_LINK_ORDER get the order of the sections that they describe."""
     functions = "".join(f'.section .text.{n},"ax",@progbits\n.globl {n}\n{n}: ret\n.fill {i + 1}, 1, 0x90\n'

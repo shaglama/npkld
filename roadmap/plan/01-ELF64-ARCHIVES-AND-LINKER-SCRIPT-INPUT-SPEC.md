@@ -16,31 +16,42 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 | a symbol's section index is 65,280 or more: `st_shndx` is `0xFFFF` | the same entry of the `SHT_SYMTAB_SHNDX` section whose `sh_link` is that symbol table |
 
   `SHT_SYMTAB_SHNDX` is a table beside the symbol table, one 32-bit number per symbol. Nothing in it is followed further, so it can't form a cycle. `0xFFFF` without such a table is an error, and so are `e_shnum` 0 with `sh_size` 0 while `e_shoff` isn't 0, a table of the wrong length, and an index past the last section.
-- `st_shndx` of `SHN_ABS`, `SHN_COMMON` and `SHN_UNDEF` are what they say. Other reserved values are refused.
+- `st_shndx` of `SHN_ABS`, `SHN_COMMON` and `SHN_UNDEF` are what they say, and `0xFF02` is a common symbol of the medium code model. Other reserved values are refused.
+- **Large data**, which the medium code model may put further away than 2 GiB, is a loaded section with the flag `SHF_X86_64_LARGE`, or one called `.ldata`, `.lrodata` or `.lbss`, with or without a period and more behind it: GCC forgets the flag for some, and other linkers join them by their names. Code and thread-local sections never count as large data.
 - `SHT_NOBITS` sections have a size and no bytes; their `sh_offset` isn't checked.
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
+- Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
+- An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
+- `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same.
 - Fixtures: 65,279, 65,280 and 65,281 sections; a name table at index 65,279 and 65,280; a symbol in section 65,280; each table missing or one entry short.
 
 ### 1.2 Groups
 
 A group has a 32-bit flag word and section indices. Its signature is the symbol `sh_info` of the symbol table `sh_link`; if that's a section symbol, the section's name. With `GRP_COMDAT` the first group of a signature stays, and the members of later ones are dropped before their symbols are entered. "First" is the order of §2.3. A member listed in two groups, or the group itself, is an error.
 
-A local symbol of a dropped section may still be referred to, by debug and unwind sections (doc 03 §5) and by nothing else.
+A symbol of a dropped section may still be referred to: by debug and unwind sections (doc 03 §5), and by name from anywhere, as the copy that stays has the same names. A reference to a local symbol of a dropped section from code or data is `NPKLD-REL-009`.
 
 ### 1.3 Mergeable sections
 
-- Merged: `SHF_MERGE` with `SHF_STRINGS` and entry size 1, 2 or 4, and `SHF_MERGE` alone with entry size 1 to 64, when the size is a multiple of the entry size, the section isn't writable and no relocation applies **to** it. Any other mergeable section is kept whole, as an ordinary one.
-- Two pieces are the same when their bytes are the same. The hash finds candidates, and the comparison decides. Pieces are kept apart by output section, flags, entry size and alignment, and each is placed at its section's alignment if that's greater than the entry size.
+- Merged: `SHF_MERGE` with `SHF_STRINGS` and entry size 1, 2 or 4, and `SHF_MERGE` alone with entry size 1 to 64, when the size is a multiple of the entry size, the section isn't writable, executable or thread-local, and no relocation applies **to** it. Any other mergeable section is kept whole, as an ordinary one, and so is one whose last string has no end.
+- Two pieces are the same when their bytes are the same. The hash finds candidates, and the comparison decides. Pieces are kept apart by output section, flags and entry size, and strings also by alignment; constants of several alignments share a pool with the greatest. Each piece is placed at the alignment of its pool.
 - No tail merging ("abc" and "bc"): a possible later step.
-- **Finding the piece a relocation means.** For a named symbol it's the piece that holds `st_value`, and the addend is added afterwards. For a section symbol the target is `st_value + r_addend + bias`, where the bias is 0 for absolute relocations. For PC-relative ones it's the number of bytes from the relocated field to the end of the instruction, which the relocation doesn't say: 4 for a plain `disp32`, more with an immediate behind it. Assemblers avoid this case by naming a local symbol, so `npkld` accepts a PC-relative relocation against a mergeable section's symbol only when `st_value + r_addend + 4` lies in the section, uses that as the target, and keeps the difference between it and the piece's start. When it's outside, the whole input section is kept unmerged instead.
-- Fixture: `.rodata.str1.1` with three strings, a reference to the middle of the second by an absolute and by a PC-relative relocation, both against the section symbol.
+- **Finding the piece a relocation means.** For a named symbol it's the piece that holds `st_value`, and the addend is added afterwards. For a section symbol it's the piece that holds `st_value + r_addend`, with the addend as it is. Assemblers only write a section symbol if nothing but the place in the section is in the addend, and otherwise name the string's own symbol. So this is right for addresses and for distances in data, and Clang's tables of distances to strings count on it.
+- **Sections that stay whole.** A reference by the section symbol to outside the section fits no piece. If it's a distance in code, the addend is also less by the bytes from the field to the end of the instruction, and nothing says how many those are: 4 for a plain `disp32`, more with an immediate behind it. NASM writes such references. Clang does too if the rest of the addend comes out as 0, and then nothing has to be added back. The two can't be told apart. In both cases the section is kept as it is, as if it weren't mergeable.
+- Fixture: `.rodata.str1.1` with three strings, a reference to the middle of the second by an address and by a distance in data, both against the section symbol.
 
 ### 1.4 Shared libraries
 
 - `DT_SONAME` names the dependency. Without one it's the path as it was found through `-l`, reduced to its last part, and the path **as it was written** when the file was given directly.
 - Symbols come from `.dynsym`, with versions as in §4. Hidden and internal ones aren't taken.
 - `--as-needed` applies to the libraries after it until `--no-as-needed`; `--push-state` and `--pop-state` save and restore it, with `-Bstatic` and `--whole-archive`. Such a library is needed if a strong reference from a regular object, in a section that's kept, ends up bound to it. A weak reference alone doesn't make it needed. A library named twice is needed if either mention says so.
-- `DT_NEEDED` follows the order of the command line, each name once.
+- `DT_NEEDED` follows the order of the command line, each name once. A library whose name is already in the link isn't read again, under whatever path it comes.
+- In a static link a shared library is an error (`NPKLD-ELF-012`): behind `-static` or `-Bstatic`, and in a flat image.
+- When the output is a program, every library that it needs is checked: each strong undefined symbol of it must be defined by an input or by another library of the link (`NPKLD-SYM-010`). That's left out for a library which itself needs one that isn't among the inputs. `--allow-shlib-undefined` and `--no-allow-shlib-undefined` decide otherwise.
+
+### 1.5 Compressed sections
+
+`SHF_COMPRESSED` with an `Elf64_Chdr` (type 1 is zlib, 2 is Zstandard), and the older `.zdebug_*`: `ZLIB`, the size as 8 bytes with the highest first, then a zlib stream. The section is unpacked when it's read and is an ordinary one from then on, with the size and alignment that the header names; `.zdebug_info` becomes `.debug_info`. A stream that ends early, has another size, or whose Adler-32 or XXH64 checksum doesn't fit is `NPKLD-ELF-007`. Debug sections that `-s` or `-S` drops aren't unpacked. The output is never compressed.
 
 ## 2. Archives (`src/input/archive.npk`)
 
@@ -49,8 +60,9 @@ A local symbol of a dropped section may still be referred to, by debug and unwin
 - Members begin at even offsets, behind a 60-byte header that ends in `` `\n``. Sizes and offsets are decimal; anything else in the field is an error.
 - `!<arch>\n` with `/` (32-bit, big-endian) or `/SYM64/` (64-bit) as the index, told apart by that member's **name**. A small archive may have a 64-bit index.
 - `//` holds long names, ended by `/\n`; `/123` points into it. BSD's `#1/len` puts the name before the data, inside the member's size; a BSD index `__.SYMDEF` or `__.SYMDEF SORTED` is refused with advice to run `ranlib`.
-- Thin archives (`!<thin>\n`): index and name table are inside, members are paths relative to the archive's directory, opened with `nfs.open_beneath`. A name that leaves the directory is refused.
-- An archive with objects and no index is an error, not an empty archive.
+- Thin archives (`!<thin>\n`): index and name table are inside, members are paths relative to the archive's directory, opened with `nfs.open_beneath`. A name that leaves the directory is refused (`NPKLD-ARC-004`); a member that isn't there is an input that can't be read (`NPKLD-CLI-004`).
+- An archive with objects and no index is an error, not an empty archive. With `--whole-archive` it doesn't matter, as nobody asks the index.
+- An archive that's named again isn't read again. What it can give has been a candidate since the first time.
 
 ### 2.2 Taking members
 
@@ -60,6 +72,10 @@ Every archive's index is read when the archive is met, and its names become *can
 - A member is taken once, however many of its names are wanted.
 - `--whole-archive` takes all members at that place.
 - `-u name` and `--undefined=name` count as strong references. `--require-defined=name` also asks that it's defined.
+- A strong reference of a shared library takes a member too, if it asks for no version: the program then has to give the library what it lacks.
+- An entry `foo@@V` of the index offers what a plain `foo` refers to.
+- The symbols in the expressions of a script and of `--defsym` count like `-u`, those of a `PROVIDE` only if it counts itself. `DEFINED(name)` just asks.
+- The entry symbol is asked for when all inputs have been read, since a script among them may name another one.
 
 This differs from GNU `ld`, where order matters. `--warn-backrefs` says where the result would.
 
@@ -67,13 +83,13 @@ This differs from GNU `ld`, where order matters. `--warn-backrefs` says where th
 
 The order of files is the order of the command line, with each script's files in the place of the script and each taken member after everything taken before it. It's the only order that decides "first".
 
-## 3. Scripts (`src/input/linker_script.npk`)
+## 3. Scripts (`src/input/linker_script.npk`, `src/input/layout_script.npk`)
 
-A file that's neither ELF nor an archive is read as a script; if its first word isn't a known command, the message says that the file is neither.
+A file that's neither ELF nor an archive is read as a script; if its first word isn't a known command, the message says that the file is neither. The language is the same everywhere, and [`docs/LINKER-SCRIPTS.md`](../../docs/LINKER-SCRIPTS.md) describes it. What follows is where it comes from, and what decides when that page doesn't.
 
-### 3.1 As a library
+### 3.1 Among the inputs
 
-`/* */` comments, `OUTPUT_FORMAT(elf64-x86-64)` (anything else is refused), `GROUP`, `INPUT`, `AS_NEEDED`, `SEARCH_DIR`, `-lname`, quoted names. A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is looked for beside the script, then in the search path. Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that.
+`GROUP` and `INPUT` name files that are read in the place of the script: by path, or with `-lname` and `-l:file` through the search path. A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is looked for beside the script, then in the `-L` directories, then from the current directory. Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that. Any other statement counts as if it stood in a `-T` script.
 
 Two real ones from Ubuntu 24.04 are fixtures:
 
@@ -89,25 +105,66 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 ### 3.2 With `-T`
 
-A stated subset, for flat images and small kernels:
+**Several scripts** are one, in the order of the command line. A `--defsym` that only a script can express, or whose symbol a script assigns outside of `PROVIDE`, is an assignment at its place among the `-T` files, so the last one counts. What `npkld` doesn't know is refused by name (`NPKLD-SCR-003`), and so is `PHDRS` without `SECTIONS`.
 
-- `ENTRY(sym)`, `MEMORY { name (attrs) : ORIGIN = n, LENGTH = n }`, `PROVIDE(sym = expr);`, `PROVIDE_HIDDEN`, `sym = expr;`, `ASSERT(expr, "text")`.
-- `SECTIONS` with `. = expr;`, `. += expr;` and output sections `name [addr] [(NOLOAD)] : [AT(expr)] [ALIGN(n)] { … } [>region] [AT>region] [=fill]`. Inside: `*(pattern …)`, `file(pattern …)`, `KEEP(…)`, `SORT_BY_NAME`, `SORT_BY_INIT_PRIORITY`, `BYTE SHORT LONG QUAD`, assignments. `/DISCARD/`.
-- Expressions: numbers with `K` and `M`, symbols, `.`, `+ - * / % & | ^ ~ << >>`, comparisons, `&& ||`, `?:`, brackets, `ALIGN(n)`, `ALIGN(x, n)`, `ADDR`, `LOADADDR`, `SIZEOF`, `ORIGIN`, `LENGTH`, `MAX`, `MIN`, `DEFINED`.
-- `PHDRS`, `OVERLAY`, `INCLUDE`, `VERSION` and every other command are refused by name.
-- A section that no pattern takes is an **orphan**: it's put after the last output section with the same flags, or at the end, with a warning (`--orphan-handling=place|warn|error|discard`).
-- Moving `.` backwards is an error, and so is a full region.
+**Rounds.** The statements are gone through from top to bottom, again and again until no address, no size and no symbol changes: at most 16 times, or it's `NPKLD-SCR-013`. One more round then reports what's wrong, and notes the data and the gaps that go into the file.
+
+**The location counter.**
+
+- In an output section `.` counts from its start, so a plain number does too: `. = 0x40` goes to the 65th byte.
+- It can't go backwards (`NPKLD-SCR-007`): never in a section, and outside only behind a section that stood in a region. The address of a section's own description may be anywhere.
+- A given address isn't aligned, but warned about if it doesn't suit the contents (`NPKLD-SCR-018`). `ALIGN(n)` is applied to it.
+- `.tbss` takes no addresses from what follows. A section that isn't loaded is at 0.
+
+**Which sections there are.** One without input sections exists if it holds data or moves `.`, and has flags with which it can share a load with the one before. One that only assigns symbols isn't in the output, and the symbols get their values all the same.
+
+**Regions.** A region is full up to the end of the last section that was put into it, whatever address that asked for. `AT>` fills its region only with sections that have contents. The load address is the one of `AT(…)`, or the next free place of `AT>`. Otherwise it's as far from the address as for the section before, if that one is in the same region and has no `AT>`, and doesn't have a higher address; else the address itself.
+
+**Orphans** are sections that no pattern takes. One joins the output section that has its name. The others get one of their own behind the last one of their kind:
+
+| Kind | Behind the last with | or else |
+| :--- | :--- | :--- |
+| constants | constants | code, then anything loaded |
+| code | code | constants, then anything loaded |
+| `.tdata` | `.tdata`; in front of the first `.tbss` | data, then anything with contents |
+| `.tbss` | `.tbss` | `.tdata`, data, then anything with contents |
+| data | data | anything with contents |
+| `.bss` | `.bss` | anything loaded |
+| large data | anything loaded | |
+| not loaded | | at the end |
+
+"Anything" is never large data here, which nothing else may stand behind. Assignments to symbols directly behind that section stay with it. Several orphans at one place have the order of the standard layout. `--orphan-handling=place|warn|error|discard` decides whether that's right.
+
+**Values.** 64 bits; `/` and `%` have signs, as in GNU `ld`. A symbol assigned in an output section belongs to it, and one assigned outside through `.` to the section before. A plain number stays one, also in a PIE, where a PC-relative reference to it is then allowed. An assignment replaces the definition of an object.
+
+**Loads.** A section begins a new load if its distance to its load address is another, if its address goes back, if it has other rights and isn't on the page where the last one ended, if it has contents and the last one had none, or if a whole page between them would be unused. What shares a page shares a load, and if that makes it writable and executable, `NPKLD-LAY-004` warns. Loads are sorted by address. The headers of the file are part of the first one if they fit in front of it in its page. `PT_GNU_RELRO` covers what `DATA_SEGMENT_ALIGN` and `DATA_SEGMENT_RELRO_END` enclose, and otherwise there is none.
+
+**`PHDRS`** gives just the headers that it lists. It's an error (`NPKLD-SCR-016`) if a section names one that isn't there, if a section is in two loads, if others stand between those of a load, or if there's no room for the headers of the file that it asks for.
+
+**Checks.** Two sections with one address or load address are `NPKLD-SCR-014`, unless `--no-check-sections` is given. A region that's too small is `NPKLD-SCR-008`, with the number of bytes. `/DISCARD/` may drop the loader's tables, but not what code needs, such as the GOT (`NPKLD-SCR-017`).
+
+**What else is different with `SECTIONS`:** `.ctors` and `.dtors` are ordinary sections, there's no warning about the stack, and `.eh_frame_hdr` needs an `.eh_frame`. Doc 02 §2.3 says when loads from the GOT are shortened.
 
 ### 3.3 Flat output
 
-`--oformat=binary` writes the bytes of the allocated sections that have contents, by load address (LMA). The first byte is the lowest such address. Gaps are zeros. NOBITS sections at the end are left out, and one with contents after it is zeros. An image over 1 GiB is refused, since a wrong LMA is the usual cause.
+`--oformat=binary` writes the bytes of the allocated sections that have contents, by load address (LMA). The first byte is the lowest such address. Gaps are zeros. NOBITS sections at the end are left out, and one with contents after it is zeros. An image over 1 GiB is refused, since a wrong LMA is the usual cause. It works without a script too, with the standard layout.
+
+### 3.4 Options that place sections
+
+`-Ttext`, `-Tdata`, `-Tbss` and `--section-start=NAME=ADDRESS` give an output section an address. If a script asks for it with `SEGMENT_START`, it gets it there; otherwise the section's description gets it. Without a script that has `SECTIONS` there is a built-in one (`src/input/default_script.npk`) in the order of GNU `ld`'s, as the standard layout has the constants in front of the code. Large data comes last: `.lbss` behind `.bss`, then `.lrodata` and `.ldata` on pages of their own. In a pattern, `COMMON` takes ordinary common symbols and `LARGE_COMMON` the others. A section that nothing describes becomes an orphan with this address, at the end.
+
+For the headers of the file, the built-in script leaves room in front of the lowest section. If there's none, they get a page of their own below, but not below 0x10000, where Linux maps nothing. Then they go in front of the first load that has room.
 
 ## 4. Versions
 
 A symbol of a shared library is known by name **and** version.
 
-- `.gnu.version` has one 16-bit number per dynamic symbol. 0 is local, 1 is global without a version. In any other, bit 15 means "not the default" and the rest is an index into `.gnu.version_d` (definitions) or `.gnu.version_r` (needs). Index 1 of the definitions is the library's own name and isn't a version.
+- `.gnu.version` has one 16-bit number per dynamic symbol. 0 is local, 1 is global without a version. In any other, bit 15 means "not the default" and the rest is an index into `.gnu.version_d` (definitions) or `.gnu.version_r` (needs). Index 1 of the definitions isn't a version but the library itself, by its soname, or by the name of its file without directories.
 - `foo@@V2` is the default, and what a plain `foo` binds to. `foo@V1` can only be reached by an object that names it (`.symver`).
 - For each version that's used, the output gets a `Verneed` for the library with a `Vernaux`: hash, a new index, and the name. Indices are given out anew, from 2, after the output's own definitions. A weak reference sets `VER_FLG_WEAK` if every use is weak.
-- **Version scripts**: `{ global: …; local: …; };` and `NAME { … } PARENT;`, names with `*`, `?` and `[…]`, and `extern "C++"` refused. An exact name wins over a pattern, a later pattern over an earlier one, and `*` loses to all. `local:` takes a symbol out of `.dynsym`. It doesn't change its ELF visibility, though a symbol that isn't exported can't be replaced either. A named node becomes a definition with its parent.
+- A table that's too short, or whose entries point outside of it, is `NPKLD-ELF-010`.
+- **Version scripts**: `{ global: …; local: …; };` and `NAME { … } PARENT;`, names with `*`, `?` and `[…]`, names in quotes, which stand for themselves, and `extern "C"`; `extern "C++"` is refused. An exact name wins over a pattern, a later pattern over an earlier one, and `*` loses to all. `local:` takes a symbol out of `.dynsym`. It doesn't change its ELF visibility, though a symbol that isn't exported can't be replaced either. A named node becomes a definition with its parent.
+- Errors in a script (`NPKLD-SCR-011`): a parent that hasn't been declared, a version declared twice, and a block without a name in a file with others. With `--no-undefined-version`, a name that nothing defines is one too (`NPKLD-SYM-011`); patterns may match nothing.
+- A symbol that an object names `foo@@V` or `foo@V` with `.symver` has that version, whatever a pattern says about `foo`. The script must have it (`NPKLD-SYM-009`).
+- `--version-script`, `--dynamic-list` and `--export-dynamic-symbol-list` may be given several times, and all of them count. A dynamic list is `{ name; pattern; };`. In a program it adds exports; a shared library binds everything to itself that the list doesn't name.
 - Fixture: a library made with `foo@V1` and `foo@@V2` and a name kept local. A program binds plain `foo` and gets 2; one that asks for `foo@V1` gets 1; the local name isn't found. `readelf -V` is compared with the hand-written table.

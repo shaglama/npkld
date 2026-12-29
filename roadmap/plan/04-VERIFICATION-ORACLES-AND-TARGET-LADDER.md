@@ -1,49 +1,76 @@
 # 04 — How `npkld` Is Checked, & the Target Ladder
 
+[docs/TESTING.md](../../docs/TESTING.md) says how to run the tests and how to write one. This document says what they have to show. The numbers `AT-01` to `AT-29` are the gates of doc 05 §3.
+
 ## 1. Pinned tools and inputs
 
-`tests/tools.toml` names version and SHA-256 of `ld.lld` 20.1.8, GNU `ld`, GCC and Clang, `readelf`, `llvm-dwarfdump`, GDB, Z3 4.16.0, NIKOS, `npkc`, `npkrt.o`, and of the glibc, musl and `libgcc` files that are linked. A missing tool fails its gate. Passed, failed and not run are counted apart, and a gate with something not run isn't passed.
+`tests/tools.toml` names a version and a SHA-256 for everything that an answer depends on: Nitpick with its `npkrt.o`, LLVM 20.1.8, GNU `ld` and `readelf` 2.46, GCC 15.2.0, GDB 17.1, Z3 4.16.0, NIKOS 2.5.2, and the files of glibc 2.43 and of `libgcc` that get into outputs. The scripts refuse a Nitpick with another checksum, and an LLVM or NIKOS of another version. The rest is written down, so that a result that changes can be traced to a tool that did.
+
+- A missing tool fails its gate.
+- Passed, failed and not run are counted apart.
+- Every gate has a directory of its own, and builds the programs that it runs beside `build/npkld` itself. So nothing depends on what an earlier run left behind.
+- The rungs 1 and 3 to 6 use the repositories `npkcee`, `npkasm`, `npkmake` and `noom` beside this one, and never write to them. Rung 3 needs musl, which `tests/tools.toml` doesn't name.
 
 ## 2. The audit of an output (`tests/elf_audit.py`)
 
-A separate reader of ELF, which shares no code with `npkld`. It's given the output **and the inputs**, and works out for itself what should be there. It writes an `ElfAuditReportV1`.
+A separate reader of ELF, which shares no code with `npkld`. It's given the output, the options and, where there are some, the inputs. It works out for itself what should be there, and writes an `ElfAuditReportV1`.
 
 | Check | What must hold |
 | :--- | :--- |
-| Mapping | `p_offset ≡ p_vaddr` modulo `p_align`; ranges inside the file; `p_filesz ≤ p_memsz`; loads in ascending order, with no page in two loads whose rights differ; none writable and executable. `PT_GNU_STACK` may be executable only if the command line had `-z execstack` |
-| Sections and segments | each loaded section inside one load, NOBITS only behind the file part, `.tdata`/`.tbss` as doc 03 §1 |
-| RELRO | starts at a load's start; ends at a multiple of the page size; holds `.dynamic`, `.got`, the arrays, and `.got.plt` exactly when `-z now`; no page of it has `.data` or `.bss` |
-| Exports | the set is worked out from the inputs and options, and must be equal to the defined part of `.dynsym` |
-| `.gnu.hash` | `symoffset` is the first export; **looking up** each export by the loader's algorithm gives its own index; 1,000 names that aren't there give nothing; every chain ends |
-| Dynamic tags | each tag of doc 03 §2.1, present exactly when it should be, with the value recomputed |
-| Relocations | each relocation of a kept section is recomputed from the inputs' values and the output's symbol addresses, and the bytes in the output compared. Changed instructions are decoded and must be one of the allowed forms with the same target |
-| Unwind table | sorted, one entry for each kept FDE, each pointing at the record that covers its address |
+| `Mapping` | `p_offset ≡ p_vaddr` modulo `p_align`; ranges inside the file; `p_filesz ≤ p_memsz`; loads in ascending order, with no page in two loads whose rights differ; none writable and executable. `PT_GNU_STACK` may be executable only if the command line had `-z execstack` |
+| `Sections` | Each loaded section is inside one load, NOBITS only behind the file part, `.tdata` and `.tbss` as doc 03 §1 |
+| `Relro` | It starts where a load does and ends at a page; it holds `.dynamic`, `.got`, the arrays, and `.got.plt` exactly when binding is immediate; no page of it has `.data` or `.bss` |
+| `Exports` | The set is worked out from the inputs and options, and must be equal to the defined part of `.dynsym` |
+| `GnuHash` | `symoffset` is the first export; **looking up** each export by the loader's algorithm gives its own index; 1,000 names that aren't there give nothing; every chain ends. The same for `.hash`, if there is one |
+| `DynamicTags` | Each tag of doc 03 §2.1, present exactly when it should be, with the value worked out again |
+| `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target |
+| `UnwindTable` | Sorted, one entry for each kept FDE that covers something, each pointing at the record that covers its address |
 
-Address arithmetic with ranges, such as "no two pages overlap", may be given to Z3 or done with integers; the check is the same.
+The audit itself is tested (`AT-22`):
 
-The audit is tested itself: 30 outputs with one planted fault each (a wrong `symoffset`, RELRO one page short, a swapped hash chain, a relocation off by 4) must each be caught by the named check.
+- It passes 110 outputs, which are 22 sets of options in five kinds of link, and 12 outputs together with their inputs.
+- It's given 36 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, or a relocation off by 4. The check that is named for the fault must find it.
 
-**Protection at run time** is another test: a program tries to write to its GOT and to a string, in a child process, and must get a signal at that address.
+It looks at the file only. Whether the kernel and the loader protect what they should is seen by a program that writes to its GOT and to a string, each in a child process, and must get a signal at that address (`AT-16`).
 
 ## 3. The other oracles
 
-- **Against `ld.lld`** (`tests/diff_lld.py`). 5,000 link jobs from fixed seeds. The generator says of each whether it should link, and if not, which error is due; if so, what the program prints. A case passes when (a) `npkld` does what the generator says, and (b) `ld.lld` does too, or the case is on the list of stated differences. Exit codes of the linkers and of the programs are compared separately. "Both failed" never counts as a pass for a job that should link. The program prints the values and addresses' equalities that it's about.
-- **Damaged inputs** (`tests/malformed_elf.py`). 100,000 from fixed seeds and a corpus, each with 10 seconds, 1 GiB and 256 MiB of output. Exit 1 needs a diagnostic. Exit 0 is allowed, and then the audit must pass. Exit 2, 3, a signal or a limit is a failure. Directed cases: every count and offset field at its maximum, a script that includes itself, a compressed section, an archive member that says it's longer than the file.
-- **The loader and the debugger** (`tests/unwind_dlopen.py`). Each program runs with `LD_BIND_NOW=1` and without, under glibc and musl. Exceptions through three functions, one of them dropped and re-added by `--gc-sections`. `backtrace()` with the expected names. GDB stops at a stated line and prints a stated variable. `dlopen` of a library with each TLS model.
-- **The same bytes again** (`tests/repeat.py`). The same link in two directories, with another `TMPDIR`, `LANG`, clock and user, and with the inputs copied, gives the same file. The build ID is compared with one worked out by `sha256sum` and `sha1sum` in the test.
-- **Proofs.** Range tests, `align_up`, the TLS offset and the hash step are compared with formulas for all inputs in their stated domains, as in `npkasm`'s plan: `align_up` for a power of two from 1 to 2⁴⁰ and an address up to 2⁶²; the filter's shift from 0 to 31. Outside its domain a function has no answer to give, and its `requires` says so. The hash of `main` is 2,090,499,946, and with shift 26 its two bits are 42 and 31: the mask is `0x0000040080000000`.
+**Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Together they raise every diagnostic code that can be raised.
+
+**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link.
+
+**Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Each has 10 seconds and may write 256 MiB.
+
+| What `npkld` does | Verdict |
+| :--- | :--- |
+| exit 1 | it must have printed a diagnostic |
+| exit 0 | the output must pass the audit; what a damaged linker script asked for isn't audited |
+| exit 2 | only when the output would be over the limit |
+| exit 3, a signal, no end | failure |
+
+**Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
+
+**The loader and the debugger** (`tests/unwind_dlopen.py`). With glibc, with and without `LD_BIND_NOW=1`:
+
+- Exceptions through three functions, linked with and without `--gc-sections`, and `backtrace` with the expected names.
+- GDB stops at a stated line and prints a stated variable.
+- `dlopen` of libraries with each TLS model that a library can have.
+
+**The same bytes again** (`tests/repeat.py`, `AT-21`). The same link in two directories, with another environment, and with the inputs copied to other names, gives the same file. The build ID is the one that `b2sum`, `sha1sum` or `sha256sum` work out from the file.
+
+**Proofs** (`AT-01`, `AT-02`). The range tests, `align_up`, the offsets of thread-local variables and the hash step are Nitpick functions whose `requires` states their domain. A seed program tries them at both ends of it. NIKOS shows that nothing in them can overflow, divide by zero or shift too far.
+
+**The documents** (`tests/check_docs.py`). Every option and every diagnostic code is described, every path and every link leads somewhere, and the examples work.
 
 ## 4. The ladder
 
-Every rung links with `npkld` alone, and `strace` or a wrapper named `ld.lld` in `PATH` that fails shows that no other linker ran **during the rung's links**. How the inputs were made is stated and isn't covered by that.
+Every rung links with `npkld` alone. A directory in front of `PATH` has programs named `ld`, `ld.lld`, `ld.bfd`, `ld.gold`, `ld.mold` and so on that fail when they're called, so no other linker can slip in. How the inputs were made is another matter: LLVM and `npkcee` compile them.
 
 | Rung | Target | Passes when |
 | :---: | :--- | :--- |
-| **1** | Nitpick programs, static | `npkld`, linked by `ld.lld`, links itself to N1; N1 links the same objects to N2; N1 and N2 are the same bytes, and N1 passes the suite. `npkasm` and `npkmake` linked the same way pass theirs, once they exist |
+| **1** | Nitpick programs, static | `npkld`, linked by `ld.lld`, links itself to N1; N1 links the same objects to N2; N1 and N2 are the same bytes, and N1 passes gate `AT-27` and all cases of `AT-28`. `npkasm`, linked by N1, assembles a program that runs, and `npkmake`, linked by N1, carries out a build |
 | **2** | Freestanding programs and `-T` images | A kernel image with a gap and a NOBITS section has the same bytes as `ld.lld`'s, and boots to its message in QEMU |
 | **3** | C programs through `npkcee` | The 220 programs of `c-testsuite`, at `-O0` and `-O2`, as `-no-pie`, `-pie` and `-static`, with glibc and musl: the expected output of each comes with the suite |
-| **4** | TLS, IFUNC, `dlopen` | The fixtures of doc 02 §3 and §4, run by 8 threads; Lua linked with `-E`, loading a module that calls back |
+| **4** | TLS, IFUNC, `dlopen` | A thread-local variable aligned to 64 bytes in 8 threads, which call an IFUNC whose resolver runs once; Lua linked with `-E` loads a module that calls back |
 | **5** | `npkcee`'s set of real programs | Their own tests pass: QOI, xxHash, LZ4, Lua, SQLite's `fuzzcheck`, zlib, libpng, and chibicc building itself in three stages |
-| **6** | The whole native chain | `npkc` and `npkcee`, linked by `npkld`, pass their suites. The game *noom*, built with them, gives the digest `2102df0305e182c1` after 720 tics; its window test is a separate line |
-
-*noom*'s source, its input recording and the way its digest is made aren't pinned here (doc 05 §5). Until they are, that part of rung 6 can't be run, and the rest can.
+| **6** | The whole native chain | `npkc`, linked by `npkld`, compiles the seed program, and `npkcee` a C program; both programs, linked by `npkld`, print what they should. The game *noom*, its Nitpick version built by the one and its C version by the other, gives the digest `2102df0305e182c1` after 720 tics, with the same frames and sound from either. Its test in a window is reported by itself |

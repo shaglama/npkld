@@ -1,24 +1,43 @@
 # 03 — Layout, Dynamic Tables, Unwind Tables & Output
 
-## 1. Segments
+## 1. The standard layout (`src/layout/sec_group.npk`, `src/layout/segments.npk`)
 
-Page size 0x1000 (`-z max-page-size` may raise it). For every `PT_LOAD`, `p_offset ≡ p_vaddr` modulo `p_align`.
+This is the layout when no linker script has `SECTIONS`. Doc 01 §3 has the other one.
+
+### Output sections
+
+- Input sections of one name are joined, in the order of the files. Names that a compiler numbers or takes from a function belong to a family, which has the name up to the period: `.text`, `.rodata`, `.data`, `.bss`, `.data.rel.ro`, `.bss.rel.ro`, `.tdata`, `.tbss`, `.preinit_array`, `.init_array`, `.fini_array`, `.gcc_except_table`, and `.ltext`, `.lrodata`, `.ldata`, `.lbss` of the larger code models. `.gnu.linkonce.*` goes where its letters say. Common symbols go to `.bss`, or to `.lbss` if they are large.
+- One name can make several output sections: loaded and other sections stay apart, and so do thread-local and other ones, and large and other data.
+- An output section has every flag that one of its inputs has. Its type and its entry size are those of the inputs if they all agree, and otherwise `SHT_PROGBITS` and 0.
+- **What isn't loaded** goes out too: debug information, `.comment`, and all that isn't about linking. Left out are symbol, string, relocation and group tables, sections with `SHF_EXCLUDE`, Clang's notes to the linker (`SHT_LLVM_*`), `.note.GNU-*`, `.gnu.warning.*` and `.gnu.lto_*`. `-s` and `-S` also leave out `.debug*`, `.zdebug*`, `.gnu.debuglto_*`, `.gnu.linkonce.wi.*`, `.stab*`, `.line` and `.gdb_index`. A flat image has none of these sections.
+- **Order of constructors.** `.init_array.N` and `.init_array`: numbered ones first, by number, then those without a number (which count as 65536), and in the order of the files among equals. `.fini_array` likewise; the C library runs it backwards. `.ctors` and `.dtors` run in another order, so they are refused (`NPKLD-LAY-001`) unless they are empty.
+- **Descriptions.** A section with `SHF_LINK_ORDER` describes the one that its `sh_link` names, for instance the places in a function that can be patched. In their output section, such sections have the order in which those that they describe stand in the output, and the ones that name none come last. With a linker script, that's so among the sections that one pattern takes. The output section keeps the flag if all its inputs have it, and names the output section that its first member describes.
+- Between two inputs, code is filled with `INT3`, but `.init` and `.fini` with NOPs, because control runs through them. Data is filled with zeros.
+
+### Loads
+
+The page size is 0x1000, and `-z max-page-size` may raise it. For every `PT_LOAD`, `p_offset ≡ p_vaddr` modulo `p_align`.
 
 | | Flags | Contents, in order |
 | :--- | :---: | :--- |
-| LOAD 0 | R | ELF header, program headers, `.interp`, notes, `.gnu.hash`, `.dynsym`, `.dynstr`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.rela.dyn`, `.rela.plt`, `.rela.iplt`, `.rodata*`, `.eh_frame_hdr`, `.eh_frame` |
-| LOAD 1 | R X | `.init`, `.plt`, `.iplt`, `.text*`, `.fini` |
-| LOAD 2 | R W, read-only after start | `.tdata`, `.tbss`, `.preinit_array`, `.init_array`, `.fini_array`, `.data.rel.ro*`, `.dynamic`, `.got`, with `-z now` also `.got.plt`, then `.bss.rel.ro` and padding |
-| LOAD 3 | R W | with `-z lazy` `.got.plt`, then `.data*`, `.bss*`, `COMMON` |
+| LOAD 0 | R | ELF header, program headers, `.interp`, `.note.gnu.property`, `.note.gnu.build-id`, other notes, `.gnu.hash`, `.hash`, `.dynsym`, `.dynstr`, `.gnu.version`, `.gnu.version_d`, `.gnu.version_r`, `.rela.dyn`, `.relr.dyn`, `.rela.plt`, `.rela.iplt`, `.rodata`, other constants, `.gcc_except_table`, `.eh_frame_hdr`, `.eh_frame` |
+| LOAD 1 | R X | `.init`, `.plt`, `.plt.got`, `.iplt`, `.text`, other code, `.fini`, `.ltext` |
+| LOAD 2 | R W, read-only after start | `.tdata`, `.tbss`, `.preinit_array`, `.init_array`, `.fini_array`, `.data.rel.ro`, `.dynamic`, `.got`, with `-z now` also `.got.plt`, then `.bss.rel.ro` and padding |
+| LOAD 3 | R W | with `-z lazy` `.got.plt`, then `.data`, other data, `.tm_clone_table`, `.bss`, other zeroed sections |
+| LOAD 4 | R | `.lrodata` and other large constants |
+| LOAD 5 | R W | `.ldata` and others, `.lbss` |
 
-**Four `PT_LOAD`s, not three.** LOAD 2 ends with NOBITS sections (`.bss.rel.ro`, padding), and LOAD 3 has file contents again. In one segment the hole would have to be written as zeros. A load with nothing in it is left out.
+Sections that share a place stand in the order in which they first come up in the inputs. The last two loads are for large data (doc 01 §1.1), which stands behind all that code expects to be near.
 
-- **Rounding.** Each load begins at the next address that's on a new page and has the same place in its page as the file offset has. So the file has no padding between loads, and a page of the file may be mapped twice, once for each side. "No page is both writable and executable" is about addresses.
-- **RELRO.** `PT_GNU_RELRO` begins where LOAD 2 begins and its memory size reaches to the next multiple of the page size. The padding is memory only. LOAD 3 begins on the page after.
-- **TLS.** `PT_TLS` covers `.tdata` and `.tbss`. Its alignment is the greater of the two, and its start is a multiple of it. File size is `.tdata`, memory size both. `.tbss` takes no addresses from what follows: the next section begins where `.tdata` ended.
+**LOAD 2 and 3 can't be one.** LOAD 2 ends with NOBITS sections (`.bss.rel.ro`, padding), and LOAD 3 has file contents again. In one segment the hole would have to be written as zeros. Zeroed sections stand at the end of their load for the same reason. One that has contents behind it all the same, such as a zeroed section in LOAD 0, takes room in the file. A load without any bytes is left out, and its sections count as part of the one before.
+
+- **Rounding.** Each load begins at the next address that's on a new page and has the same place in its page as the file offset has. So the file has no padding between loads, and a page of the file may be mapped twice, once for each side. `-z separate-code` begins a new page of the file wherever code and other loads meet, and `-z separate-loadable-segments` for every load. With `-n` (`--nmagic`) loads aren't aligned to pages at all, and nothing is protected after the start.
+- **No page is both writable and executable.** That's about addresses. An output section that would have to be both, because one input asks for it or two inputs of one name ask for one each, is an error (`NPKLD-LAY-004`).
+- **RELRO.** `PT_GNU_RELRO` begins where LOAD 2 begins and its memory size reaches to the next multiple of the page size. The padding is memory only. LOAD 3 begins on the page after. With `-z norelro` LOAD 2 is still one of its own, but has neither the header nor the padding.
+- **TLS.** `PT_TLS` covers `.tdata` and `.tbss`. Its alignment is the greatest of its sections', and its start is a multiple of it. File size is `.tdata`, memory size both. `.tbss` takes no addresses from what follows: the next section begins where `.tdata` ended.
 - **Input alignment** is kept: an output section has the greatest alignment of its inputs, each input is put at a multiple of its own, and a load's alignment is the greater of the page size and its sections'.
-- **Order of constructors.** `.init_array.N` and `.init_array`: numbered ones first, by number, then those without a number (which count as 65536), and in the order of the files among equals. `.fini_array` likewise; the C library runs it backwards. `.ctors` and `.dtors` are refused with a message, unless empty.
-- **Other headers:** `PT_PHDR` (when there's an interpreter), `PT_INTERP`, `PT_DYNAMIC`, `PT_GNU_EH_FRAME`, one `PT_NOTE` for each run of notes with one alignment, `PT_GNU_PROPERTY`, `PT_GNU_STACK`.
+- **Program headers**, in this order: `PT_PHDR` and `PT_INTERP` (when there's an interpreter), the loads, `PT_DYNAMIC`, one `PT_NOTE` for each run of notes with one alignment, `PT_GNU_PROPERTY`, `PT_TLS`, `PT_GNU_EH_FRAME`, `PT_GNU_STACK` (its memory size is `-z stack-size`), `PT_GNU_RELRO`.
+- **Too big** (`NPKLD-LAY-005`): an image of more than 2⁴⁷ bytes or one that goes past the last address, more than 65,000 sections or program headers, and an object of a library of more than 2³⁴ bytes to copy.
 
 ### Worked example
 
@@ -35,6 +54,11 @@ A program with `-z now`, `.rodata` 0x100, code 0x1D0, `.tdata` 4 bytes and `.tbs
 
 `.tdata` is at 0x28D0, a multiple of 16; `.tbss` begins at 0x28E0 on paper, and the next section at 0x28D8. RELRO ends at 0x3000. `.data` is 0x3AE8 to 0x3AF8, and `.bss` starts at the next multiple of 64, 0x3B00. This and two more, one with an input aligned to 8,192 and one with `.bss.rel.ro`, are fixtures with these numbers.
 
+### Notes that the linker makes
+
+- `.note.gnu.property` is made from those of the objects, whose own ones don't go out. It says that the output works with a shadow stack if all objects do or `-z shstk` is given, and it names each level of the instruction set that some object needs. It never says that every indirect jump leads to an `ENDBR64`, because the stubs of the PLT have none.
+- `.note.gnu.build-id` is described in §6, and `.note.package` has the text of `--package-metadata`.
+
 ### Stack
 
 `PT_GNU_STACK` has R and W. An input whose `.note.GNU-stack` is executable, or an object with code and without that note, gives a warning (`NPKLD-LAY-020`) and changes nothing. Only `-z execstack` makes the stack executable; then the audit (doc 04 §2) allows that one header.
@@ -43,20 +67,24 @@ A program with `-z now`, `.rodata` 0x100, code 0x1D0, `.tdata` 4 bytes and `.tbs
 
 ### 2.1 What's in `.dynamic`
 
+In this order:
+
 | Tag | When | Value |
 | :--- | :--- | :--- |
 | `NEEDED` | one for each library that's needed, in order | offset in `.dynstr` |
-| `SONAME`, `RUNPATH` (`RPATH` with `--disable-new-dtags`) | given | offset in `.dynstr` |
-| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 |
-| `FLAGS_1` | not 0 | `DF_1_NOW` 1 with `-z now`, `DF_1_PIE` 0x08000000, `DF_1_NODELETE` 8 |
+| `SONAME` | given | offset in `.dynstr` |
+| `RUNPATH`, or `RPATH` with `--disable-new-dtags` | given | offset in `.dynstr` |
+| `INIT`, `FINI` | the functions of `-init` and `-fini` (`_init` and `_fini`, if nothing is said) are defined here | address |
+| `PREINIT_ARRAY*`, `INIT_ARRAY*`, `FINI_ARRAY*` | not empty; the first one only in programs | address and bytes |
+| `HASH`, `GNU_HASH` | as `--hash-style` says | address |
+| `STRTAB`, `SYMTAB`, `STRSZ`, `SYMENT` | always | address, address, bytes, 24 |
 | `DEBUG` | programs | 0 |
-| `RELA`, `RELASZ`, `RELAENT`, `RELACOUNT` | `.rela.dyn` isn't empty | address, bytes, 24, how many `RELATIVE`s lead |
-| `JMPREL`, `PLTRELSZ`, `PLTREL`, `PLTGOT` | `.rela.plt` isn't empty | address, bytes, 7 (`DT_RELA`), `.got.plt` |
-| `SYMTAB`, `SYMENT`, `STRTAB`, `STRSZ` | always | address, 24, address, bytes |
-| `GNU_HASH` | always | address |
-| `PREINIT_ARRAY*`, `INIT_ARRAY*`, `FINI_ARRAY*` | not empty | address and bytes |
-| `INIT`, `FINI` | the symbols `_init`, `_fini` are defined | address |
-| `VERSYM`, `VERDEF`, `VERDEFNUM`, `VERNEED`, `VERNEEDNUM` | versions are used | address, count |
+| `RELA`, `RELASZ`, `RELAENT`, `RELACOUNT` | `.rela.dyn` isn't empty | address, bytes, 24, how many `RELATIVE`s lead (if any) |
+| `RELR`, `RELRSZ`, `RELRENT` | `.relr.dyn` isn't empty | address, bytes, 8 |
+| `PLTGOT`, `PLTRELSZ`, `PLTREL`, `JMPREL` | `.rela.plt` isn't empty | `.got.plt`, bytes, 7 (`DT_RELA`), address |
+| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin` |
+| `FLAGS_1` | not 0 | `DF_1_NOW` 1 with `-z now`, `DF_1_PIE` 0x08000000, and those of other `-z` options, such as `DF_1_NODELETE` 8 |
+| `VERSYM`, `VERDEF`, `VERDEFNUM`, `VERNEED`, `VERNEEDNUM` | versions are used | address, address, count, address, count |
 | `NULL` | last | 0 |
 
 `.rela.dyn` and `.rela.plt` don't overlap, and `RELASZ` doesn't include the second. Addresses are link-time ones.
@@ -65,7 +93,7 @@ A **static PIE** has `.dynamic` with the tags that apply, no `NEEDED`, no `INTER
 
 ### 2.2 Symbol table and hash
 
-`.dynsym` is: entry 0, imports in the order of their first reference, then exports sorted by hash bucket and by name inside a bucket. Every table that names a dynamic symbol (`.rela.*`, `.gnu.version`, `.gnu.hash`) is written after that order is fixed, from one map.
+`.dynsym` is: entry 0, imports in the order in which they were first named, then exports sorted by hash bucket and by name inside a bucket. A function of a library whose address is a stub here (doc 02 §1.5) stands among the exports, since the loader has to find it. Every table that names a dynamic symbol (`.rela.*`, `.gnu.version`, `.gnu.hash`, `.hash`) is written after that order is fixed, from one map.
 
 `.gnu.hash`: `nbuckets`, `symoffset`, the number of 64-bit words of the filter, shift 26; then filter, buckets, chains.
 
@@ -76,11 +104,11 @@ A **static PIE** has `.dynamic` with the tags that apply, no `NEEDED`, no `INTER
 - Shift 26 and not 6: with 6 the second bit comes from the same bits of the hash that choose the word, so it would hardly filter anything.
 - With no exports: 1 bucket, `symoffset` is the number of symbols, one filter word of 0. Loaders need the table all the same.
 
-`--hash-style=gnu` is what `npkcee` passes and the default. `both` and `sysv` are refused by name. The schema says so too.
+`--hash-style=gnu` is what compilers on most distributions pass, and the default. `sysv` makes the older `.hash` instead, and `both` makes both. `.hash` has one bucket for each symbol, imports included, and puts each symbol in front of its chain.
 
 ### 2.3 GOT and PLT
 
-`.got` holds data slots. `.got.plt` begins with three reserved words: the address of `.dynamic` (or 0), and two that the loader fills in. `_GLOBAL_OFFSET_TABLE_` is its start.
+`.got` holds data slots, in the order in which the scan of the relocations first needed one for a symbol. `.got.plt` begins with three reserved words: the address of `.dynamic` (or 0), and two that the loader fills in. It exists if there are stubs in `.plt`, or if something counts from the GOT's start. `_GLOBAL_OFFSET_TABLE_` is its start, or that of `.got` without it.
 
 With `-z lazy`:
 
@@ -92,7 +120,28 @@ PLTn   FF 25 <slot n - next>       jump through the slot
        68 <n>                      its number in .rela.plt
        E9 <PLT0 - next>
 ```
-The slot begins with the address of the `push`. With `-z now` the same entries are used, all slots are filled before the program starts, and `.got.plt` is in RELRO. A function that also has a data slot, because its address is taken, gets the 8-byte entry `FF 25 <slot> 66 90` instead and no `JUMP_SLOT`. Entries for CET (`endbr64`) are a later step; `-z ibt` is refused, and `PT_GNU_PROPERTY` never claims IBT.
+The slot begins with the address of the `push`. With `-z now` the same entries are used, all slots are filled before the program starts, and `.got.plt` is in RELRO. A function that also has a data slot, because its address is taken, gets the 8-byte entry `FF 25 <slot> 66 90` in `.plt.got` instead and no `JUMP_SLOT`. That can't be done if the stub itself is the function's address, as the slot would then lead back to it. Entries for CET (`endbr64`) are a later step, so `-z ibt` is refused.
+
+IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
+
+### 2.4 Relocations for the loader
+
+**`.rela.dyn`** is sorted by class, in a class by the number of the symbol, and for one symbol by address, since loaders remember the last one they looked up:
+
+1. `RELATIVE`. `DT_RELACOUNT` is their number. The address stands in the addend and in the relocated word too.
+2. All others.
+3. Those against an IFUNC that this image defines but another module may replace, since the loader may have to call the resolver for them.
+4. `IRELATIVE`, whose resolvers may use whatever comes before.
+
+`TPOFF64` and `TLSDESC` for a variable of this image name symbol 0, and their addend is the variable's offset in the thread-local block.
+
+**`.rela.plt`** has a `JUMP_SLOT` for each stub in `.plt`, in the order of the stubs, because stub n names entry n. **`.rela.iplt`** is for static programs at a fixed address, whose start code finds it by the names of doc 02 §1.6. All other outputs have their `IRELATIVE`s in `.rela.dyn`.
+
+**`.relr.dyn`** takes the place of `RELATIVE` entries with `-z pack-relative-relocs` or `--pack-dyn-relocs=relr`. Each entry is a 64-bit word. An even one is the address of a word to relocate. An odd one says with bits 1 to 63 which of the 63 words behind the last place are relocated too; the next odd one goes on from there. The relocated words hold their link-time addresses, as there's no addend.
+
+- An address must be even. So words at odd offsets, and those in sections with an alignment of 1, stay in `.rela.dyn`. If a linker script puts a section at an odd address after all, the whole link is done once more without packing.
+- Every output section begins with an even entry, so the size of the table doesn't depend on addresses. With a linker script it's counted in every round. It may grow, but never shrinks, so that the rounds come to an end; entries that are left over are 1, which relocates nothing.
+- An older loader would ignore the table, and the program would crash. That's why with the `-z` option the output needs the version `GLIBC_ABI_DT_RELR` of the C library, which glibc 2.36 and later have. It's added if there are packed relocations and if a `libc.so.*` is needed that has versions called `GLIBC_2.…`.
 
 ## 3. Keeping only what's used (`--gc-sections`)
 
@@ -101,29 +150,46 @@ The slot begins with the address of the `push`. With `-z now` the same entries a
 **Edges:** a relocation from a kept section keeps its target, also through a weak reference. A group is kept or dropped whole. `SHF_LINK_ORDER` follows its section. A piece of a mergeable section is kept by references to it.
 
 - `__start_NAME` or `__stop_NAME` in a kept section keeps all input sections called NAME, as GNU `ld` does. `-z start-stop-gc` turns that off, which is `ld.lld`'s default. A program that depends on it links with GNU `ld` and fails with plain `ld.lld --gc-sections`, so the safe choice is the default here.
-- Unwind records keep nothing by themselves. When a function is kept, so are its record, its personality routine and its LSDA.
-- Debug sections are kept, and keep nothing.
+- Unwind records keep nothing by themselves. When a function is kept, so are its record, its personality routine and its exception table (LSDA). The tables of dropped functions go, which `ld.lld` keeps, and with them what they refer to.
+- Debug sections are kept with all their strings, and keep nothing.
 
-## 4. Strings and constants
+## 4. Strings, constants and the symbol table
 
 After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in order of first use. That order depends only on the order of the files.
+
+**`.symtab`** begins with local symbols: hidden ones that the linker made, then for each file its own local ones and those of its global ones that nobody outside of the output can see, last those that `--defsym` made. The global ones follow in the order in which they were first named.
+
+- Left out are section symbols and all symbols of dropped sections and pieces.
+- Labels that begin with `.L` are left out where assemblers only keep them for a mergeable section. `-X` leaves out all of them, `-x` all local symbols, and `--discard-none` nothing.
+- An undefined name is listed if something still refers to it and its visibility is the default; with `--gc-sections` only if it's in `.dynsym` too.
+- A name that `.symver` gave a version stands there without it.
+- A copied object (doc 02 §1.5) keeps the binding that it has in the library.
+- Each name is in `.strtab` once. `.symtab`, `.strtab`, `.shstrtab` and the section headers are the end of the file.
+
+If a unique or an IFUNC symbol is defined, the header's OSABI is GNU.
+
+**The entry** is the value of the symbol that `-e` or `ENTRY` names, or that number, and `_start` if nothing is said. If it isn't defined, a program starts at the beginning of `.text`, or of the first code without one, with a warning (`NPKLD-LAY-003`). A shared library has an entry only if it's asked for.
 
 ## 5. Unwind tables and debug sections
 
 ### 5.1 `.eh_frame`
 
 - A record has a 4-byte length; the value `FFFFFFFF` means that an 8-byte length follows; 0 ends the section. The ID field stands directly after the length, 4 bytes in either form in `.eh_frame`. An FDE's ID is the distance from **that field** back to its CIE. So in the common form the CIE is at `record + 4 − ID`, and in the long form at `record + 12 − ID`.
-- Supported CIEs: version 1 or 3; augmentation empty, or `z` with `R`, `P`, `L`, `S`, `B`, `G`. Pointer formats: `absptr`, `udata2/4/8`, `sdata2/4/8`, plain or `pcrel`, with `indirect` for `P`. Any other is `NPKLD-EHF-003`, and the section is then copied whole without a search table.
-- An FDE belongs to the section that its first address's **relocation** points to. If that section was dropped, so is the FDE. A CIE that no FDE uses is dropped; equal CIEs with the same personality become one. Each FDE's ID is written anew. A 4-byte zero ends the output.
-- `.eh_frame_hdr`: `01 1B 03 3B`, the address of `.eh_frame`, the count, then pairs `(first address, record)`, both relative to the header, sorted by address. Two records for one address: the first is kept, with a warning. A distance that doesn't fit 32 bits is an error.
+- Supported CIEs: version 1 or 3; augmentation empty, or `z` with `R`, `P`, `L`, `S`, `B`, `G`. Pointer formats: `absptr`, `udata2/4/8`, `sdata2/4/8`, plain or `pcrel`, with `indirect` for `P`. Any other is `NPKLD-EHF-003`, a warning. The sections of all inputs are then copied as they are.
+- An FDE belongs to the section that its first address's **relocation** points to. If that section was dropped, so is the FDE. A CIE that no FDE uses is dropped. CIEs are equal, and become one, if their bytes are and their relocations have the same targets.
+- The output has all CIEs first, then the FDEs in the order of the inputs, each with a new ID, and 4 bytes of zero.
+- `.eh_frame_hdr`, for `--eh-frame-hdr`: `01 1B 03 3B`, the address of `.eh_frame`, the count, then pairs `(first address, record)`, both relative to the header, sorted by address. A distance that doesn't fit 32 bits is an error. With sections that were copied as they are, it only says where they begin, and that it has no table: `01 1B FF FF` and the address.
+- A record for no bytes, as Clang writes for an empty block, isn't in the table: a search would find it in place of the record for what begins at the same address, and the exception would find nobody to catch it. If there are still two records for one address, the first is kept, with a warning.
 
 ### 5.2 Debug sections
 
-Relocations in sections that aren't loaded are applied without any dynamic part. A reference to a dropped section gets a marker that readers know: 1 in `.debug_ranges` and `.debug_loc`, 0 elsewhere. `ld.lld` does the same. A debugger may still show such an entry, so what's tested is that a kept function's lines are right, and nothing is claimed about the rest.
+Relocations in sections that aren't loaded are applied without any dynamic part. A reference to a dropped section gets a marker that readers know: 1 in `.debug_ranges` and `.debug_loc`, where 0 ends a list, all ones in `.debug_names`, and 0 elsewhere. `ld.lld` does the same. A debugger may still show such an entry, so what's tested is that a kept function's lines are right, and nothing is claimed about the rest.
 
-## 6. Build ID, map and names
+## 6. Build ID, map and writing
 
-- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is BLAKE2b with a digest of 16 bytes (RFC 7693, no key) over the file with those 16 bytes as zero, which `b2sum -l 128` works out as well. `sha1` has 20 bytes and `sha256` 32, over the file with their own bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, and its `sha1` is a digest of digests, so the IDs of the two differ. `none`, `0xHEX` and `uuid` (refused, since it can't be repeated) are the others.
+- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is BLAKE2b with a digest of 16 bytes (RFC 7693, no key) over the file with those 16 bytes as zero, which `b2sum -l 128` works out as well. `sha1` has 20 bytes and `sha256` 32, over the file with their own bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, and its `sha1` is a digest of digests, so the IDs of the two differ. `0xHEX` is the ID itself, and `none` makes no note. `uuid` is refused, since it can't be repeated.
 - Why BLAKE2b: `fast` is what `--build-id` alone means, which many compilers pass always, and the file is hashed whole. SHA-256 took more than a fifth of a large link (0.23 s for 57 MB), BLAKE2b takes a third of that and is no weaker.
-- The same inputs give the same file. Nothing from the clock, the environment, memory addresses, or the names of temporary files goes in. The path of an input isn't in the output, except `DT_NEEDED` for a library given by its path. `-Map` has paths as they were written.
+- **`-Map`** has the columns of `ld.lld`: address, load address, size, alignment, then an output section, in it the input sections, and in those the symbols. Symbols that no input section has follow under a heading of their own: undefined and absolute ones, imports, and the linker's.
+- **Writing.** The image goes to `PATH.npkld.tmp.PID` beside the output, which then takes the output's name. So nobody sees half a file, a failed link leaves the old one alone, and a program that's running can be replaced. If the output is a device or another special file, it's written directly. An output has the rights 0777 and a report 0666, without those that `umask` takes away.
+- The same inputs give the same file. Nothing from the clock, the environment, memory addresses, or the names of temporary files goes in. The path of an input isn't in the output, except `DT_NEEDED` for a library given by its path, and nothing but the last part of the output's name can be. `-Map` has paths as they were written.
 - The proof of that is doc 04 §3: two directories, two environments, and the inputs copied elsewhere.

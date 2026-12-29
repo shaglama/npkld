@@ -30,7 +30,9 @@
         "GdToLe",
         "GdToIe",
         "LdToLe",
-        "IeToLe"
+        "IeToLe",
+        "DescToLe",
+        "DescToIe"
       ]
     },
     "DiagnosticReportV1": {

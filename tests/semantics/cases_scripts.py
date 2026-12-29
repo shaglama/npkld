@@ -516,6 +516,22 @@ def patterns_can_sort(t):
     expect([b for b in elf.content(".both") if b], [1, 2, 3], ".both")
 
 
+@case(differs={"lld": "sorts what each pattern takes by itself, and leaves the rest where it stands"})
+def patterns_of_a_statement_sort_together(t):
+    """What several patterns with the same SORT take is sorted together, in front of what isn't sorted."""
+    a = t.obj("a.s", RET + "".join(
+        section(name, f" .p2align {p}\n .byte {v}") for name, p, v in (
+            (".m.5", 0, 0x50), (".a.1", 1, 0xa1), (".b.2", 3, 0xb2), (".a.3", 4, 0xa3), (".m.4", 0, 0x40), (".b.4", 2, 0xb4),
+            (".b.0", 0, 0xb0))))
+    for patterns, order in (("SORT(.b.*) SORT(.a.*)", [0xa1, 0xa3, 0xb0, 0xb2, 0xb4]),
+                            ("SORT_BY_ALIGNMENT(.a.*) SORT_BY_ALIGNMENT(.b.*)", [0xa3, 0xb2, 0xb4, 0xa1, 0xb0]),
+                            (".m.4 SORT_BY_INIT_PRIORITY(.b.*) .m.5 SORT_BY_INIT_PRIORITY(.a.*)",
+                             [0xb0, 0xa1, 0xb2, 0xa3, 0xb4, 0x50, 0x40]),
+                            ("SORT_NONE(.b.*) .a.*", [0xa1, 0xb2, 0xa3, 0xb4, 0xb0])):
+        elf = t.elf(t.ld("p", a, script(t, "SECTIONS { .text : { *(.text) } .all : { *(%s) } }" % patterns)))
+        expect([b for b in elf.content(".all") if b], order, patterns)
+
+
 @case
 def keep_protects_from_gc(t):
     """KEEP makes a section a root, and what it refers to stays as well."""

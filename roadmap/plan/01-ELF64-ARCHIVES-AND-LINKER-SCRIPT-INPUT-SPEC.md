@@ -138,6 +138,8 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 **Regions.** A region is full up to the end of the last section that was put into it, whatever address that asked for. `AT>` fills its region only with sections that have contents. The load address is the one of `AT(…)`, or the next free place of `AT>`. Otherwise it's as far from the address as for the section before, if that one is in the same region and has no `AT>`, and doesn't have a higher address; else the address itself.
 
+**Sorting.** The patterns in one pair of brackets make one block for each way of sorting, in the order in which these first occur, and a last one for all patterns that don't sort. So `.init_array.*` and `.ctors.*` in GNU `ld`'s script are sorted by their numbers as one.
+
 **Orphans** are sections that no pattern takes. One joins the output section that has its name. The others get one of their own behind the last one of their kind:
 
 | Kind | Behind the last with | or else |

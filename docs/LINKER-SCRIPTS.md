@@ -166,7 +166,7 @@ A section without contents is left out, unless the script gives it data or moves
 - `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. A lone file name takes all its sections.
 - `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
 - `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets.
-- `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT`, `SORT_BY_INIT_PRIORITY` and `SORT_NONE` sort what one pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal.
+- `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT` and `SORT_BY_INIT_PRIORITY` sort what a pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal. If several patterns in the brackets have the same `SORT`, all that they take is sorted together. What has no `SORT`, or `SORT_NONE`, stands behind that.
 
 Sections that nothing takes are *orphans*. They are placed behind the last section of their kind (code, constants, thread-local data, data, or data without contents) under their own name. Large data of the medium code model, such as `.ldata`, goes behind everything else. `--orphan-handling` can warn about them, refuse them or throw them away.
 

@@ -401,11 +401,9 @@ func:sort_word = bool(string:t, ScrSort->:kind) never fails {
     pass false;
 };
 
-// Read the patterns up to the closing bracket. `pat` has what all of them share:
-// the files, and how an enclosing SORT sorts. Sections that patterns without a SORT
-// take stand in the order of the inputs, whichever pattern takes them.
+// Read the patterns up to the closing bracket. `shared` is what all of them have in common:
+// the files, and how an enclosing SORT sorts.
 func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64:sorts) decreases 3i64 - sorts never fails {
-    int64:run = NONE; // where the patterns without a SORT before this one begin
     ScrPat:pat = shared;
     while (!lx.bad) unbounded {
         string:t = raw next_name(src, lx);
@@ -425,13 +423,9 @@ func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64
             if (sorts == 0i64) { pat.sort = kind; } else { pat.tie_sort = kind; }
             drop read_patterns(s, src, lx, pat, sorts + 1i64);
             pat = shared;
-            run = NONE;
             continue;
         }
-        int64:at = s.script.pats.count;
         pat.name = raw glob_of(s, t, lx.quoted);
-        if (run == NONE || sorts > 0i64) { run = at; }
-        pat.block = run;
         drop list_push(@s.script.pats, pat);
         pat = shared;
     }
@@ -442,6 +436,22 @@ func:is_brace = bool(string:t) pure never fails {
     pass t.len == 1i64 && (t.ptr[0i64] == 123u8 || t.ptr[0i64] == 125u8 || t.ptr[0i64] == 59u8 || t.ptr[0i64] == 40u8);
 };
 
+// Say what the patterns of one statement, which begin with number `first`, put in order
+// together. What is sorted comes first, no matter which of several patterns with the same
+// SORT takes it. The rest stands behind that, in the order of the inputs. GNU ld does so too.
+func:make_blocks = NIL(Session->:s, int64:first) never fails {
+    int64:stop = s.script.pats.count;
+    for (int64:i in first...stop) {
+        ScrPat:p = s.script.pats[i];
+        s.script.pats[i].block = (stop * 2i64) - 1i64;
+        if (p.sort == ScrSort.SortNone) { continue; }
+        int64:k = first;
+        while (s.script.pats[k].sort != p.sort || s.script.pats[k].tie_sort != p.tie_sort) decreases stop - k { k = k + 1i64; }
+        s.script.pats[i].block = k * 2i64;
+    }
+    pass NIL;
+};
+
 // file(pattern ...), possibly with EXCLUDE_FILE in front. `word` has been read.
 func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted, bool:keep, int64:out) never fails {
     ScrGlob:every = ScrGlob{ text: NO_STR, exact: false };
@@ -450,6 +460,7 @@ func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quote
         tie_sort: ScrSort.SortNone, block: 0i64, keep: keep, item: s.script.items.count, out: out
     };
     ScrItem:it = raw new_item(lx, ScrItemKind.ItemInput);
+    int64:first = s.script.pats.count;
     if (!quoted && raw str_eq(word, "EXCLUDE_FILE")) {
         drop read_excluded(s, src, lx, @pat);
         string:file = raw next_word(src, lx, true);
@@ -460,9 +471,9 @@ func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quote
     if (raw accept(src, lx, 40u8)) {
         drop read_patterns(s, src, lx, pat, 0i64);
     } else {
-        pat.block = s.script.pats.count; // all sections of the file
-        drop list_push(@s.script.pats, pat);
+        drop list_push(@s.script.pats, pat); // all sections of the file
     }
+    drop make_blocks(s, first);
     discard(raw add_item(s, it));
     pass NIL;
 };

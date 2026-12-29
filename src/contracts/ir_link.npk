@@ -679,7 +679,7 @@ pub struct:ScrPat = {
     int64:excluded_count;
     ScrSort:sort;
     ScrSort:tie_sort;    // among those that `sort` finds equal
-    int64:block;         // the first pattern of its block: a block's sections stand in one order
+    int64:block;         // what patterns with the same number take is put in order together
     bool:keep;
     int64:item;
     int64:out;           // in Script.out_secs

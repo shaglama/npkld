@@ -89,6 +89,7 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - `/` and `%` count with signs. ld.lld divides without.
 - `ASSERT` is checked when all addresses are final. ld.lld checks it in its first pass too, when sizes aren't known yet.
 - `EXCLUDE_FILE` in front of one pattern counts for this one only. ld.lld applies it to all behind it.
+- What the patterns of one statement take with the same `SORT` is sorted together, and stands in front of what they take without. ld.lld sorts for each pattern and keeps their order. In `*(.a SORT(.b*) SORT(.c*))`, `.a` is the last one with GNU ld and npkld, and the first with ld.lld.
 - `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known.
 - A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
 - The `SECTIONS` of a script among the inputs only add to the layout, with a warning, as one may have forgotten `-T`. ld.lld takes them for all of the layout.

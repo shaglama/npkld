@@ -3,6 +3,8 @@
 // usual layout, which has read-only data in front of the code, is no use. This is the
 // order of GNU ld's script, except that .text is the first of the sections with code:
 // -Ttext takes the others along (plan doc 01 section 3.4).
+//
+// It's also what scripts add to that use INSERT, which know the names in GNU ld's.
 
 mod:default_script;
 
@@ -50,7 +52,7 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .plt : { *(.plt) } .plt.got : { *(.plt.got) } .iplt : { *(.iplt) }\n");
     t = string_concat(t, "  PROVIDE(__etext = .); PROVIDE(_etext = .); PROVIDE(etext = .);\n");
     t = string_concat(t, page);
-    t = string_concat(t, "  .rodata : { *(.rodata .rodata.*) } .eh_frame_hdr : { *(.eh_frame_hdr) }\n");
+    t = string_concat(t, "  .rodata : { *(.rodata .rodata.*) } .rodata1 : { *(.rodata1) } .eh_frame_hdr : { *(.eh_frame_hdr) }\n");
     t = string_concat(t, "  .eh_frame : { KEEP(*(.eh_frame)) } .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) }\n");
     if (page.len > 0i64) {
         t = string_concat(t, "  . = DATA_SEGMENT_ALIGN(CONSTANT(MAXPAGESIZE), CONSTANT(COMMONPAGESIZE));\n");
@@ -64,13 +66,13 @@ pub func:default_script = string(Session->:s) never fails {
     if (s.opts.bind_now) { t = string_concat(t, "  .got.plt : { *(.got.plt) }\n"); }
     if (page.len > 0i64) { t = string_concat(t, "  . = DATA_SEGMENT_RELRO_END(0, .);\n"); }
     if (!s.opts.bind_now) { t = string_concat(t, "  .got.plt : { *(.got.plt) }\n"); }
-    t = string_concat(t, "  .data : { *(.data .data.*) }\n");
+    t = string_concat(t, "  .data : { *(.data .data.*) } .data1 : { *(.data1) }\n");
     t = string_concat(t, "  PROVIDE(_edata = .); PROVIDE(edata = .); PROVIDE(__bss_start = .);\n");
     t = string_concat(t, "  .bss : { *(.bss .bss.*) *(COMMON) }\n");
     t = string_concat(t, "  .lbss : { *(.lbss .lbss.*) *(LARGE_COMMON) }\n");
     string:apart = is (page.len > 0i64) : "ALIGN(CONSTANT(MAXPAGESIZE)) " : "";
     t = string_concat(t, string_concat("  .lrodata ", string_concat(apart, ": { *(.lrodata .lrodata.*) }\n")));
     t = string_concat(t, string_concat("  .ldata ", string_concat(apart, ": { *(.ldata .ldata.*) }\n")));
-    t = string_concat(t, "  PROVIDE(_end = .); PROVIDE(end = .);\n}\n");
+    t = string_concat(t, "  PROVIDE(_end = .); PROVIDE(end = .);\n  .comment 0 : { *(.comment) }\n}\n");
     pass t;
 };

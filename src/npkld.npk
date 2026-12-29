@@ -26,7 +26,7 @@ use "./driver/trace.npk".*;
 use "./driver/search_paths.npk".*;
 use "./input/elf_reader.npk".*;
 use "./input/eh_split.npk".*;
-use "./input/default_script.npk".*;
+use "./input/script_order.npk".*;
 use "./input/layout_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
@@ -55,40 +55,6 @@ func:read_option_file = bool(Session->:s, string:path, string->:out) never fails
     if (raw read_text_file(s, path, out)) { pass true; }
     discard(raw diag_simple(s, CLI_INPUT_READ, string_concat(path, raw why_unread(path, false))));
     pass false;
-};
-
-// Whether a script assigns this symbol, and not only if nothing else defines it.
-func:is_assigned = bool(Session->:s, StrId:name) never fails {
-    for (int64:i in 0i64...s.script.items.count) {
-        ScrItem:it = s.script.items[i];
-        if (it.kind == ScrItemKind.ItemAssign && !it.provide && it.name.i == name.i) { pass true; }
-    }
-    pass false;
-};
-
-// A --defsym that only a script can express, or whose symbol a script assigns too, is an
-// assignment at its place among the scripts: the last one counts. `starts` tells where the
-// statements of each script begin.
-func:place_defsyms = bool(Session->:s, List<int64>->:starts) never fails {
-    List<DefSym>:others = raw list_init::<DefSym>(s.opts.defsyms.count + 1i64);
-    List<ScrStmt>:own = raw list_init::<ScrStmt>(4i64);
-    int64:placed = 0i64;
-    for (int64:i in 0i64...s.opts.defsyms.count) {
-        DefSym:d = s.opts.defsyms[i];
-        if (!d.is_text && !(raw is_assigned(s, d.name))) { drop list_push(@others, d); continue; }
-        int64:end_before = s.script.stmts.count;
-        string:text = raw str_copy(raw str_text(s, d.text));
-        if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
-        drop list_clear(@own);
-        for (int64:k in end_before...s.script.stmts.count) { drop list_push(@own, s.script.stmts[k]); }
-        drop list_truncate(@s.script.stmts, end_before);
-        for (int64:k in 0i64...own.count) {
-            drop list_insert(@s.script.stmts, (<-starts)[d.pos] + placed, own[k]);
-            placed = placed + 1i64;
-        }
-    }
-    s.opts.defsyms = move(others);
-    pass true;
 };
 
 // Read the scripts that -T names, which may be in a -L directory. They count as one.
@@ -172,14 +138,7 @@ func:has_roots = bool(Session->:s) never fails {
 
 // What all scripts together say about the output.
 func:check_script = bool(Session->:s) never fails {
-    if (s.opts.section_starts.count > 0i64) {
-        if (!s.script.has_sections) {
-            string:text = raw default_script(s);
-            if (!(raw parse_layout_script(s, "<built-in script>", text))) { pass false; }
-            s.script.built_in = true;
-        }
-        drop apply_section_starts(s);
-    }
+    if (!(raw order_statements(s))) { pass false; }
     if (s.script.entry.i > 0i64 && !s.opts.entry_given) {
         s.opts.entry = raw str_copy(raw str_text(s, s.script.entry));
         s.opts.entry_given = true;
@@ -207,6 +166,7 @@ func:settle_mode = NIL(Session->:s) never fails {
 func:load_inputs = bool(Session->:s) never fails {
     drop seed_cli_undefs(s);
     drop seed_script_refs(s);
+    s.script.from_inputs = s.script.stmts.count;
     bool:ok = true;
     for (int64:i in 0i64...s.opts.inputs.count) {
         if (!(raw load_input(s, s.opts.inputs[i]))) {

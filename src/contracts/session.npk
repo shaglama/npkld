@@ -241,7 +241,13 @@ pub struct:StrEntry = {
 pub struct:Script = {
     bool:given;
     bool:has_sections;         // it has SECTIONS, and so lays out the image
-    bool:built_in;             // these come from input/default_script.npk
+    bool:adds_sections;        // it has some that only add to a layout: INSERT, or a script among the inputs
+    bool:built_in;             // the layout comes from input/default_script.npk
+    // While a script is read: whether it has SECTIONS that no INSERT has moved so far, and
+    // the first statement that the next one would move.
+    bool:open_sections;
+    int64:open_from;
+    int64:from_inputs;         // the first statement of a script among the inputs
     StrId:entry;               // ENTRY, or NO_STR
     List<ScrExpr>:exprs;
     List<ScrMemory>:memories;
@@ -249,6 +255,7 @@ pub struct:Script = {
     List<ScrPhdr>:phdrs;
     List<StrId>:phdr_names;
     List<ScrStmt>:stmts;
+    List<ScrInsert>:inserts;
     List<ScrOutSec>:out_secs;
     List<ScrItem>:items;
     List<ScrPat>:pats;
@@ -265,7 +272,11 @@ func:script_empty = Script() never fails {
     pass Script{
         given: false,
         has_sections: false,
+        adds_sections: false,
         built_in: false,
+        open_sections: false,
+        open_from: 0i64,
+        from_inputs: 0i64,
         entry: NO_STR,
         exprs: raw list_init::<ScrExpr>(32i64),
         memories: raw list_init::<ScrMemory>(4i64),
@@ -273,6 +284,7 @@ func:script_empty = Script() never fails {
         phdrs: raw list_init::<ScrPhdr>(8i64),
         phdr_names: raw list_init::<StrId>(8i64),
         stmts: raw list_init::<ScrStmt>(32i64),
+        inserts: raw list_init::<ScrInsert>(2i64),
         out_secs: raw list_init::<ScrOutSec>(32i64),
         items: raw list_init::<ScrItem>(64i64),
         pats: raw list_init::<ScrPat>(64i64),

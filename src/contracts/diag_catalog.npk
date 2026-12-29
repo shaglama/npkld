@@ -103,6 +103,8 @@ pub fixed int64:SCR_NO_REGION       = SCR + 15i64;
 pub fixed int64:SCR_PHDRS           = SCR + 16i64;
 pub fixed int64:SCR_DISCARD         = SCR + 17i64;
 pub fixed int64:SCR_MISALIGNED      = SCR + 18i64;
+pub fixed int64:SCR_INSERT          = SCR + 19i64;
+pub fixed int64:SCR_INPUT_SECTIONS  = SCR + 20i64;
 
 // Symbol resolution
 pub fixed int64:SYM_DUPLICATE       = SYM + 1i64;  // doc 02 section 1.2: NPKLD-SYM-001
@@ -161,7 +163,8 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
         code == OUT_WRITE || code == OUT_RENAME || code == OUT_MAP_WRITE) {
         pass DiagSeverity.Fatal;
     }
-    if (code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED || code == SYM_BACKREF ||
+    if (code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
+        code == SCR_INPUT_SECTIONS || code == SYM_BACKREF ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK ||
         code == EHF_UNSUPPORTED_AUG || code == EHF_DUP_FDE) {
         pass DiagSeverity.Warning;
@@ -214,6 +217,8 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_PHDRS)           { pass "PHDRS cannot be laid out"; }
     if (code == SCR_DISCARD)         { pass "the output cannot do without a discarded section"; }
     if (code == SCR_MISALIGNED)      { pass "output section is not aligned as its contents need"; }
+    if (code == SCR_INSERT)          { pass "no such output section to INSERT others beside"; }
+    if (code == SCR_INPUT_SECTIONS)  { pass "a script among the inputs adds its sections behind all others, where -T would make it the layout"; }
     if (code == SYM_DUPLICATE)       { pass "duplicate symbol definition"; }
     if (code == SYM_UNDEFINED)       { pass "undefined symbol"; }
     if (code == SYM_COPY_PROTECTED)  { pass "a program cannot take over a protected symbol of a shared library"; }

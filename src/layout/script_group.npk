@@ -14,6 +14,7 @@ use "../resolve/intern.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../input/layout_script.npk".*;
 use "../input/script_lexer.npk".*;
+use "../input/script_order.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/sort.npk".*;
 use "./script_expr.npk".*;
@@ -328,6 +329,7 @@ func:find_anchors = Anchors(Session->:s) never fails {
         if (c == Class.Unloaded) { continue; }
         a.loaded = i;
         if (c == Class.Large) { continue; } // nothing else may stand behind it
+        if (s.script.stmts[i].insert != NONE) { continue; } // nor do others follow what was added to the layout
         a.near = i;
         if (c == Class.ReadOnly) { a.read_only = i; }
         else if (c == Class.Code) { a.code = i; }
@@ -362,15 +364,7 @@ func:orphan_position = int64(Session->:s, Anchors->:a, Class:c) never fails {
     else if (c == Class.Data) { after = raw first_of(a.data, a.contents); }
     else if (c == Class.Zeros) { after = raw first_of(a.zeros, a.near); }
     if (after == NONE || after == a.output) { pass n; } // nothing but assignments behind it
-    int64:at = after + 1i64;
-    while (at < n) decreases n - at {
-        // Symbols that mark the end of the section stay with it.
-        int64:item = s.script.stmts[at].item;
-        if (item == NONE) { break; }
-        if (raw str_eq_lit(s, s.script.items[item].name, ".")) { break; }
-        at = at + 1i64;
-    }
-    pass at;
+    pass raw behind_section(s, after);
 };
 
 // Make statements for the orphans, each where it fits best, in the order that the
@@ -378,7 +372,7 @@ func:orphan_position = int64(Session->:s, Anchors->:a, Class:c) never fails {
 func:insert_orphans = NIL(Session->:s) never fails {
     if (s.opts.mode == LinkMode.Relocatable) {
         for (int64:k in 0i64...s.script.out_secs.count) {
-            if (s.script.out_secs[k].orphan) { drop list_push(@s.script.stmts, ScrStmt{ out: k, item: NONE }); }
+            if (s.script.out_secs[k].orphan) { drop list_push(@s.script.stmts, ScrStmt{ out: k, item: NONE, insert: NONE }); }
         }
         pass NIL;
     }
@@ -399,7 +393,7 @@ func:insert_orphans = NIL(Session->:s) never fails {
     int64:next = 0i64;
     for (int64:i in 0i64...(s.script.stmts.count + 1i64)) {
         while (next < order.count && (order[next].key / 1024u64) == (i =>! uint64)) decreases order.count - next {
-            drop list_push(@stmts, ScrStmt{ out: order[next].val, item: NONE });
+            drop list_push(@stmts, ScrStmt{ out: order[next].val, item: NONE, insert: NONE });
             next = next + 1i64;
         }
         if (i < s.script.stmts.count) { drop list_push(@stmts, s.script.stmts[i]); }

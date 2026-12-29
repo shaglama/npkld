@@ -951,7 +951,6 @@ def unsupported_commands_are_named(t):
     if not t.npkld:
         return
     for text, what in (("SECTIONS { OVERLAY 0x1000 : { .a { *(.a) } } }", "OVERLAY"),
-                       ("SECTIONS { .text : { *(.text) } } INSERT AFTER .data;", "INSERT"),
                        ("VERSION { V1 { global: x; }; }", "VERSION"),
                        ("NOCROSSREFS(.a .b)", "NOCROSSREFS"), ("TARGET(elf32-i386)", "TARGET"),
                        ("STARTUP(a.o)", "STARTUP"),
@@ -1032,12 +1031,108 @@ def inputs_can_be_scripts(t):
     t.refused(r, "NPKLD-SCR-001", "Hello")
 
 
-@case(differs={"bfd": "adds the sections to those of its own script"})
-def input_script_can_lay_out_the_image(t):
-    """SECTIONS in a script among the inputs counts as if it were given with -T."""
-    a = t.obj("a.s", RET + bytes_in(".data", [1], RW))
-    elf = t.elf(t.ld("p", a, t.file("s.ld", "SECTIONS { .all 0x5000 : { *(.text) *(.data) } }")))
-    expect((elf.section(".all")["sh_addr"], elf.content(".all")), (0x5000, b"\xc3\x01"), ".all")
+# Prints what it finds in sections that nobody has heard of. Other scripts say where they go.
+MINE = """
+#include <stdio.h>
+#define IN(name) __attribute__((section(name), used))
+extern char mine_start[], mine_end[], theirs[], _edata[], __bss_start[], _end[];
+int data = 5, zeros[100]; static __thread int tl = 7;
+IN(".mine") int mine[] = {1, 2}; IN(".other") int other = 3; IN(".mine_ro") const volatile int ro = 4;
+IN(".mine_code") __attribute__((noinline)) int code(void){ return zeros[7] + 5; }
+int main(void){
+    mine[0]++; other++; data++; tl++; zeros[7]++;
+    printf("%d %d %d %d %d %d %d\\n", (int)(mine_end - mine_start), mine[0], other, ro, code(), tl, zeros[7]);
+    return 0; }"""
+
+
+@case
+def insert_adds_to_the_usual_layout(t):
+    """INSERT puts sections beside those of the built-in script, and hosted programs run."""
+    a = t.obj("a.c", MINE, "-O1", "-fPIE")
+    s = "-Wl," + script(t, """
+        SECTIONS { .mine : ALIGN(64) { mine_start = .; KEEP(*(.mine)) mine_end = .; } } INSERT AFTER .data;
+        SECTIONS { .mine_ro : { *(.mine_ro) } } INSERT AFTER .rodata;
+        SECTIONS { .mine_code : { *(.mine_code) } } INSERT BEFORE .text;""")
+    for kind in ("-no-pie", "-static", "-pie", "-static-pie"):
+        t.link("p", a, kind, s, "-Wl,--gc-sections,-z,noexecstack")
+        t.prints("p", "8 2 4 4 6 8 1")
+        elf = t.elf("p")
+        at = {n: elf.section(n)["sh_addr"] for n in (".mine_code", ".text", ".rodata", ".mine_ro", ".data", ".mine", ".bss")}
+        order = [".mine_code", ".text", ".rodata", ".mine_ro", ".data", ".mine", ".bss"]
+        if t.linker == "lld":  # whose own layout has the constants in front
+            order = order[2:4] + order[:2] + order[4:]
+        expect(sorted(at, key=at.get), order, f"order with {kind}")
+        expect((at[".mine"] % 64, elf.sym("mine_start")["value"]), (0, at[".mine"]), "where .mine starts")
+    t.link("libm.so", t.obj("m.c", "int data = 1; __attribute__((section(\".mine\"))) int m = 2; extern char mine_start[];"
+                            "int *f(void){ return (int*)mine_start; }", "-fPIC"), "-shared",
+           "-Wl," + script(t, "SECTIONS { .mine : { mine_start = .; *(.mine) } } INSERT AFTER .data;", "lib.ld"))
+    elf = t.elf("libm.so")
+    expect(elf.sym("m")["value"], elf.section(".mine")["sh_addr"], "in a library")
+
+
+@case(differs={"lld": "leaves the symbols where they are, and moves only the sections"})
+def insert_moves_symbols_too(t):
+    """All statements since the last INSERT move, and end up behind what marks the end of the section."""
+    a = t.obj("a.s", RET + "".join(bytes_in(n, [1], RW) for n in (".data", ".one", ".two", ".rest")))
+    s = script(t, """
+        SECTIONS { before = .; .one : { *(.one) } after = .; } INSERT AFTER .data;
+        SECTIONS { .two : { *(.two) } } INSERT AFTER .one;""")
+    names = "data_end", "before", "after", "last"
+    for rest, values, places in (
+            (".rest : { *(.rest) }", [1, 1, 2, 16], [0, 1, 2, 16]),
+            # With no section behind it, all that follows belongs to .data.
+            ("/DISCARD/ : { *(.rest) } .rest : { } x = 1;", [1, 1, 2, 16], [0, 1, 2]),
+            ("", [1, 16, 17, 16], [0, 1, 16, 17])):
+        base = t.file("base.ld", """SECTIONS { . = 0x10000; .text : { *(.text) } . = 0x20000;
+            .data : { *(.data) } data_end = .; . = ALIGN(16); last = .; %s }""" % rest)
+        # GNU ld needs the script with INSERT first, as it takes everything in front of it.
+        elf = t.elf(t.ld("p", a, s, "-T", base))
+        expect([elf.sym(n)["value"] - 0x20000 for n in names], values, f"symbols in front of {rest!r}")
+        expect([sh["sh_addr"] - 0x20000 for sh in elf.shdrs if sh["name"] in (".data", ".one", ".two", ".rest")],
+               places, f"sections in front of {rest!r}")
+
+
+@case
+def insert_leaves_other_sections_alone(t):
+    """What no script mentions stays with its kind, wherever INSERT put something of that kind."""
+    a = t.obj("a.s", RET + bytes_in(".data", [1], RW) + bytes_in(".one", [2], RW) + bytes_in(".two", [3], RW)
+              + section(".bss", " .zero 8", BSS))
+    elf = t.elf(t.ld("p", a, script(t, "SECTIONS { .one : { *(.one) } } INSERT AFTER .bss;")))
+    order = sorted((".data", ".two", ".bss", ".one"), key=lambda n: elf.section(n)["sh_addr"])
+    expect(order, [".data", ".two", ".bss", ".one"], "order")
+
+
+@case
+def insert_needs_its_section(t):
+    """A section to stand beside has to be there. In an object, places don't matter."""
+    a = t.obj("a.s", RET + bytes_in(".one", [2], RW))
+    t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS { .one : { *(.one) } }\nINSERT AFTER .nowhere;")),
+              "NPKLD-SCR-019", "line 2: .nowhere")
+    t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS { .one : { *(.one) } } INSERT .data;")), "NPKLD-SCR-002", "AFTER or BEFORE")
+    t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS { .one : { *(.one) } } INSERT AFTER")), "NPKLD-SCR-002", "INSERT")
+    if t.linker != "bfd":  # looks for it all the same
+        elf = t.elf(t.ld("r.o", "-r", a, script(t, "SECTIONS { .new : { *(.one) } } INSERT AFTER .nowhere;" if t.npkld else
+                                                "SECTIONS { .new : { *(.one) } } INSERT AFTER .text;")))
+        expect(elf.content(".new"), b"\x02", "in an object")
+
+
+@case(differs={"lld": "takes it for the whole layout"})
+def input_script_adds_sections(t):
+    """SECTIONS in a script among the inputs come behind all others, with a question whether that's meant."""
+    a = t.obj("a.c", MINE, "-O1", "-fPIE")
+    s = t.file("add.ld", "SECTIONS { .mine : { mine_start = .; *(.mine) mine_end = .; } }")
+    for kind in ("-no-pie", "-static", "-pie", "-static-pie"):
+        r = t.cc_link("p", a, kind, s)
+        expect_in("NPKLD-SCR-020" if t.npkld else "did you forget -T?", r.err, "warning")
+        t.prints("p", "8 2 4 4 6 8 1")
+        elf = t.elf("p")
+        loaded = [sh for sh in elf.shdrs if sh["sh_flags"] & SHF_ALLOC and sh["sh_size"]]
+        expect(max(loaded, key=lambda sh: sh["sh_addr"])["name"], ".mine", f"last section with {kind}")
+    b = t.obj("b.s", RET + bytes_in(".data", [1], RW) + bytes_in(".one", [2], RW))
+    elf = t.elf(t.ld("p", b, t.file("one.ld", "SECTIONS { .one : { *(.one) } }"),
+                     script(t, "SECTIONS { . = 0x5000; .all : { *(.text) *(.data) } }")))
+    expect([(elf.section(n)["sh_addr"], elf.content(n)) for n in (".all", ".one")],
+           [(0x5000, b"\xc3\x01"), (0x5002, b"\x02")], "behind those of -T")
 
 
 @case

@@ -206,9 +206,10 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |
+| `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, and where each `--defsym` stands |
 | `src/input/layout_script.npk` | scripts given with `-T` |
 | `src/input/script_lexer.npk` | the words of both |
-| `src/input/default_script.npk` | the built-in script for `-Ttext` and the like |
+| `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts, dynamic lists, and their patterns |
 
 ### `resolve`: names, and what is kept

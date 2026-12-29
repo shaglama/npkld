@@ -99,7 +99,7 @@ A file that's neither ELF nor an archive is read as a script; if its first word 
 
 ### 3.1 Among the inputs
 
-`GROUP` and `INPUT` name files that are read in the place of the script: by path, or with `-lname` and `-l:file` through the search path. A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is looked for beside the script, then in the `-L` directories, then from the current directory. Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that. Any other statement counts as if it stood in a `-T` script.
+`GROUP` and `INPUT` name files that are read in the place of the script: by path, or with `-lname` and `-l:file` through the search path. A path that begins with `/` is tried under `--sysroot` first if the script itself is under it, then as it stands. A relative one is looked for beside the script, then in the `-L` directories, then from the current directory. Scripts may name scripts to a depth of 16, which is `npkld`'s own limit; a script that names itself is reported as that. Any other statement counts as if it stood in a `-T` script, except that `SECTIONS` only adds to the layout (§3.2).
 
 Two real ones from Ubuntu 24.04 are fixtures:
 
@@ -116,6 +116,14 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 ### 3.2 With `-T`
 
 **Several scripts** are one, in the order of the command line. A `--defsym` that only a script can express, or whose symbol a script assigns outside of `PROVIDE`, is an assignment at its place among the `-T` files, so the last one counts. What `npkld` doesn't know is refused by name (`NPKLD-SCR-003`), and so is `PHDRS` without `SECTIONS`.
+
+**Order of the statements** (`src/input/script_order.npk`). A layout consists of the statements of the scripts that have `SECTIONS`. Two things only add to one: statements that `INSERT` moves, which are all since the last `INSERT` or the start of the script, and the `SECTIONS` of a script among the inputs, which come last and lead to `NPKLD-SCR-020`. If nothing else is there, they add to the built-in script (§3.4).
+
+- `BEFORE` is the place in front of the section's own description. `AFTER` is behind the symbols that are assigned after it, but in front of an assignment to `.`. If no section follows at all, it's the end.
+- The `INSERT`s are carried out in their order, so a later one can name a section that an earlier one moved. One that names no section is `NPKLD-SCR-019`.
+- Patterns are tried in the order in which the scripts were read, not in the one in which the sections stand. So those of `INSERT` come before the built-in ones.
+- Orphans look for a place among the sections of the layout itself, not among those that were added.
+- With `-r` all of this is ignored.
 
 **Rounds.** The statements are gone through from top to bottom, again and again until no address, no size and no symbol changes: at most 16 times, or it's `NPKLD-SCR-013`. One more round then reports what's wrong, and notes the data and the gaps that go into the file.
 
@@ -161,7 +169,7 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 ### 3.4 Options that place sections
 
-`-Ttext`, `-Tdata`, `-Tbss` and `--section-start=NAME=ADDRESS` give an output section an address. If a script asks for it with `SEGMENT_START`, it gets it there; otherwise the section's description gets it. Without a script that has `SECTIONS` there is a built-in one (`src/input/default_script.npk`) in the order of GNU `ld`'s, as the standard layout has the constants in front of the code. Large data comes last: `.lbss` behind `.bss`, then `.lrodata` and `.ldata` on pages of their own. In a pattern, `COMMON` takes ordinary common symbols and `LARGE_COMMON` the others. A section that nothing describes becomes an orphan with this address, at the end.
+`-Ttext`, `-Tdata`, `-Tbss` and `--section-start=NAME=ADDRESS` give an output section an address. If a script asks for it with `SEGMENT_START`, it gets it there; otherwise the section's description gets it. Without a script that has `SECTIONS` there is a built-in one (`src/input/default_script.npk`), which `INSERT` uses too. It has the order of GNU `ld`'s, as the standard layout has the constants in front of the code. Large data comes last: `.lbss` behind `.bss`, then `.lrodata` and `.ldata` on pages of their own. In a pattern, `COMMON` takes ordinary common symbols and `LARGE_COMMON` the others. A section that nothing describes becomes an orphan with this address, at the end.
 
 For the headers of the file, the built-in script leaves room in front of the lowest section. If there's none, they get a page of their own below, but not below 0x10000, where Linux maps nothing. Then they go in front of the first load that has room.
 

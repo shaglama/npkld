@@ -665,7 +665,7 @@ func:read_out_sec = NIL(Session->:s, string:src, Lex->:lx, string:name, int64:de
     drop read_destination(s, src, lx, @o);
     if (o.at_expr != NONE && o.load_region.i > 0i64) { drop syntax(s, lx, "both AT(...) and AT>region"); }
     s.script.out_secs[number] = o;
-    drop list_push(@s.script.stmts, ScrStmt{ out: number, item: NONE });
+    drop list_push(@s.script.stmts, ScrStmt{ out: number, item: NONE, insert: NONE });
     pass NIL;
 };
 
@@ -819,11 +819,28 @@ func:read_inputs = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_
     pass NIL;
 };
 
+// INSERT AFTER section, or BEFORE: all statements of this script so far go there, into the
+// layout of another script or the built-in one.
+func:read_insert = NIL(Session->:s, string:src, Lex->:lx) never fails {
+    bool:behind = raw accept_word(src, lx, "AFTER");
+    if (!behind && !(raw accept_word(src, lx, "BEFORE"))) { drop syntax(s, lx, "expected AFTER or BEFORE behind INSERT"); }
+    string:section = raw next_word(src, lx, false);
+    if (section.len == 0i64) { drop syntax(s, lx, "expected the name of an output section behind INSERT"); }
+    int64:number = s.script.inserts.count;
+    drop list_push(@s.script.inserts, ScrInsert{
+        beside: raw intern_str(s, section), behind: behind, file: lx.file, line: lx.line
+    });
+    for (int64:i in s.script.open_from...s.script.stmts.count) { s.script.stmts[i].insert = number; }
+    s.script.open_from = s.script.stmts.count;
+    s.script.open_sections = false;
+    pass NIL;
+};
+
 // A command at the top of the script. False if `word` isn't one.
 func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { drop lex_fail(s, lx, SCR_DEPTH, word); pass true; }
     if (raw str_eq(word, "SECTIONS")) {
-        s.script.has_sections = true;
+        s.script.open_sections = true;
         discard(raw expect(s, src, lx, 123u8, "behind SECTIONS"));
         drop read_statements(s, src, lx, Level.InSections, NONE, true, depth - 1i64);
         pass true;
@@ -878,6 +895,7 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
         }
         pass true;
     }
+    if (raw str_eq(word, "INSERT")) { drop read_insert(s, src, lx); pass true; }
     if (raw str_eq(word, "LD_FEATURE")) { discard(raw bracketed_name(s, src, lx, word)); pass true; }
     pass raw str_eq(word, "FORCE_COMMON_ALLOCATION");
 };
@@ -913,7 +931,7 @@ func:read_shared = bool(Session->:s, string:src, Lex->:lx, string:word) never fa
         pass true;
     }
     int64:item = raw read_common(s, src, lx, word);
-    if (item != NONE) { drop list_push(@s.script.stmts, ScrStmt{ out: NONE, item: item }); }
+    if (item != NONE) { drop list_push(@s.script.stmts, ScrStmt{ out: NONE, item: item, insert: NONE }); }
     pass item != NONE || lx.bad;
 };
 
@@ -958,7 +976,7 @@ func:read_statements = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64
         if (level == Level.InMemory) { drop read_region(s, src, lx, word); continue; }
         if (level == Level.InPhdrs) { drop read_header(s, src, lx, word); continue; }
         if (!quoted && raw read_shared(s, src, lx, word)) { continue; }
-        if (raw str_eq(word, "OVERLAY") || raw str_eq(word, "INSERT")) {
+        if (raw str_eq(word, "OVERLAY")) {
             drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
             continue;
         }
@@ -967,14 +985,23 @@ func:read_statements = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64
     pass NIL;
 };
 
+// Get ready for the next script.
+pub func:begin_script = NIL(Session->:s) never fails {
+    s.script.open_sections = false;
+    s.script.open_from = s.script.stmts.count;
+    pass NIL;
+};
+
 // Read the script into Session.script. False after an error.
 pub func:parse_layout_script = bool(Session->:s, string:path, string:text) never fails {
     StrId:id = raw intern_str(s, path);
     Lex:lx = raw lex_new(id, text.len);
+    drop begin_script(s);
     drop list_push(@s.script_stack, id);
     drop read_statements(s, text, @lx, Level.Top, NONE, false, 48i64);
     discard(raw list_pop(@s.script_stack));
     s.script.given = true;
+    if (s.script.open_sections) { s.script.has_sections = true; }
     pass !lx.bad;
 };
 

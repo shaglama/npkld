@@ -91,7 +91,8 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - `EXCLUDE_FILE` in front of one pattern counts for this one only. ld.lld applies it to all behind it.
 - `.` works in `BYTE()` and its like, and `ALIGNOF(NEXT_SECTION)` is known.
 - A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
-- A script among the inputs that has `SECTIONS` lays out the image. GNU ld adds its sections to those of its own script.
+- The `SECTIONS` of a script among the inputs only add to the layout, with a warning, as one may have forgotten `-T`. ld.lld takes them for all of the layout.
+- `INSERT` moves assignments along with the sections. ld.lld leaves them where they are, so that they get other values.
 
 Where npkld isn't like GNU ld:
 
@@ -100,6 +101,7 @@ Where npkld isn't like GNU ld:
 - If there is no room for the headers in front of the first section, they aren't in memory. GNU ld adds a page for them. ld.lld never moves them away from the start of the image, even if `-Ttext` puts a section there.
 - `__start_` and `__stop_` work for the names of output sections, as with ld.lld.
 - Names in the script's expressions are looked up in archives, as with ld.lld.
+- `INSERT` may stand in any of several scripts, and in one among the inputs. For GNU ld its script has to be the first.
 - `-Ttext=0x401000` works although the image starts at 0x400000. In GNU ld's script, stubs already stand there.
 - A flat image has just the bytes from the lowest to the highest load address. GNU ld rounds to pages between sections of its own script; ld.lld counts sections without contents for the lowest address.
 

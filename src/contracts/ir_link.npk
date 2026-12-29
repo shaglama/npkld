@@ -735,6 +735,17 @@ pub struct:ScrOutSec = {
 pub struct:ScrStmt = {
     int64:out;           // in Script.out_secs, or -1
     int64:item;          // in Script.items, or -1
+    int64:insert;        // in Script.inserts: what moves it elsewhere. -1 for the layout itself,
+                         // -2 for what a script among the inputs adds to it
+};
+
+// INSERT AFTER section, or INSERT BEFORE section
+#[derive(Copy)]
+pub struct:ScrInsert = {
+    StrId:beside;        // the output section
+    bool:behind;         // AFTER
+    StrId:file;          // where it stands
+    int64:line;
 };
 
 // A symbol that the script assigns to.

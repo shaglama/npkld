@@ -136,6 +136,8 @@ The details begin with the number of the line.
 | `NPKLD-SCR-016` | Error | PHDRS cannot be laid out | The headers in the script contradict the sections, for instance if they have no room in front of them. |
 | `NPKLD-SCR-017` | Error | the output cannot do without a discarded section | `/DISCARD/` took a section of npkld's own to which code refers. |
 | `NPKLD-SCR-018` | Warning | output section is not aligned as its contents need | The script gives an address that isn't aligned. Add `ALIGN`. |
+| `NPKLD-SCR-019` | Error | no such output section to INSERT others beside | `INSERT AFTER` or `INSERT BEFORE` names a section that neither the other scripts nor the [built-in one](LINKER-SCRIPTS.md#the-built-in-script) have. |
+| `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
 
 ### Symbols
 

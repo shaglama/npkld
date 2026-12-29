@@ -1,0 +1,137 @@
+// The order in which the statements of all scripts stand: those of the -T files with each
+// --defsym at its place among them, then the built-in layout if one is needed, then those
+// of scripts among the inputs. INSERT moves the statements in front of it to a section of
+// another script (plan doc 01 section 3.2).
+
+mod:script_order;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+use "./script_lexer.npk".*;
+use "./layout_script.npk".*;
+use "./default_script.npk".*;
+
+fixed int64:NONE  = -1i64;
+fixed int64:ADDED = -2i64;         // ScrStmt.insert for the sections of a script among the inputs
+
+// --- symbols of the command line ---------------------------------------------
+
+// Whether a script assigns this symbol, and not only if nothing else defines it.
+func:is_assigned = bool(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.script.items.count) {
+        ScrItem:it = s.script.items[i];
+        if (it.kind == ScrItemKind.ItemAssign && !it.provide && it.name.i == name.i) { pass true; }
+    }
+    pass false;
+};
+
+// A --defsym that only a script can express, or whose symbol a script assigns too, is an
+// assignment at its place among the scripts: the last one counts. `starts` tells where the
+// statements of each script begin.
+pub func:place_defsyms = bool(Session->:s, List<int64>->:starts) never fails {
+    List<DefSym>:others = raw list_init::<DefSym>(s.opts.defsyms.count + 1i64);
+    List<ScrStmt>:own = raw list_init::<ScrStmt>(4i64);
+    int64:placed = 0i64;
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        DefSym:d = s.opts.defsyms[i];
+        if (!d.is_text && !(raw is_assigned(s, d.name))) { drop list_push(@others, d); continue; }
+        int64:end_before = s.script.stmts.count;
+        string:text = raw str_copy(raw str_text(s, d.text));
+        if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
+        drop list_clear(@own);
+        for (int64:k in end_before...s.script.stmts.count) { drop list_push(@own, s.script.stmts[k]); }
+        drop list_truncate(@s.script.stmts, end_before);
+        for (int64:k in 0i64...own.count) {
+            drop list_insert(@s.script.stmts, (<-starts)[d.pos] + placed, own[k]);
+            placed = placed + 1i64;
+        }
+    }
+    s.opts.defsyms = move(others);
+    pass true;
+};
+
+// --- the built-in layout -----------------------------------------------------
+
+// Read the built-in script. It goes behind the scripts of the command line and in front of
+// those among the inputs, whose sections come last.
+func:take_built_in = bool(Session->:s) never fails {
+    int64:before = s.script.stmts.count;
+    string:text = raw default_script(s);
+    if (!(raw parse_layout_script(s, "<built-in script>", text))) { pass false; }
+    s.script.built_in = true;
+    int64:all = s.script.stmts.count;
+    List<ScrStmt>:stmts = raw list_init::<ScrStmt>(all + 1i64);
+    for (int64:i in 0i64...s.script.from_inputs) { drop list_push(@stmts, s.script.stmts[i]); }
+    for (int64:i in before...all) { drop list_push(@stmts, s.script.stmts[i]); }
+    for (int64:i in s.script.from_inputs...before) { drop list_push(@stmts, s.script.stmts[i]); }
+    s.script.stmts = move(stmts);
+    pass true;
+};
+
+// --- INSERT ------------------------------------------------------------------
+
+// Where another section goes behind the one of statement number `at`. Symbols that mark its end
+// stay with it, and so does all that follows if that's no section.
+pub func:behind_section = int64(Session->:s, int64:at) never fails {
+    int64:place = NONE;
+    for (int64:i in (at + 1i64)...s.script.stmts.count) {
+        ScrStmt:st = s.script.stmts[i];
+        bool:is_mark = st.item != NONE && st.insert == s.script.stmts[at].insert &&
+                       !(raw str_eq_lit(s, s.script.items[st.item].name, "."));
+        if (place == NONE && !is_mark) { place = i; }
+        if (st.out != NONE) { pass place; }
+    }
+    pass s.script.stmts.count;
+};
+
+// The statement in front of which INSERT number `n` puts its own, or NONE if there is no such
+// section. What a later INSERT is about hasn't found its place yet.
+func:insertion_point = int64(Session->:s, int64:n) never fails {
+    ScrInsert:to = s.script.inserts[n];
+    for (int64:i in 0i64...s.script.stmts.count) {
+        int64:k = s.script.stmts[i].out;
+        if (k == NONE || s.script.stmts[i].insert >= n || s.script.out_secs[k].name.i != to.beside.i) { continue; }
+        pass is (to.behind) : (raw behind_section(s, i)) : i;
+    }
+    pass NONE;
+};
+
+func:move_inserted = bool(Session->:s) never fails {
+    for (int64:n in 0i64...s.script.inserts.count) {
+        int64:to = raw insertion_point(s, n);
+        if (to == NONE) {
+            ScrInsert:wrong = s.script.inserts[n];
+            string:text = raw at_line(wrong.line, raw str_text(s, wrong.beside));
+            discard(raw diag_record(s, SCR_INSERT, text, raw script_place(wrong.file)));
+            pass false;
+        }
+        int64:all = s.script.stmts.count;
+        List<ScrStmt>:stmts = raw list_init::<ScrStmt>(all + 1i64);
+        for (int64:i in 0i64...(all + 1i64)) {
+            for (int64:k in 0i64...(is (i == to) : all : 0i64)) {
+                if (s.script.stmts[k].insert == n) { drop list_push(@stmts, s.script.stmts[k]); }
+            }
+            if (i < all && s.script.stmts[i].insert != n) { drop list_push(@stmts, s.script.stmts[i]); }
+        }
+        s.script.stmts = move(stmts);
+    }
+    pass true;
+};
+
+// Put all statements in order, when all scripts have been read. False after an error.
+pub func:order_statements = bool(Session->:s) never fails {
+    // In an object no section has an address, and none stands beside another.
+    if (s.opts.mode == LinkMode.Relocatable) { pass true; }
+    bool:adds = s.opts.section_starts.count > 0i64 || s.script.inserts.count > 0i64 || s.script.adds_sections;
+    for (int64:i in s.script.from_inputs...s.script.stmts.count) {
+        if (s.script.stmts[i].insert == NONE) { s.script.stmts[i].insert = ADDED; }
+    }
+    if (adds && !s.script.has_sections && !(raw take_built_in(s))) { pass false; }
+    drop apply_section_starts(s);
+    pass raw move_inserted(s);
+};

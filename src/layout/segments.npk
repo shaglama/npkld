@@ -60,7 +60,7 @@ func:file_place = Place(Session->:s, FileId:file, StrId:section) never fails {
     pass p;
 };
 
-func:check_stack_notes = NIL(Session->:s) never fails {
+pub func:check_stack_notes = NIL(Session->:s) never fails {
     if (s.opts.execstack || !s.opts.warn_execstack) { pass NIL; }
     for (int64:i in 0i64...s.files.count) {
         InputFile->:f = @s.files[i];
@@ -75,7 +75,7 @@ func:check_stack_notes = NIL(Session->:s) never fails {
 
 // Constructors in .ctors run in another order than those in .init_array, so
 // moving them there would be wrong.
-func:check_old_constructors = bool(Session->:s) never fails {
+pub func:check_old_constructors = bool(Session->:s) never fails {
     bool:ok = true;
     for (int64:i in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[i];

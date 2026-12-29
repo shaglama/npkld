@@ -693,8 +693,9 @@ var: .quad 1
 def old_constructors(t):
     """.ctors isn't supported unless it is empty."""
     a = t.obj("a.s", '.globl main\nmain: ret\n.section .ctors,"aw"\n.quad main\n')
-    r = refuses(t, "NPKLD-LAY-001", a, "-e", "main")
-    expect_in(".ctors", r.err)
+    for args in ((), ("-Ttext=0x10000",)):
+        r = refuses(t, "NPKLD-LAY-001", a, "-e", "main", *args)
+        expect_in(".ctors", r.err)
 
 
 @case(differs={"lld": "writes it", "bfd": "writes it"})

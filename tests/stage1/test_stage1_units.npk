@@ -164,7 +164,7 @@ func:check_at06 = int32() never fails {
         if (!s.script.has_sections || !s.script.pats[0i64].keep || s.script.pats[1i64].keep) { pass 71i32; }
     }
     // What isn't supported is refused by name.
-    string[7]:refused = [ "SECTIONS { OVERLAY : { .a { *(.a) } } }", "SECTIONS { .a : { *(.a) } } INSERT AFTER .text;",
+    string[7]:refused = [ "SECTIONS { OVERLAY : { .a { *(.a) } } }", "NOCROSSREFS_TO(.a .b)",
                           "VERSION { V1 { *; }; }", "NOCROSSREFS(.a .b)", "TARGET(elf64-x86-64)", "STARTUP(a.o)",
                           "SECTIONS { .a : { ASCIZ \"text\" } }" ];
     for (int64:i in 0i64...7i64) {

@@ -40,12 +40,14 @@ func:read_files = NIL(Session->:s, string:src, Lex->:lx, string:whose, bool:as_n
 };
 
 // List the files that the script at `path` stands for, which are read in its place.
-// Everything else in it adds to Session.script, as if it had been given with -T.
-// False after an error, and for text that isn't a script.
+// Everything else in it adds to Session.script, as if it had been given with -T. Only its
+// SECTIONS don't lay out the image, but add to what does. False after an error, and for
+// text that isn't a script.
 pub func:parse_implicit_script = bool(Session->:s, string:path, string:src, bool:as_needed,
                                       List<ImplicitItem>->:out) never fails {
     Lex:lx = raw lex_new(raw intern_str(s, path), src.len);
     bool:is_script = false;
+    drop begin_script(s);
     while (!lx.bad) unbounded {
         string:word = raw next_word(src, @lx, false);
         if (word.len == 0i64) { break; }
@@ -60,6 +62,10 @@ pub func:parse_implicit_script = bool(Session->:s, string:path, string:src, bool
     }
     if (!is_script && !lx.bad) { drop lex_fail(s, @lx, SCR_UNKNOWN_FILE, "nothing in it"); }
     if (s.script.stmts.count > 0i64) { s.script.given = true; }
+    if (s.script.open_sections && !lx.bad) {
+        s.script.adds_sections = true;
+        discard(raw diag_record(s, SCR_INPUT_SECTIONS, "", raw script_place(lx.file)));
+    }
     pass !lx.bad;
 };
 

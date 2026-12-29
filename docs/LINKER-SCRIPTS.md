@@ -4,6 +4,7 @@ npkld understands the language of GNU ld's linker scripts, including the default
 
 - [How a script comes in](#how-a-script-comes-in)
 - [An example](#an-example)
+- [Adding to the usual layout](#adding-to-the-usual-layout)
 - [Commands](#commands)
 - [Output sections](#output-sections)
 - [Which input sections go where](#which-input-sections-go-where)
@@ -18,7 +19,7 @@ npkld understands the language of GNU ld's linker scripts, including the default
 ## How a script comes in
 
 - **`-T FILE`**. The option may be given several times, for instance once for the memory and once for the sections. All scripts count as one.
-- **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it.
+- **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it, but `SECTIONS` only [adds to the layout](#adding-to-the-usual-layout).
 - **`--defsym=NAME=EXPRESSION`** is an assignment at its place on the command line. Behind a `-T` it replaces what the script says about this symbol; in front of it, the script has the last word.
 - **`-Ttext`, `-Tdata`, `-Tbss` and `--section-start`** use a [built-in script](#the-built-in-script) if no other has `SECTIONS`.
 
@@ -67,6 +68,29 @@ SECTIONS {
 
 `npkld -T rom.ld --oformat=binary -o rom.bin *.o` writes the bytes for the ROM, and `--print-memory-usage` says how full the regions are.
 
+## Adding to the usual layout
+
+A script with `SECTIONS` replaces the whole layout. If a program only needs one more section in a certain place, `INSERT` puts it there and leaves the rest as it is:
+
+```ld
+SECTIONS {
+    .plugins : ALIGN(64) {
+        plugins_start = .;
+        KEEP(*(.plugins))
+        plugins_end = .;
+    }
+}
+INSERT AFTER .data;
+```
+
+`gcc main.o -Wl,-T,plugins.ld` links an ordinary program, with `.plugins` behind `.data`. `INSERT AFTER section` and `INSERT BEFORE section` move all statements of the script since the last `INSERT`, assignments included. The other sections come from a second script with `SECTIONS`, if there is one, or else from the [built-in script](#the-built-in-script), which has all the usual names. A name that is in neither is an error (`NPKLD-SCR-019`).
+
+- The input sections that the script names go where it says, even if the other layout would take them too.
+- `AFTER` leaves the symbols that mark the end of a section with it. `_edata` and `__bss_start` count what stands behind `.data`.
+- In an object made with `-r`, places have no meaning, and `INSERT` has no effect.
+
+The `SECTIONS` of a script *among the inputs*, without `-T`, are added behind all others, `.bss` included. This is of use for very large data that must not stand between code and its variables. As it may also be a forgotten `-T`, there is a warning (`NPKLD-SCR-020`).
+
 ## Commands
 
 These stand outside of all braces:
@@ -74,6 +98,7 @@ These stand outside of all braces:
 | Command | Meaning |
 |---|---|
 | `SECTIONS { ... }` | The output sections, in their order. It may occur several times. |
+| `INSERT AFTER section`, `INSERT BEFORE section` | Move all statements so far [into another layout](#adding-to-the-usual-layout). |
 | `MEMORY { ... }` | [Regions of memory](#memory-regions-and-load-addresses). |
 | `REGION_ALIAS(name, region)` | Another name for a region. |
 | `PHDRS { ... }` | [Program headers](#program-headers). |
@@ -236,10 +261,10 @@ This works with a script, with `-Ttext=0x7c00` for a boot sector, and with neith
 
 ## The built-in script
 
-`-Ttext` and its like can't use npkld's normal layout, in which constants come before the code. They use a script in the order of GNU ld's: headers and tables for the loader, code, constants, thread-local data, arrays of constructors, relocated data, data, data without contents, and the large data of the medium code model. Only `.text` is the first section with code, so that `-Ttext=0x401000` doesn't collide with stubs in front of it.
+`-Ttext` and its like can't use npkld's normal layout, in which constants come before the code, and `INSERT` needs a script to insert into. They use a script in the order of GNU ld's: headers and tables for the loader, code, constants, thread-local data, arrays of constructors, relocated data, data, data without contents, and the large data of the medium code model. Only `.text` is the first section with code, so that `-Ttext=0x401000` doesn't collide with stubs in front of it.
 
 If the options leave no room for the headers in front of the sections, or put a section below the usual address, the headers get a page of their own below everything else, but not below 0x10000, where Linux maps nothing.
 
 ## Not supported
 
-These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `INSERT`, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `INPUT_SECTION_FLAGS`, `ASCIZ`, `ASCII`, `REVERSE`, `SPECIAL`, and `SORT` for names of files. Version scripts are given with `--version-script`.
+These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `INPUT_SECTION_FLAGS`, `ASCIZ`, `ASCII`, `REVERSE`, `SPECIAL`, and `SORT` for names of files. Version scripts are given with `--version-script`.

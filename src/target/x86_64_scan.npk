@@ -387,9 +387,9 @@ func:allow_relaxing = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Scan relocations first, first + 1, ... of a section, as far as they lie in
-// the bytes [lo, hi).
-func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:lo, uint64:hi) never fails {
+// Scan `count` relocations of a section from number `first` on, as far as they lie in the
+// bytes `lo` to `last`.
+func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:lo, uint64:last) never fails {
     InputSec:here = s.input_secs[id.i - 1i64];
     InputSec->:sec = @here;
     Scan:m = Scan{
@@ -402,7 +402,7 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
     bool:ok = true;
     for (int64:ri in first...(first + count)) {
         uint64:off = raw reloc_offset(s, sec, ri);
-        if (off < lo || off >= hi) { continue; }
+        if (off < lo || off > last) { continue; }
         if (!(raw scan_reloc(s, m, sec, ri))) { ok = false; }
     }
     pass ok;
@@ -423,12 +423,12 @@ pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
     for (int64:i in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[i];
         if (!c.live || s.input_secs[c.sec.i - 1i64].body != SecBody.Records) { continue; }
-        if (!(raw scan_range(s, c.sec, c.first_rel, c.rel_count, c.offset, c.offset + c.length))) { ok = false; }
+        if (!(raw scan_range(s, c.sec, c.first_rel, c.rel_count, c.offset, c.offset + (c.length - 1u64)))) { ok = false; }
     }
     for (int64:i in 0i64...s.eh_fdes.len) {
         EhFde:f = s.eh_fdes[i];
         if (!f.live || s.input_secs[f.sec.i - 1i64].body != SecBody.Records) { continue; }
-        if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + f.length))) { ok = false; }
+        if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + (f.length - 1u64)))) { ok = false; }
     }
     drop report_undefined(s);
     drop forgive_undefined(s);

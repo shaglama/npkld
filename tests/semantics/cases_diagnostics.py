@@ -341,8 +341,9 @@ def damaged_relocation_table(t):
 def relocation_out_of_bounds(t):
     """A relocation behind the end of its section."""
     a = t.obj("a.c", CALL)
-    b = damage(t, a, ".rela.text", at=0, value=0x100000, fmt="<Q")
-    refuses(t, "NPKLD-REL-006", b, "-e", "main", "--unresolved-symbols=ignore-all")
+    for place in (0x100000,) if t.linker == "lld" else (0x100000, 2**64 - 1):  # ld.lld writes in front of the section
+        b = damage(t, a, ".rela.text", at=0, value=place, fmt="<Q")
+        refuses(t, "NPKLD-REL-006", b, "-e", "main", "--unresolved-symbols=ignore-all")
 
 
 @case

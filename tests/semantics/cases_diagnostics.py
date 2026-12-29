@@ -94,8 +94,24 @@ def unsupported_option(t):
 @case
 def missing_input_file(t):
     """An input file that isn't there."""
-    r = refuses(t, "NPKLD-CLI-004", "nowhere.o")
+    r = refuses(t, "NPKLD-CLI-004", "nowhere.o", also="nowhere.o: no such file or directory")
     expect_in("nowhere.o", r.err)
+
+
+@case
+def input_is_a_directory(t):
+    """A directory where an object should be."""
+    (t.dir / "dir").mkdir()
+    refuses(t, "NPKLD-CLI-004", "dir", also="dir: is a directory")
+
+
+@case
+def input_not_allowed(t):
+    """An input that the user may not read."""
+    t.obj("a.c", MAIN)
+    (t.dir / "a.o").chmod(0)
+    if os.geteuid() != 0:  # root may read everything
+        refuses(t, "NPKLD-CLI-004", "a.o", "-e", "main", also="a.o: permission denied")
 
 
 @case
@@ -120,7 +136,8 @@ def shared_and_pie(t):
 @case
 def output_in_missing_directory(t):
     """The output can't be written: exit code 2, not 1."""
-    r = refuses(t, "NPKLD-OUT-001", t.obj("a.c", MAIN), "-e", "main", "-o", "nowhere/out")
+    r = refuses(t, "NPKLD-OUT-001", t.obj("a.c", MAIN), "-e", "main", "-o", "nowhere/out",
+                also="nowhere/out: no such file or directory")
     if t.npkld:
         expect(r.rc, 2, "exit code")
 
@@ -129,8 +146,25 @@ def output_in_missing_directory(t):
 def output_is_a_directory(t):
     """The output can't replace a directory."""
     (t.dir / "dir").mkdir()
-    refuses(t, "NPKLD-OUT-002", t.obj("a.c", MAIN), "-e", "main", "-o", "dir")
+    refuses(t, "NPKLD-OUT-002", t.obj("a.c", MAIN), "-e", "main", "-o", "dir", also="dir: is a directory")
     expect(sorted(p.name for p in t.dir.iterdir() if "tmp" in p.name), [], "files left behind")
+
+
+@case
+def output_in_protected_directory(t):
+    """The output's directory may not be written to."""
+    t.obj("a.c", MAIN)
+    (t.dir / "dir").mkdir()
+    (t.dir / "dir").chmod(0o555)
+    if os.geteuid() != 0:
+        refuses(t, "NPKLD-OUT-001", "a.o", "-e", "main", "-o", "dir/out", also="its directory isn't writable")
+
+
+@case
+def output_without_room(t):
+    """The disk is full: the message says how far it got."""
+    refuses(t, "NPKLD-OUT-001", t.obj("a.c", MAIN), "-e", "main", "-o", "/dev/full",
+            also="/dev/full: only 0 of ")
 
 
 @case(differs={"bfd": "links all the same"})

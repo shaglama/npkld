@@ -11,7 +11,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
-use "../driver/search_paths.npk".*;
+use "../io/paths.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/reloc_view.npk".*;
 use "../input/version_script.npk".*;

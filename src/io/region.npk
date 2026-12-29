@@ -120,8 +120,9 @@ pub func:region_grow = bool(Region->:r, int64:n) never fails {
 };
 
 // Load all of descriptor `file` behind what is there, after an unmapped guard
-// page. Returns the offset of its first byte, or -1. A regular file is mapped;
-// anything that can't be (a pipe, /dev/null) is read.
+// page. Returns the offset of its first byte, -1 when there is no room for it, or -2 when
+// it can't be read. A regular file is mapped; anything that can't be (a pipe, /dev/null)
+// is read.
 pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never fails {
     int64:off = r.mapped + REGION_PAGE;
     if (off >= r.cap) { pass 0i64 - 1i64; }
@@ -141,7 +142,7 @@ pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never f
             }
         }
         Result<int64>:r0 = sys(raw NR_LSEEK(), file, 0i64, 0i64);
-        if (r0.is_error) { pass 0i64 - 1i64; }
+        if (r0.is_error) { pass 0i64 - 2i64; }
     }
 
     int64:chunk = 1048576i64;
@@ -158,7 +159,7 @@ pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never f
             top = top + chunk;
         }
         Result<int64>:rr = sys(raw NR_READ(), file, r.base + got, top - got);
-        if (rr.is_error) { pass 0i64 - 1i64; }
+        if (rr.is_error) { pass 0i64 - 2i64; }
         if (rr.value <= 0i64) { break; }
         got = got + rr.value;
     }
@@ -219,20 +220,20 @@ pub func:region_cut = NIL(Region->:r, int64:end_off) never fails {
     pass NIL;
 };
 
-pub error:NoProgress;
-
-// Write all of `b` to descriptor `file`.
-pub func:bytes_write_fd = NIL(uint8[]:b, int64:file) {
+// Write `b` to descriptor `file`. Returns how many of its bytes were taken: all of them, or
+// fewer after an error.
+pub func:bytes_write_fd = int64(uint8[]:b, int64:file) never fails {
     int64:pos = 0i64;
     while (pos < b.len) decreases b.len - pos {
         int64:n = b.len - pos;
         if (n > 1073741824i64) { n = 1073741824i64; }
         wild uint8->:from = (@b[pos]) =>! wild uint8->;
-        int64:done = relay sys(raw NR_WRITE(), file, from, n);
-        if (done <= 0i64) { fail NoProgress; }
-        pos = pos + done;
+        Result<int64>:taken = sys(raw NR_WRITE(), file, from, n);
+        if (taken.is_error) { break; }
+        if (taken.value <= 0i64) { break; }
+        pos = pos + taken.value;
     }
-    pass NIL;
+    pass pos;
 };
 
 // Write `txt` without allocating anything, for a program that is about to end.

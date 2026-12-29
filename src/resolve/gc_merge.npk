@@ -247,8 +247,7 @@ func:sweep = NIL(Session->:s) never fails {
         drop text_put(@t, ")\n");
     }
     if (!s.opts.print_gc) { pass NIL; }
-    Result<NIL>:shown = bytes_write_fd(raw text_view(@t), 1i64);
-    if (shown.is_error) { }
+    discard(raw bytes_write_fd(raw text_view(@t), 1i64));
     pass NIL;
 };
 

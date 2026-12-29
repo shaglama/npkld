@@ -59,7 +59,6 @@ pub func:print_memory_usage = NIL(Session->:s) never fails {
         drop put_percentage(@t, m.pos -% m.origin, m.length);
         drop text_put(@t, "\n");
     }
-    Result<NIL>:r = bytes_write_fd(raw text_view(@t), 1i64);
-    if (r.is_error) { } // nobody is listening
+    discard(raw bytes_write_fd(raw text_view(@t), 1i64)); // perhaps nobody is listening
     pass NIL;
 };

@@ -10,6 +10,7 @@ use "../contracts/elf64_spec.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "./paths.npk".*;
 use "./region.npk".*;
 use "./text_buf.npk".*;
 
@@ -186,13 +187,6 @@ pub func:diag_message = string(Session->:s, Diag:d) never fails {
     pass base;
 };
 
-// Why the system refused a file, to put behind its name in a message. The
-// language names only this one of the kernel's reasons.
-pub func:because = string(Error:e) never fails {
-    if (e == NotFound) { pass ": no such file or directory"; }
-    pass "";
-};
-
 // What --trace, --print-gc-sections and --version print goes to standard output.
 pub func:print_out = NIL(string:text) never fails {
     NioW:out = raw nio_stdout();
@@ -277,9 +271,10 @@ func:write_report_file = bool(string:path, TextBuf->:t) never fails {
     Result<int64>:opened = sys(raw SYS_OPENAT(), raw AT_FDCWD(), at, flags, 438i64); // rw-rw-rw-
     if (opened.is_error) { pass false; }
     fd:file = (opened.value =>! int32) =>! fd;
-    Result<NIL>:written = bytes_write_fd(raw text_view(t), file => int64);
+    uint8[]:report = raw text_view(t);
+    bool:whole = (raw bytes_write_fd(report, file => int64)) == report.len;
     Result<NIL>:closed = close(file);
-    pass !written.is_error && !closed.is_error;
+    pass whole && !closed.is_error;
 };
 
 func:print_diag = NIL(Session->:s, NioW->:err, Diag:d) never fails {
@@ -312,11 +307,14 @@ pub func:flush_diagnostics = bool(Session->:s, int32:exit_code) never fails {
         TextBuf:t = raw text_new();
         drop put_report(s, @t, exit_code);
         if (s.opts.json_diag_file.len == 0i64) {
-            Result<NIL>:written = bytes_write_fd(raw text_view(@t), 2i64);
-            pass !written.is_error;
+            uint8[]:report = raw text_view(@t);
+            pass (raw bytes_write_fd(report, 2i64)) == report.len;
         }
         ok = raw write_report_file(s.opts.json_diag_file, @t);
-        if (!ok) { discard(raw diag_simple(s, OUT_WRITE, s.opts.json_diag_file)); }
+        if (!ok) {
+            string:why = raw why_unwritten(s.opts.json_diag_file);
+            discard(raw diag_simple(s, OUT_WRITE, string_concat(s.opts.json_diag_file, why)));
+        }
     }
     NioW:err = raw nio_stderr();
     for (int64:i in 0i64...s.diags.count) { drop print_diag(s, @err, s.diags[i]); }

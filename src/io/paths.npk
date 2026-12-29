@@ -1,0 +1,110 @@
+// Names of files, and what the kernel knows about them. The language doesn't tell a program
+// which error the kernel gave, so why a file can't be read or written is found out afterwards,
+// from its path.
+
+mod:paths;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../resolve/intern.npk".*;
+use "./region.npk".*;
+
+func:NR_ACCESS = int64() pure never fails { pass 21i64; };
+func:NR_NEWFSTATAT = int64() pure never fails { pass 262i64; };
+
+// --- names -------------------------------------------------------------------
+
+// Return directory prefix of `path` ("." if no '/'), without trailing '/'.
+pub func:path_dirname = string(string:path) never fails {
+    int64:last = 0i64 - 1i64;
+    for (int64:i in 0i64...path.len) {
+        if (path.ptr[i] == 47u8) { last = i; }
+    }
+    if (last < 0i64) { pass "."; }
+    if (last == 0i64) { pass "/"; }
+    pass raw str_slice_safe(path, 0i64, last);
+};
+
+// Return final path component after the last '/'.
+pub func:path_basename = string(string:path) never fails {
+    int64:last = 0i64 - 1i64;
+    for (int64:i in 0i64...path.len) {
+        if (path.ptr[i] == 47u8) { last = i; }
+    }
+    if (last < 0i64) { pass raw str_copy(path); }
+    pass raw str_slice_safe(path, last + 1i64, path.len);
+};
+
+// Join `dir` and `rel` with a single '/'.
+pub func:path_join = string(string:dir, string:rel) never fails {
+    if (dir.len == 0i64 || raw str_eq(dir, ".")) { pass raw str_copy(rel); }
+    if (dir.ptr[dir.len - 1i64] == 47u8) { pass string_concat(dir, rel); }
+    pass string_concat(dir, string_concat("/", rel));
+};
+
+// --- what is there -----------------------------------------------------------
+
+fixed int64:MAY_WRITE = 2i64;
+fixed int64:MAY_READ = 4i64;
+
+func:may = bool(string:path, int64:how) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass false; }
+    uint8->:at = name.value.ptr =>! uint8->;
+    Result<int64>:r = sys(raw NR_ACCESS(), at, how);
+    pass !r.is_error;
+};
+
+pub func:path_readable = bool(string:path) never fails {
+    pass path.len > 0i64 && raw may(path, MAY_READ);
+};
+
+// What path_kind() gives beside other kinds: devices, pipes and sockets.
+fixed int64:NOTHING = 0i64;
+fixed int64:A_DIRECTORY = 04000hexi64;
+fixed int64:A_FILE = 08000hexi64;
+fixed int64:OUT_OF_REACH = 0i64 - 1i64;    // a directory on the way there can't be entered, for example
+
+func:path_kind = int64(string:path) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass OUT_OF_REACH; }
+    uint8->:at = name.value.ptr =>! uint8->;
+    uint8[144]:st = [];
+    wild uint8->:buf = (@st[0i64]) =>! wild uint8->;
+    Result<int64>:r = sys(raw NR_NEWFSTATAT(), raw AT_FDCWD(), at, buf, 0i64);
+    if (r.is_error) { pass is (r.err == NotFound) : NOTHING : OUT_OF_REACH; }
+    pass ((raw load_u32(st[0i64...144i64], 24i64)) & 0F000hexu32) => int64;
+};
+
+// True for something that is written to and not replaced: a device such as
+// /dev/null, or a pipe.
+pub func:path_is_special = bool(string:path) never fails {
+    int64:kind = raw path_kind(path);
+    pass kind > 0i64 && kind != A_FILE && kind != A_DIRECTORY;
+};
+
+// Why a file wasn't read, to put behind its name in a message. `no_room` tells that there
+// was no address space for it.
+pub func:why_unread = string(string:path, bool:no_room) never fails {
+    int64:kind = raw path_kind(path);
+    if (kind == NOTHING) { pass ": no such file or directory"; }
+    if (kind == OUT_OF_REACH) { pass ": can't be reached"; }
+    if (kind == A_DIRECTORY) { pass ": is a directory"; }
+    if (!(raw may(path, MAY_READ))) { pass ": permission denied"; }
+    pass is (no_room) : ": not enough address space for it" : "";
+};
+
+// Why a file couldn't be made or written, in the same way.
+pub func:why_unwritten = string(string:path) never fails {
+    int64:kind = raw path_kind(path);
+    if (kind == A_DIRECTORY) { pass ": is a directory"; }
+    if (kind == NOTHING || kind == A_FILE) {
+        string:dir = raw path_dirname(path);
+        int64:around = raw path_kind(dir);
+        if (around == OUT_OF_REACH) { pass ": can't be reached"; }
+        if (around != A_DIRECTORY) { pass ": no such file or directory"; }
+        if (!(raw may(dir, MAY_WRITE))) { pass ": its directory isn't writable"; }
+        if (kind == NOTHING) { pass ""; }
+    }
+    if (kind == OUT_OF_REACH) { pass ": can't be reached"; }
+    pass is (raw may(path, MAY_WRITE)) : "" : ": permission denied";
+};

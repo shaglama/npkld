@@ -7,18 +7,7 @@ use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
-
-func:NR_ACCESS = int64() pure never fails { pass 21i64; };
-
-// Return true if `path` exists and is readable (access(path, R_OK=4) == 0).
-pub func:path_readable = bool(string:path) never fails {
-    if (path.len == 0i64) { pass false; }
-    Result<cstring>:cp = to_cstring(path);
-    if (cp.is_error) { pass false; }
-    uint8->:p = cp.value.ptr =>! uint8->;
-    Result<int64>:r = sys(raw NR_ACCESS(), p, 4i64);
-    pass !r.is_error;
-};
+use "../io/paths.npk".*;
 
 // Note a file that the output depends on, for --dependency-file.
 pub func:note_read = NIL(Session->:s, string:path) never fails {
@@ -35,34 +24,6 @@ pub func:read_text_file = bool(Session->:s, string:path, string->:out) never fai
     drop note_read(s, path);
     (<-out) = move(r.value);
     pass true;
-};
-
-// Return directory prefix of `path` ("" if no '/'), without trailing '/'.
-pub func:path_dirname = string(string:path) never fails {
-    int64:last = 0i64 - 1i64;
-    for (int64:i in 0i64...path.len) {
-        if (path.ptr[i] == 47u8) { last = i; }
-    }
-    if (last < 0i64) { pass "."; }
-    if (last == 0i64) { pass "/"; }
-    pass raw str_slice_safe(path, 0i64, last);
-};
-
-// Return final path component after the last '/'.
-pub func:path_basename = string(string:path) never fails {
-    int64:last = 0i64 - 1i64;
-    for (int64:i in 0i64...path.len) {
-        if (path.ptr[i] == 47u8) { last = i; }
-    }
-    if (last < 0i64) { pass raw str_copy(path); }
-    pass raw str_slice_safe(path, last + 1i64, path.len);
-};
-
-// Join `dir` and `rel` with a single '/'.
-pub func:path_join = string(string:dir, string:rel) never fails {
-    if (dir.len == 0i64 || raw str_eq(dir, ".")) { pass raw str_copy(rel); }
-    if (dir.ptr[dir.len - 1i64] == 47u8) { pass string_concat(dir, rel); }
-    pass string_concat(dir, string_concat("/", rel));
 };
 
 // A path in which `=` or $SYSROOT in front stands for the --sysroot.

@@ -20,6 +20,7 @@ use "./resolve/intern.npk".*;
 use "./io/region.npk".*;
 use "./io/cursor.npk".*;
 use "./io/diag_json.npk".*;
+use "./io/paths.npk".*;
 use "./driver/cli.npk".*;
 use "./driver/trace.npk".*;
 use "./driver/search_paths.npk".*;
@@ -50,7 +51,7 @@ use "./emit/memory_usage.npk".*;
 // Read a text file that an option names.
 func:read_option_file = bool(Session->:s, string:path, string->:out) never fails {
     if (raw read_text_file(s, path, out)) { pass true; }
-    discard(raw diag_simple(s, CLI_INPUT_READ, path));
+    discard(raw diag_simple(s, CLI_INPUT_READ, string_concat(path, raw why_unread(path, false))));
     pass false;
 };
 
@@ -317,7 +318,6 @@ func:failsafe = int32(Error:e) {
         (IntOverflow, ShiftRange, DivByZero, DivOverflow) {
             exit raw defect("internal error: a number is out of range");
         },
-        (region.NoProgress)      { exit raw defect("internal error: a write made no progress"); },
         (nfs.EFsPath, nfs.EFsIndex, nfs.EFsRecord, BadPath) {
             exit raw defect("internal error: bad path");
         },

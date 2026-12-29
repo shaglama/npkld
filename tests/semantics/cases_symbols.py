@@ -2,8 +2,8 @@
 
 import os
 
-from harness import (SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_HIDDEN, STV_PROTECTED,
-                     case, expect, expect_in, expect_not_in)
+from harness import (LLVM_BIN, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_HIDDEN,
+                     STV_PROTECTED, case, expect, expect_in, expect_not_in)
 
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
@@ -272,6 +272,19 @@ def dead_code_may_name_nothing(t):
         __attribute__((section(".text.dead"),used)) static int z(void){return nowhere();}""")
     t.link("p", dead, "-Wl,--gc-sections")
     t.refused(t.cc_link("q", dead), "NPKLD-SYM-002", "nowhere")
+
+
+@case(differs={"bfd": "puts it at address 0"})
+def local_symbol_without_definition(t):
+    """No other file can define a local name, so it's an error whatever else may stay undefined."""
+    t.file("a.c", 'int main(void){ __asm__(".local gone\\n call gone"); return 0; }')
+    t.must([os.path.join(LLVM_BIN, "clang"), "-c", "a.c"])  # GNU as makes a global name of it
+    expect([(y["bind"], y["shndx"]) for y in t.elf("a.o").symbols() if y["name"] == "gone"],
+           [(STB_LOCAL, SHN_UNDEF)], "the name in the object")
+    for args in ((), ("-shared",), ("--unresolved-symbols=ignore-all",)):
+        t.refused(t.ld_try("-o", "p", "-e", "main", "a.o", *args), "NPKLD-SYM-002", "gone (local")
+    if t.linker != "lld":  # which forgets about it
+        t.refused(t.ld_try("-o", "p", "-e", "main", t.ld("j.o", "-r", "a.o")), "NPKLD-SYM-002", "gone (local")
 
 
 @case

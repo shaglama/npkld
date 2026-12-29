@@ -89,7 +89,8 @@ func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
         pass raw goal(is (gone) : Stand.Dropped : Stand.Global, g, addend);
     }
     if (isym.sec.i <= 0i64) {
-        pass raw goal(is (isym.shndx == SEC_ABS) : Stand.Local : Stand.Number, k, addend);
+        // It's absolute, or not defined, which the last link will report.
+        pass raw goal(is (rel.sym_index > 0i64) : Stand.Local : Stand.Number, k, addend);
     }
 
     SecId:home = raw kept_section(s, isym.sec);

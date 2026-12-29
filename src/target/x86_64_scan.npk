@@ -103,6 +103,20 @@ func:record_of = SymId(Session->:s, Scan:m, InputReloc:rel) never fails {
     pass sid;
 };
 
+// Symbol number `k` is a local one that its file refers to and doesn't define. Nobody else
+// can, so it's reported like a hidden one. An assembler may leave it behind: Clang's does
+// for a name that only stands in .local and in a call.
+func:note_absent_local = NIL(Session->:s, int64:k) never fails {
+    SymId:sid = raw sym_new(s, s.input_syms[k].name);
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.is_local = true;
+    g.refs = raw ref_add(g.refs, REF_STRONG_OBJ);
+    g.def_type = s.input_syms[k].typ;
+    g.visibility = STV_HIDDEN;
+    s.input_syms[k].global_sym = sid;
+    pass NIL;
+};
+
 // A library that claims a larger object is damaged.
 fixed uint64:COPY_MAX = 0400000000hexu64; // 2^34
 
@@ -281,7 +295,11 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     if (!(raw check_reloc(s, sec, ri, rel, sec.sh_size))) { pass false; }
     uint32:rt = raw reloc_base(rel.r_type);
 
-    Target:t = raw target_of(s, @s.input_syms[m.first_sym + rel.sym_index]);
+    int64:k = m.first_sym + rel.sym_index;
+    if (s.input_syms[k].shndx == SHN_UNDEF && rel.sym_index > 0i64 && s.input_syms[k].global_sym.i <= 0i64) {
+        drop note_absent_local(s, k);
+    }
+    Target:t = raw target_of(s, @s.input_syms[k]);
     if (t.dropped) {
         if (m.may_drop) { pass true; }
         pass raw bad_reloc(s, sec, ri, REL_DISCARDED, "");

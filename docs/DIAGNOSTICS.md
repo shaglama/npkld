@@ -142,7 +142,7 @@ The details begin with the number of the line.
 | Code | Severity | Text | What it means |
 |---|---|---|---|
 | `NPKLD-SYM-001` | Error | duplicate symbol definition | The note names the first definition. `--allow-multiple-definition` takes it. |
-| `NPKLD-SYM-002` | Error | undefined symbol | Nothing defines it. The place says what needs it. `--warn-unresolved-symbols` makes this a warning. |
+| `NPKLD-SYM-002` | Error | undefined symbol | Nothing defines it. The place says what needs it. `--warn-unresolved-symbols` makes this a warning. If the message calls the symbol local, only its own file could define it: with Clang, a name behind `.local` in assembly code may get by without. |
 | `NPKLD-SYM-003` | Error | a program cannot take over a protected symbol of a shared library | The program would need a copy of an object, or a stub of a function, that the library wouldn't use. Compile the program with `-fPIC` or `-fPIE`. |
 | `NPKLD-SYM-004` | Error | an object of a shared library would have to be copied, which -z nocopyreloc forbids | Compile the program with `-fPIC` or `-fPIE`. |
 | `NPKLD-SYM-005` | Error | cannot copy an object of a shared library whose size is unknown | The library was made from assembly code without `.size`. |

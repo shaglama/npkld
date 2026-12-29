@@ -71,6 +71,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 
 - Shared libraries that `--as-needed` leaves out aren't checked for undefined symbols. ld.lld checks them all the same. GNU ld also looks for the libraries that libraries need, for which `-rpath-link` is; npkld doesn't, and only checks a library if all that it needs is among the inputs.
 - Damaged inputs are refused in more cases than by the others: ld.lld doesn't check section groups, short version tables, or whether two files agree that a symbol is thread-local; GNU ld doesn't check section indices of symbols, and copies damaged unwind tables as they are.
+- A name that an object calls local and doesn't define is an undefined symbol, as with ld.lld, and still is after `-r`. GNU ld puts it at address 0.
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.

@@ -57,7 +57,8 @@ pub func:report_undefined = NIL(Session->:s) never fails {
         int64:i = firsts[k];
         Symbol:g = s.symbols[s.undef_uses[i].sym.i - 1i64];
         string:what = raw str_copy(raw str_text(s, g.name));
-        if (g.visibility != STV_DEFAULT) {
+        if (g.is_local) { what = string_concat(what, " (local, so no other file can define it)"); }
+        else if (g.visibility != STV_DEFAULT) {
             what = string_concat(what, " (hidden, so no other module can define it)");
         }
         DiagSeverity:severity = is (s.opts.warn_undefined) : DiagSeverity.Warning : DiagSeverity.Error;

@@ -166,7 +166,7 @@ pub struct:Options = {
     bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
     bool:warn_backrefs;         // --warn-backrefs
-    bool:warn_dup_archive;      // enables NPKLD-ARC-010
+    bool:warn_dup_archive;      // --warn-archive-duplicates
     bool:fatal_warnings;        // --fatal-warnings
     bool:no_warnings;           // -w
     bool:trace;                 // -t / --trace
@@ -292,6 +292,7 @@ pub struct:Session = {
     // Archives, shared versions, version scripts, and -T linker scripts
     List<Archive>:archives;
     List<ArchiveMember>:archive_members;
+    List<ArchiveOffer>:archive_offers;  // with --warn-archive-duplicates
     List<SharedVerDef>:shared_verdefs;
     List<VerNode>:ver_nodes;
     List<VerRule>:ver_rules;
@@ -474,6 +475,7 @@ pub func:session_init = Session() never fails {
         eh_fallback_raw: false,
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),
+        archive_offers: raw list_init::<ArchiveOffer>(4i64),
         shared_verdefs: raw list_init::<SharedVerDef>(16i64),
         ver_nodes: raw list_init::<VerNode>(8i64),
         ver_rules: raw list_init::<VerRule>(16i64),

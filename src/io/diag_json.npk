@@ -4,11 +4,14 @@
 mod:diag_json;
 
 use "../../.nitpick/lib/nio.npk".*;
+use "../../.nitpick/lib/nsys.npk".*;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "./region.npk".*;
+use "./text_buf.npk".*;
 
 pub fixed string:LINKER_VERSION = "0.1.0";
 
@@ -74,24 +77,68 @@ pub func:hex_text = string(uint64:v) never fails {
     pass out;
 };
 
-func:json_escape = string(string:src) never fails {
-    string:out = "\"";
-    for (int64:i in 0i64...src.len) {
-        uint8:b = src.ptr[i];
-        if (b == 34u8)      { out = string_concat(out, "\\\""); }
-        else if (b == 92u8) { out = string_concat(out, "\\\\"); }
-        else if (b == 10u8) { out = string_concat(out, "\\n"); }
-        else if (b == 13u8) { out = string_concat(out, "\\r"); }
-        else if (b == 9u8)  { out = string_concat(out, "\\t"); }
-        else if (b < 32u8)  { out = string_concat(out, "?"); }
-        else {
-            wild int8->:ch = alloc(1i64);
-            ch[0i64] = b =>! int8;
-            out = string_concat(out, string_from_bytes(ch, 1i64));
-            dalloc(ch);
-        }
+// The number of bytes of the UTF-8 sequence at src[i], or 0 if there is none.
+func:utf8_size = int64(string:src, int64:i) pure never fails {
+    uint8:first = src.ptr[i];
+    if (first < 128u8) { pass 1i64; }
+    int64:size = 0i64;
+    uint8:low = 128u8;   // what the second byte may be: no overlong forms, no
+    uint8:high = 191u8;  // surrogates, nothing above U+10FFFF
+    if (first >= 194u8 && first <= 223u8) { size = 2i64; }
+    else if (first >= 224u8 && first <= 239u8) { size = 3i64; }
+    else if (first >= 240u8 && first <= 244u8) { size = 4i64; }
+    if (first == 224u8) { low = 160u8; }
+    if (first == 237u8) { high = 159u8; }
+    if (first == 240u8) { low = 144u8; }
+    if (first == 244u8) { high = 143u8; }
+    if (size == 0i64 || size > (src.len - i)) { pass 0i64; }
+    if (src.ptr[i + 1i64] < low || src.ptr[i + 1i64] > high) { pass 0i64; }
+    for (int64:k in 2i64...size) {
+        if ((src.ptr[i + k] & 192u8) != 128u8) { pass 0i64; }
     }
-    pass string_concat(out, "\"");
+    pass size;
+};
+
+// `src` in quotes. Names in damaged files can hold any bytes, and a report has
+// to be valid all the same: what isn't UTF-8 becomes U+FFFD.
+func:put_quoted = NIL(TextBuf->:t, string:src) never fails {
+    drop text_byte(t, 34u8);
+    int64:i = 0i64;
+    while (i < src.len) decreases src.len - i {
+        uint8:b = src.ptr[i];
+        int64:size = raw utf8_size(src, i);
+        if (b == 34u8 || b == 92u8) { drop text_byte(t, 92u8); drop text_byte(t, b); }
+        else if (b == 10u8) { drop text_put(t, "\\n"); }
+        else if (b == 13u8) { drop text_put(t, "\\r"); }
+        else if (b == 9u8)  { drop text_put(t, "\\t"); }
+        else if (b < 32u8)  {
+            drop text_put(t, is (b < 16u8) : "\\u000" : "\\u001");
+            drop text_hex(t, (b & 15u8) => uint64, 1i64);
+        }
+        else if (size == 0i64) { drop text_put(t, "\\ufffd"); }
+        else {
+            for (int64:k in 0i64...size) { drop text_byte(t, src.ptr[i + k]); }
+        }
+        i = i + (is (size > 0i64) : size : 1i64);
+    }
+    drop text_byte(t, 34u8);
+    pass NIL;
+};
+
+// "key":, with a comma in front unless it is the first of its object.
+func:put_key = NIL(TextBuf->:t, bool->:first, string:key) never fails {
+    if (!(<-first)) { drop text_byte(t, 44u8); }
+    (<-first) = false;
+    drop put_quoted(t, key);
+    drop text_byte(t, 58u8);
+    pass NIL;
+};
+
+func:put_name = NIL(Session->:s, TextBuf->:t, bool->:first, string:key, StrId:name) never fails {
+    if (name.i <= 0i64) { pass NIL; }
+    drop put_key(t, first, key);
+    drop put_quoted(t, raw str_text(s, name));
+    pass NIL;
 };
 
 func:format_place_text = string(Session->:s, Place:p) never fails {
@@ -116,33 +163,19 @@ func:format_place_text = string(Session->:s, Place:p) never fails {
     pass out;
 };
 
-func:format_place_json = string(Session->:s, Place:p) never fails {
-    string:out = "{";
+func:put_place = NIL(Session->:s, TextBuf->:t, Place:p) never fails {
     bool:first = true;
-    if (p.file.i > 0i64) {
-        out = string_concat(out, string_concat("\"file\":", raw json_escape(raw str_text(s, p.file))));
-        first = false;
-    }
-    if (p.member.i > 0i64) {
-        if (!first) { out = string_concat(out, ","); }
-        out = string_concat(out, string_concat("\"member\":", raw json_escape(raw str_text(s, p.member))));
-        first = false;
-    }
-    if (p.section.i > 0i64) {
-        if (!first) { out = string_concat(out, ","); }
-        out = string_concat(out, string_concat("\"section\":", raw json_escape(raw str_text(s, p.section))));
-        first = false;
-    }
+    drop text_byte(t, 123u8);
+    drop put_name(s, t, @first, "file", p.file);
+    drop put_name(s, t, @first, "member", p.member);
+    drop put_name(s, t, @first, "section", p.section);
     if (p.offset >= 0i64) {
-        if (!first) { out = string_concat(out, ","); }
-        out = string_concat(out, string_concat("\"offset\":", int_to_string(p.offset)));
-        first = false;
+        drop put_key(t, @first, "offset");
+        drop text_dec(t, p.offset =>! uint64, 0i64);
     }
-    if (p.symbol.i > 0i64) {
-        if (!first) { out = string_concat(out, ","); }
-        out = string_concat(out, string_concat("\"symbol\":", raw json_escape(raw str_text(s, p.symbol))));
-    }
-    pass string_concat(out, "}");
+    drop put_name(s, t, @first, "symbol", p.symbol);
+    drop text_byte(t, 125u8);
+    pass NIL;
 };
 
 pub func:diag_message = string(Session->:s, Diag:d) never fails {
@@ -179,90 +212,115 @@ pub func:file_name_text = string(Session->:s, FileId:fid) never fails {
     pass raw format_place_text(s, p);
 };
 
-pub func:format_diags_json = string(Session->:s, int32:exit_code) never fails {
-    string:out = string_concat("{\"linkerVersion\":", raw json_escape(LINKER_VERSION));
-    if (!s.cli_failed) {
-        if (s.opts.output.len > 0i64) {
-            out = string_concat(out, string_concat(",\"outputFile\":", raw json_escape(s.opts.output)));
-        }
-        out = string_concat(out, string_concat(",\"linkMode\":", raw json_escape(raw link_mode_name(s.opts.mode))));
+// One entry of the report, as npkld-contracts.schema.json describes it.
+func:put_diag = NIL(Session->:s, TextBuf->:t, Diag:d) never fails {
+    bool:first = true;
+    drop text_byte(t, 123u8);
+    drop put_key(t, @first, "code");
+    drop put_quoted(t, raw diag_code_str(d.code));
+    drop put_key(t, @first, "severity");
+    drop put_quoted(t, raw severity_name(d.severity));
+    drop put_key(t, @first, "message");
+    drop put_quoted(t, raw diag_message(s, d));
+    if (raw place_has_any(d.place)) {
+        drop put_key(t, @first, "place");
+        drop put_place(s, t, d.place);
     }
-    out = string_concat(out, string_concat(",\"exitCode\":", int_to_string(exit_code => int64)));
-    out = string_concat(out, ",\"diagnostics\":[");
-    for (int64:i in 0i64...s.diags.count) {
-        if (i > 0i64) { out = string_concat(out, ","); }
-        Diag:d = s.diags[i];
-        out = string_concat(out, "{\"code\":");
-        out = string_concat(out, raw json_escape(raw diag_code_str(d.code)));
-        out = string_concat(out, ",\"severity\":");
-        out = string_concat(out, raw json_escape(raw severity_name(d.severity)));
-        out = string_concat(out, ",\"message\":");
-        out = string_concat(out, raw json_escape(raw diag_message(s, d)));
-        if (raw place_has_any(d.place)) {
-            out = string_concat(out, ",\"place\":");
-            out = string_concat(out, raw format_place_json(s, d.place));
+    if (d.related_count > 0i64) {
+        drop put_key(t, @first, "related");
+        drop text_byte(t, 91u8);
+        for (int64:i in 0i64...d.related_count) {
+            RelatedPlace:rp = s.related_places[d.first_related + i];
+            bool:first_key = true;
+            drop text_put(t, is (i == 0i64) : "{" : ",{");
+            drop put_name(s, t, @first_key, "what", rp.what);
+            drop put_key(t, @first_key, "place");
+            drop put_place(s, t, rp.place);
+            drop text_byte(t, 125u8);
         }
-        if (d.related_count > 0i64) {
-            out = string_concat(out, ",\"related\":[");
-            for (int64:r in 0i64...d.related_count) {
-                if (r > 0i64) { out = string_concat(out, ","); }
-                RelatedPlace:rp = s.related_places[d.first_related + r];
-                out = string_concat(out, "{\"what\":");
-                out = string_concat(out, raw json_escape(raw str_text(s, rp.what)));
-                out = string_concat(out, ",\"place\":");
-                out = string_concat(out, raw format_place_json(s, rp.place));
-                out = string_concat(out, "}");
-            }
-            out = string_concat(out, "]");
-        }
-        out = string_concat(out, "}");
+        drop text_byte(t, 93u8);
     }
-    pass string_concat(out, "]}\n");
+    drop text_byte(t, 125u8);
+    pass NIL;
 };
 
-pub func:flush_diagnostics = NIL(Session->:s, int32:exit_code) never fails {
-    NioW:err = raw nio_stderr();
-    if (s.opts.json_diag && s.opts.json_diag_file.len == 0i64) {
-        Result<NIL>:r = nio_put(@err, raw format_diags_json(s, exit_code));
-        if (r.is_error) { }
-        Result<NIL>:e2 = nio_end(@err);
-        if (e2.is_error) { }
-        pass NIL;
+func:put_report = NIL(Session->:s, TextBuf->:t, int32:exit_code) never fails {
+    bool:first = true;
+    drop text_byte(t, 123u8);
+    drop put_key(t, @first, "linkerVersion");
+    drop put_quoted(t, LINKER_VERSION);
+    if (!s.cli_failed) {
+        if (s.opts.output.len > 0i64) {
+            drop put_key(t, @first, "outputFile");
+            drop put_quoted(t, s.opts.output);
+        }
+        drop put_key(t, @first, "linkMode");
+        drop put_quoted(t, raw link_mode_name(s.opts.mode));
     }
+    drop put_key(t, @first, "exitCode");
+    drop text_dec(t, exit_code =>! uint64, 0i64);
+    drop put_key(t, @first, "diagnostics");
+    drop text_byte(t, 91u8);
     for (int64:i in 0i64...s.diags.count) {
-        Diag:d = s.diags[i];
-        string:line = string_concat("npkld: ", raw diag_code_str(d.code));
-        line = string_concat(line, string_concat(" [", string_concat(raw severity_name(d.severity), "] ")));
-        if (raw place_has_any(d.place)) {
-            line = string_concat(line, string_concat(raw format_place_text(s, d.place), ": "));
-        }
-        line = string_concat(line, raw diag_message(s, d));
-        Result<NIL>:r1 = nio_line(@err, line);
-        if (r1.is_error) { }
-        for (int64:r in 0i64...d.related_count) {
-            RelatedPlace:rp = s.related_places[d.first_related + r];
-            string:rline = string_concat("  note: ", raw str_text(s, rp.what));
-            if (raw place_has_any(rp.place)) {
-                rline = string_concat(rline, string_concat(": ", raw format_place_text(s, rp.place)));
-            }
-            Result<NIL>:r2 = nio_line(@err, rline);
-            if (r2.is_error) { }
-        }
+        if (i > 0i64) { drop text_byte(t, 44u8); }
+        drop put_diag(s, t, s.diags[i]);
     }
-    Result<NIL>:re = nio_end(@err);
-    if (re.is_error) { }
-    if (s.opts.json_diag && s.opts.json_diag_file.len > 0i64) {
-        Result<cstring>:cp = to_cstring(s.opts.json_diag_file);
-        if (!cp.is_error) {
-            Result<NioW>:fw = nio_create(cp.value, NioEnding.Lf);
-            if (!fw.is_error) {
-                NioW:w = move(fw.value);
-                Result<NIL>:rw = nio_put(@w, raw format_diags_json(s, exit_code));
-                if (rw.is_error) { }
-                Result<NIL>:rc = nio_end(@w);
-                if (rc.is_error) { }
-            }
+    drop text_put(t, "]}\n");
+    pass NIL;
+};
+
+func:write_report_file = bool(string:path, TextBuf->:t) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass false; }
+    uint8->:at = name.value.ptr =>! uint8->;
+    int32:flags = ((O_WRONLY | O_CREAT) | (O_TRUNC | O_CLOEXEC)) => int32;
+    Result<int64>:opened = sys(raw SYS_OPENAT(), raw AT_FDCWD(), at, flags, 438i64); // rw-rw-rw-
+    if (opened.is_error) { pass false; }
+    fd:file = (opened.value =>! int32) =>! fd;
+    Result<NIL>:written = bytes_write_fd(raw text_view(t), file => int64);
+    Result<NIL>:closed = close(file);
+    pass !written.is_error && !closed.is_error;
+};
+
+func:print_diag = NIL(Session->:s, NioW->:err, Diag:d) never fails {
+    string:line = string_concat("npkld: ", raw diag_code_str(d.code));
+    line = string_concat(line, string_concat(" [", string_concat(raw severity_name(d.severity), "] ")));
+    if (raw place_has_any(d.place)) {
+        line = string_concat(line, string_concat(raw format_place_text(s, d.place), ": "));
+    }
+    line = string_concat(line, raw diag_message(s, d));
+    Result<NIL>:said = nio_line(err, line);
+    if (said.is_error) { }
+    for (int64:i in 0i64...d.related_count) {
+        RelatedPlace:rp = s.related_places[d.first_related + i];
+        string:note = string_concat("  note: ", raw str_text(s, rp.what));
+        if (raw place_has_any(rp.place)) {
+            note = string_concat(note, string_concat(": ", raw format_place_text(s, rp.place)));
         }
+        Result<NIL>:noted = nio_line(err, note);
+        if (noted.is_error) { }
     }
     pass NIL;
+};
+
+// Report everything that was recorded: as text on standard error, or as JSON
+// there or in a file. A file comes on top of the text. False if it couldn't be
+// written.
+pub func:flush_diagnostics = bool(Session->:s, int32:exit_code) never fails {
+    bool:ok = true;
+    if (s.opts.json_diag) {
+        TextBuf:t = raw text_new();
+        drop put_report(s, @t, exit_code);
+        if (s.opts.json_diag_file.len == 0i64) {
+            Result<NIL>:written = bytes_write_fd(raw text_view(@t), 2i64);
+            pass !written.is_error;
+        }
+        ok = raw write_report_file(s.opts.json_diag_file, @t);
+        if (!ok) { discard(raw diag_simple(s, OUT_WRITE, s.opts.json_diag_file)); }
+    }
+    NioW:err = raw nio_stderr();
+    for (int64:i in 0i64...s.diags.count) { drop print_diag(s, @err, s.diags[i]); }
+    Result<NIL>:flushed = nio_end(@err);
+    if (flushed.is_error) { }
+    pass ok;
 };

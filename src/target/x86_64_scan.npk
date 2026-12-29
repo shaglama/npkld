@@ -105,8 +105,12 @@ func:need = NIL(Session->:s, SymId:sid, uint8:flag) never fails {
 };
 
 func:bad_reloc = bool(Session->:s, InputSec->:sec, int64:ri, int64:code, string:why) never fails {
-    string:what = string_concat(raw reloc_name((raw reloc_get(s, sec, ri)).r_type), why);
-    discard(raw diag_record(s, code, what, raw reloc_place(s, sec, ri)));
+    uint32:rt = (raw reloc_get(s, sec, ri)).r_type;
+    string:what = raw str_copy(raw reloc_name(rt));
+    if (raw str_eq(what, "R_X86_64_UNKNOWN")) {
+        what = string_concat("unknown type ", int_to_string(rt => int64));
+    }
+    discard(raw diag_record(s, code, string_concat(what, why), raw reloc_place(s, sec, ri)));
     pass false;
 };
 

@@ -230,8 +230,8 @@ def test_at03(td: Path):
         ["--oformat=srec", "a.o"],
         ["--build-id=uuid", "a.o"],
         ["--build-id=bogus", "a.o"],
-        ["-shared", "-static", "a.o"],
-        ["-pie", "-no-pie", "a.o"],
+        ["-shared", "-pie", "a.o"],
+        ["--defsym", "a.o"],
         ["--pop-state", "a.o"],
         ["-r", "a.o"],
     ]

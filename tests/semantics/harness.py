@@ -8,6 +8,7 @@ cases with another linker, to check that they expect what everybody does.
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,10 @@ LINKERS = {
     "lld": os.path.join(LLVM_BIN, "ld.lld"),
     "bfd": shutil.which("ld.bfd") or "/usr/bin/ld",
 }
+# The diagnostic codes that came up, for the check that every one has a case.
+SEEN_CODES = set()
+# Codes that no input can raise.
+UNREACHABLE_CODES = {"NPKLD-REL-008": "npkld would have to be wrong"}
 NOTE_STACK = '\n.section .note.GNU-stack,"",@progbits\n'
 
 SHT_SYMTAB, SHT_DYNSYM = 2, 11
@@ -72,6 +77,13 @@ def expect_in(part, whole, what="output"):
 def expect_not_in(part, whole, what="output"):
     if part in whole:
         raise Failed(f"{what}: didn't expect {part!r} in {whole!r}")
+
+
+def catalog_codes():
+    """Every code that src/contracts/diag_catalog.npk defines."""
+    text = (ROOT / "src/contracts/diag_catalog.npk").read_text()
+    rows = re.findall(r"^pub fixed int64:\w+\s*= ([A-Z]{3}) \+ (\d+)i64;", text, re.M)
+    return {f"NPKLD-{sub}-{int(num):03}" for sub, num in rows}
 
 
 class Elf(ElfFile):
@@ -158,7 +170,9 @@ class Box:
         full = dict(os.environ, LC_ALL="C", **(env or {}))
         proc = subprocess.run([str(a) for a in argv], cwd=self.dir, env=full, capture_output=True,
                               input=stdin, timeout=timeout)
-        return Result(proc)
+        result = Result(proc)
+        SEEN_CODES.update(re.findall(r"NPKLD-[A-Z]{3}-[0-9]{3}", result.err))
+        return result
 
     def must(self, argv, **kw):
         r = self.command(argv, **kw)

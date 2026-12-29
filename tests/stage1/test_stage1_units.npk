@@ -218,7 +218,7 @@ func:main = int32(cstring[]:argv) {
         StrId:ps = raw intern_str(@s, path);
         FileId:fid = raw read_elf_file(@s, ps, NO_STR, off, len, 1i64, false, false);
         if (fid.i == 0i64) {
-            drop flush_diagnostics(@s, 1i32);
+            discard(raw flush_diagnostics(@s, 1i32));
             exit 1i32;
         }
         InputFile:f = s.files[fid.i - 1i64];
@@ -234,7 +234,7 @@ func:main = int32(cstring[]:argv) {
         }
         if (raw str_eq(cmd, "read_eh")) {
             if (!(raw split_all_eh_frames(@s))) {
-                drop flush_diagnostics(@s, 1i32);
+                discard(raw flush_diagnostics(@s, 1i32));
                 exit 1i32;
             }
             NioW:out = raw nio_stdout();

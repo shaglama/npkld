@@ -23,7 +23,7 @@ import traceback
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import harness  # noqa: E402
 
-TOPICS = ["symbols", "output", "options", "scripts"]
+TOPICS = ["symbols", "output", "options", "scripts", "diagnostics"]
 
 
 def run_case(case, linker, keep):
@@ -79,6 +79,11 @@ def main():
                 print(f"[FAIL] {c.topic}/{c.name}: {args.linker} doesn't differ, although the case says: {known}")
             else:
                 print(f"[PASS] {c.topic}/{c.name}")
+    if args.linker == "npkld" and not args.words:
+        unseen = harness.catalog_codes() - harness.SEEN_CODES - set(harness.UNREACHABLE_CODES)
+        if unseen:
+            failed += 1
+            print(f"[FAIL] no case raised {', '.join(sorted(unseen))}")
     print(f"{args.linker}: {len(cases) - failed - differs} passed, {differs} known differences, "
           f"{failed} failed in {time.time() - start:.1f} s")
     return 1 if failed else 0

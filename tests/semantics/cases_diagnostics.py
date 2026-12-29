@@ -1,0 +1,612 @@
+"""Mistakes and damaged inputs: each is refused, or warned about, under its own code.
+
+run_semantics.py checks at the end of a full run that every code of the catalog
+was seen, so a new code needs a case here or in another topic.
+"""
+
+import json
+import os
+import struct
+
+from harness import case, expect, expect_in, expect_not_in, Failed
+
+# Offsets of the fields of a section header.
+TYPE, FLAGS, ADDR, OFFSET, SIZE, LINK, INFO, ALIGN, ENTSIZE = 4, 8, 16, 24, 32, 40, 44, 48, 56
+WIDE = {FLAGS, ADDR, OFFSET, SIZE, ALIGN, ENTSIZE}
+
+MAIN = "int main(void) { return 0; }"
+
+
+def sections(data):
+    """{name: (offset of the header, offset of the contents, size)}"""
+    table = struct.unpack_from("<Q", data, 40)[0]
+    count, names = struct.unpack_from("<HH", data, 60)
+    rows = [(table + 64 * i, *struct.unpack_from("<QQ", data, table + 64 * i + OFFSET)) for i in range(count)]
+    found = {}
+    for at, off, size in rows:
+        name = rows[names][1] + struct.unpack_from("<I", data, at)[0]
+        found.setdefault(data[name:data.index(b"\0", name)].decode(), (at, off, size))
+    return found
+
+
+def damage(t, path, section, field=None, value=0, at=None, fmt="<I"):
+    """Overwrite a field of a section's header, or with `at` a value in its contents."""
+    data = bytearray((t.dir / path).read_bytes())
+    header, off, size = sections(data)[section]
+    if at is None:
+        struct.pack_into("<Q" if field in WIDE else "<I", data, header + field, value)
+    else:
+        struct.pack_into(fmt, data, off + (at if at >= 0 else size + at), value)
+    return t.file("bad_" + os.path.basename(path), bytes(data))
+
+
+def refuses(t, code, *args, also=""):
+    """The link must fail under `code`, leaving no output file."""
+    r = t.refused(t.ld_try("-o", "out", *args), code, also)
+    if (t.dir / "out").exists():
+        raise Failed("there is an output file")
+    return r
+
+
+def warns(t, code, *args, also="", say="warning"):
+    """The link must work, with this warning."""
+    r = t.must([t.ld_path, "-o", "out", *args])
+    expect_in(code if t.npkld else say, r.err, "diagnostics")
+    if also:
+        expect_in(also, r.err, "diagnostics")
+    return r
+
+
+def warns_not(t, *args):
+    r = t.must([t.ld_path, "-o", "out", *args])
+    expect(r.err, "", "diagnostics")
+
+
+# --- the command line and files -----------------------------------------------
+
+
+@case
+def unknown_option(t):
+    """An option that doesn't exist is refused by name."""
+    r = refuses(t, "NPKLD-CLI-002", "--no-such-option", "x.o")
+    expect_in("--no-such-option", r.err)
+
+
+@case
+def option_without_value(t):
+    """An option at the end that needs a value."""
+    refuses(t, "NPKLD-CLI-001", "x.o", "-soname")
+
+
+@case(differs={"lld": "makes a relocatable file", "bfd": "makes a relocatable file"})
+def unsupported_option(t):
+    """-r is refused rather than ignored."""
+    refuses(t, "NPKLD-CLI-003", "-r", t.obj("a.c", MAIN))
+
+
+@case
+def missing_input_file(t):
+    """An input file that isn't there."""
+    r = refuses(t, "NPKLD-CLI-004", "nowhere.o")
+    expect_in("nowhere.o", r.err)
+
+
+@case
+def missing_library(t):
+    """A library that no directory has."""
+    r = refuses(t, "NPKLD-CLI-005", t.obj("a.c", MAIN), "-lnowhere")
+    expect_in("nowhere", r.err)
+
+
+@case
+def no_inputs(t):
+    """Nothing to link."""
+    refuses(t, "NPKLD-CLI-006")
+
+
+@case(differs={"bfd": "takes the last of the two"})
+def shared_and_pie(t):
+    """-shared and -pie contradict each other."""
+    refuses(t, "NPKLD-CLI-007", "-shared", "-pie", t.obj("a.c", MAIN, "-fPIC"))
+
+
+@case
+def output_in_missing_directory(t):
+    """The output can't be written: exit code 2, not 1."""
+    r = refuses(t, "NPKLD-OUT-001", t.obj("a.c", MAIN), "-e", "main", "-o", "nowhere/out")
+    if t.npkld:
+        expect(r.rc, 2, "exit code")
+
+
+@case
+def output_is_a_directory(t):
+    """The output can't replace a directory."""
+    (t.dir / "dir").mkdir()
+    refuses(t, "NPKLD-OUT-002", t.obj("a.c", MAIN), "-e", "main", "-o", "dir")
+    expect(sorted(p.name for p in t.dir.iterdir() if "tmp" in p.name), [], "files left behind")
+
+
+@case(differs={"bfd": "links all the same"})
+def map_in_missing_directory(t):
+    """The map can't be written."""
+    t.refused(t.ld_try(t.obj("a.c", MAIN), "-e", "main", "-o", "out", "-Map=nowhere/map"), "NPKLD-OUT-003")
+
+
+@case(differs={"lld": "has no such option", "bfd": "has no such option"})
+def report_in_missing_directory(t):
+    """The JSON report can't be written: the link says so and doesn't count as clean."""
+    r = t.ld_try(t.obj("a.c", MAIN), "-e", "main", "-o", "out", "--json-diag=nowhere/x.json")
+    expect_in("NPKLD-OUT-001", r.err)
+    expect(r.rc, 2, "exit code")
+
+
+@case(differs={"lld": "has no such option", "bfd": "has no such option"})
+def report_with_odd_names(t):
+    """Names with quotes, control characters and broken UTF-8 don't break the JSON report."""
+    a = t.obj("a.s", ".globl _start\n_start: call name_one\n call name_two\n")
+    data = (t.dir / a).read_bytes()
+    data = data.replace(b"name_one", b'"ab"\\\n\t\r').replace(b"name_two", b"\xc3\xa9\xff\x01\xed\xa0\x80\xe2")
+    r = t.ld_try(t.file("b.o", data), "-o", "out", "--json-diag")
+    names = [d["place"]["symbol"] for d in json.loads(r.err)["diagnostics"]]
+    expect(sorted(names), ['"ab"\\\n\t\r', "\u00e9\ufffd\x01\ufffd\ufffd\ufffd\ufffd"], "names")
+
+
+@case(differs={"lld": "crashes", "bfd": "needs less"})
+def out_of_memory(t):
+    """Running out of memory is reported, with exit code 3."""
+    t.obj("a.c", MAIN)
+    r = t.command(["bash", "-c", f"ulimit -v 100000; exec {t.ld_path} -e main -o out a.o"])
+    expect(r.rc, 3, "exit code")
+    expect_in("NPKLD-GEN-001", r.err)
+    expect_in("out of memory", r.err)
+
+
+# --- objects ------------------------------------------------------------------
+
+
+@case
+def object_for_another_machine(t):
+    """A 32-bit object."""
+    refuses(t, "NPKLD-ELF-002", t.obj("a.c", MAIN), t.obj("b.c", "int g;", "-m32"), "-e", "main")
+
+
+@case
+def truncated_object(t):
+    """An object that ends in the middle."""
+    a = t.obj("a.c", MAIN)
+    data = (t.dir / a).read_bytes()
+    refuses(t, "NPKLD-ELF-003", t.file("b.o", data[:len(data) // 2]))
+
+
+@case(differs={"bfd": "doesn't check it"})
+def section_index_out_of_range(t):
+    """A symbol in a section that doesn't exist."""
+    a = t.obj("a.c", MAIN)
+    refuses(t, "NPKLD-ELF-004", damage(t, a, ".symtab", at=-18, value=0x7000, fmt="<H"), "-e", "main")
+
+
+@case
+def library_without_section_headers(t):
+    """A shared library whose section headers were removed."""
+    t.obj("a.c", "int f(void) { return 1; }", "-fPIC")
+    t.ld("liba.so", "-shared", "a.o")
+    data = bytearray((t.dir / "liba.so").read_bytes())
+    struct.pack_into("<Q", data, 40, 0)
+    struct.pack_into("<HH", data, 60, 0, 0)
+    use = t.obj("b.c", "int f(void); int main(void) { return f(); }")
+    refuses(t, "NPKLD-ELF-005", use, t.file("libb.so", bytes(data)), "-e", "main")
+
+
+GROUP = """
+.section .text.f,"axG",@progbits,f,comdat
+.weak f
+f: ret
+.text
+.globl main
+main: ret
+"""
+
+
+@case(differs={"lld": "doesn't check it"})
+def damaged_group(t):
+    """A section group that lists a section which doesn't exist."""
+    a = t.obj("a.s", GROUP)
+    refuses(t, "NPKLD-ELF-006", damage(t, a, ".group", at=4, value=0x7000), "-e", "main")
+
+
+@case(differs={"lld": "unpacks it", "bfd": "unpacks it"})
+def compressed_debug_sections(t):
+    """Compressed input sections aren't supported."""
+    a = t.obj("a.c", MAIN, "-g", "-gz=zlib")
+    r = refuses(t, "NPKLD-ELF-007", a, "-e", "main")
+    expect_in(".debug_", r.err)
+
+
+@case
+def damaged_symbol_table(t):
+    """A symbol table whose entries have the wrong size."""
+    a = t.obj("a.c", MAIN)
+    refuses(t, "NPKLD-ELF-008", damage(t, a, ".symtab", ENTSIZE, 23), "-e", "main")
+
+
+CALL = "int f(void); int main(void) { return f(); } int g(void) { return 0; }"
+
+
+@case(differs={"lld": "takes the usual size"})
+def damaged_relocation_table(t):
+    """A relocation table whose entries have the wrong size."""
+    a = t.obj("a.c", CALL)
+    refuses(t, "NPKLD-ELF-009", damage(t, a, ".rela.text", ENTSIZE, 23), "-e", "main",
+            "--unresolved-symbols=ignore-all")
+
+
+@case
+def relocation_out_of_bounds(t):
+    """A relocation behind the end of its section."""
+    a = t.obj("a.c", CALL)
+    b = damage(t, a, ".rela.text", at=0, value=0x100000, fmt="<Q")
+    refuses(t, "NPKLD-REL-006", b, "-e", "main", "--unresolved-symbols=ignore-all")
+
+
+@case
+def relocation_symbol_out_of_range(t):
+    """A relocation against a symbol that doesn't exist."""
+    a = t.obj("a.c", CALL)
+    b = damage(t, a, ".rela.text", at=12, value=0x7000)
+    refuses(t, "NPKLD-REL-007", b, "-e", "main", "--unresolved-symbols=ignore-all")
+
+
+VERSIONED = "int f(void) { return 1; }"
+
+
+def versioned_library(t):
+    t.obj("v.c", VERSIONED, "-fPIC")
+    t.file("v.map", "V1 { global: f; local: *; };")
+    return t.ld("libv.so", "-shared", "-soname=libv.so", "v.o", "--version-script=v.map")
+
+
+@case
+def damaged_version_definitions(t):
+    """A table of version definitions that points out of itself."""
+    use = t.obj("b.c", "int f(void); int main(void) { return f(); }")
+    lib = versioned_library(t)
+    data = (t.dir / lib).read_bytes()
+    second = struct.unpack_from("<I", data, sections(data)[".gnu.version_d"][1] + 16)[0]
+    b = damage(t, lib, ".gnu.version_d", at=second + 12, value=0x100000)
+    refuses(t, "NPKLD-ELF-010", use, b, "-e", "main")
+
+
+@case(differs={"lld": "takes what is there"})
+def short_version_table(t):
+    """A version table with fewer entries than there are symbols."""
+    use = t.obj("b.c", "int f(void); int main(void) { return f(); }")
+    b = damage(t, versioned_library(t), ".gnu.version", SIZE, 2)
+    refuses(t, "NPKLD-ELF-010", use, b, "-e", "main")
+
+
+# --- archives -----------------------------------------------------------------
+
+
+def archive(t):
+    t.obj("m.c", "int f(void) { return 1; }")
+    t.obj("b.c", "int f(void); int main(void) { return f(); }")
+    return t.ar("libm1.a", "m.o")
+
+
+@case
+def damaged_member_header(t):
+    """A member whose header doesn't end as it should."""
+    data = bytearray((t.dir / archive(t)).read_bytes())
+    at = data.index(b"m.o/")
+    data[at + 58:at + 60] = b"xx"
+    refuses(t, "NPKLD-ARC-001", "b.o", t.file("bad.a", bytes(data)), "-e", "main")
+
+
+@case
+def truncated_archive(t):
+    """An archive that ends within a member."""
+    data = (t.dir / archive(t)).read_bytes()
+    refuses(t, "NPKLD-ARC-005", "b.o", t.file("bad.a", data[:-200]), "-e", "main")
+
+
+@case
+def member_that_is_no_object(t):
+    """The index names a member that is no ELF file."""
+    data = bytearray((t.dir / archive(t)).read_bytes())
+    at = data.index(b"\x7fELF")
+    data[at:at + 4] = b"text"
+    refuses(t, "NPKLD-ELF-001", "b.o", t.file("bad.a", bytes(data)), "-e", "main")
+
+
+@case(differs={"lld": "makes an index itself"})
+def archive_without_index(t):
+    """An archive of objects that ranlib hasn't seen."""
+    archive(t)
+    t.ar("plain.a", "m.o", flags="rcSD")
+    refuses(t, "NPKLD-ARC-002", "b.o", "plain.a", "-e", "main")
+
+
+@case(differs={"lld": "makes an index itself"})
+def archive_with_bsd_index(t):
+    """The index that BSD's ranlib makes isn't read."""
+    data = bytearray((t.dir / archive(t)).read_bytes())
+    data[8:24] = b"__.SYMDEF       "
+    refuses(t, "NPKLD-ARC-003", "b.o", t.file("bad.a", bytes(data)), "-e", "main")
+
+
+@case(differs={"lld": "reads it", "bfd": "reads it"})
+def thin_archive_with_member_elsewhere(t):
+    """A thin archive only names files in its own directory or below."""
+    (t.dir / "sub").mkdir()
+    archive(t)
+    t.must(["ar", "rcsT", "sub/thin.a", "m.o"])
+    refuses(t, "NPKLD-ARC-004", "b.o", "sub/thin.a", "-e", "main")
+
+
+@case(differs={"lld": "has no such option", "bfd": "has no such option"})
+def symbol_in_two_archives(t):
+    """--warn-archive-duplicates: two members define a symbol, and the first is taken."""
+    a = archive(t)
+    t.obj("n.c", "int f(void) { return 2; } int unused(void) { return 3; }")
+    t.obj("o.c", "int unused(void) { return 4; }")
+    libs = [a, t.ar("libn.a", "n.o"), t.ar("libo.a", "o.o")]
+    r = warns(t, "NPKLD-ARC-010", "b.o", *libs, "-e", "main", "--warn-archive-duplicates")
+    expect_in("libn.a(n.o)", r.err)
+    expect_in("taken from: libm1.a(m.o)", r.err)
+    expect_not_in("unused", r.err)
+    warns_not(t, "b.o", *libs, "-e", "main")
+
+
+# --- symbols ------------------------------------------------------------------
+
+
+@case
+def undefined_symbol_names_its_user(t):
+    """An undefined symbol is reported with the place that needs it."""
+    r = refuses(t, "NPKLD-SYM-002", t.obj("a.c", CALL), "-e", "main")
+    expect_in("a.o", r.err)
+    expect_in("f", r.err)
+
+
+@case
+def duplicate_symbol_names_both(t):
+    """Two definitions of one symbol are reported with both files."""
+    r = refuses(t, "NPKLD-SYM-001", t.obj("a.c", MAIN), t.obj("b.c", MAIN), "-e", "main")
+    expect_in("a.o", r.err)
+    expect_in("b.o", r.err)
+
+
+def data_library(t, size=".size x, 4"):
+    t.obj("x.s", f".data\n.globl x\n.type x, @object\n{size}\nx: .long 7\n")
+    return t.ld("libx.so", "-shared", "-soname=libx.so", "x.o")
+
+
+READ = ".globl _start\n_start: movl x(%rip), %eax\n ret\n"
+
+
+@case
+def copy_forbidden(t):
+    """-z nocopyreloc: an object of a library can't move into the program."""
+    lib = data_library(t)
+    refuses(t, "NPKLD-SYM-004", t.obj("a.s", READ), lib, "-z", "nocopyreloc", "-z", "text")
+
+
+@case(differs={"bfd": "copies nothing"})
+def copy_of_unknown_size(t):
+    """An object of a library whose size isn't known can't be copied."""
+    refuses(t, "NPKLD-SYM-005", t.obj("a.s", READ), data_library(t, size=""))
+
+
+@case(differs={"bfd": "has no such option"})
+def back_reference(t):
+    """--warn-backrefs: an archive is needed by something behind it."""
+    archive(t)
+    warns(t, "NPKLD-SYM-007", "libm1.a", "b.o", "-e", "main", "--warn-backrefs")
+    warns_not(t, "b.o", "libm1.a", "-e", "main", "--warn-backrefs")
+
+
+@case
+def symbol_with_unknown_version(t):
+    """.symver names a version that the version script doesn't have."""
+    a = t.obj("a.s", ".globl f_1\n.type f_1, @function\nf_1: ret\n.symver f_1, f@@V9\n")
+    t.file("v.map", "V1 { global: g; };")
+    refuses(t, "NPKLD-SYM-009", "-shared", a, "--version-script=v.map")
+
+
+@case
+def broken_version_script(t):
+    """A mistake in a version script is reported with its line."""
+    a = t.obj("a.c", VERSIONED, "-fPIC")
+    t.file("v.map", "V1 {\n  global: f\n  local: *; };\n")
+    r = refuses(t, "NPKLD-SCR-011", "-shared", a, "--version-script=v.map")
+    expect_in("v.map", r.err)
+
+
+@case(differs={"lld": "supports it", "bfd": "supports it"})
+def version_script_with_cpp_names(t):
+    """extern "C++" in a version script isn't supported."""
+    a = t.obj("a.cpp", "int f() { return 1; }", "-fPIC")
+    t.file("v.map", 'V1 { global: extern "C++" { "f()"; }; local: *; };')
+    refuses(t, "NPKLD-SCR-012", "-shared", a, "--version-script=v.map")
+
+
+@case
+def script_includes_itself(t):
+    """A script that includes itself is stopped."""
+    t.file("s.ld", "INCLUDE s.ld\n")
+    r = refuses(t, "NPKLD-SCR-004", "-T", "s.ld", t.obj("a.c", MAIN))
+    expect_in("s.ld", r.err)
+
+
+@case(differs={"lld": "has no such limit"})
+def scripts_nested_too_deep(t):
+    """Twenty scripts that include each other are too many."""
+    for i in range(20):
+        t.file(f"s{i}.ld", f"INCLUDE s{i + 1}.ld\n")
+    t.file("s20.ld", "ENTRY(main)\n")
+    refuses(t, "NPKLD-SCR-005", "-T", "s0.ld", t.obj("a.c", MAIN))
+
+
+# --- relocations --------------------------------------------------------------
+
+
+@case(differs={"lld": "supports it", "bfd": "supports it"})
+def unsupported_relocation(t):
+    """Large-model relocations are refused by name."""
+    a = t.obj("a.s", ".globl _start\n_start: movabsq $x@GOT, %rcx\n ret\n.data\nx: .long 1\n")
+    r = refuses(t, "NPKLD-REL-001", a)
+    expect_in("R_X86_64_GOT64", r.err)
+
+
+@case
+def unknown_relocation(t):
+    """A relocation type that the ABI doesn't define."""
+    a = t.obj("a.c", CALL)
+    types = [(99, "NPKLD-REL-001")]
+    if t.npkld:
+        types.append((39, "NPKLD-REL-002"))  # which GNU ld still takes
+    for number, code in types:
+        b = damage(t, a, ".rela.text", at=8, value=number)
+        r = refuses(t, code, b, "-e", "main", "--unresolved-symbols=ignore-all")
+        if t.npkld:
+            expect_in(str(number), r.err)
+
+
+@case(differs={"bfd": "writes to the code, with a warning"})
+def address_in_code_of_a_library(t):
+    """An absolute address in code would have to be written at run time."""
+    a = t.obj("a.s", ".globl f\nf: movabsq $x, %rax\n ret\n.data\n.globl x\nx: .long 1\n")
+    r = refuses(t, "NPKLD-REL-003", "-shared", a)
+    expect_in("a.o", r.err)
+
+
+@case(differs={"lld": "doesn't check it"})
+def thread_local_mismatch(t):
+    """A thread-local variable in one file is an ordinary one in another."""
+    a = t.obj("a.c", "__thread int x = 1; int g;")
+    b = t.obj("b.c", "extern int x; int main(void) { return x; }")
+    refuses(t, "NPKLD-SYM-006", b, a, "-e", "main")
+
+
+@case
+def thread_local_offset_in_a_library(t):
+    """Code compiled for a program can't be part of a library."""
+    a = t.obj("a.c", "__thread int x = 1; int f(void) { return x; }", "-fno-pic", "-ftls-model=local-exec")
+    refuses(t, "NPKLD-TLS-003", "-shared", a)
+
+
+@case(differs={"lld": "shortens it all the same"})
+def broken_thread_local_code(t):
+    """Code for a thread-local variable that isn't in the form the ABI wants can't be shortened."""
+    a = t.obj("a.s", """.globl _start
+_start: leaq x@tlsgd(%rip), %rdi
+ call __tls_get_addr@PLT
+ nop
+ ret
+.section .tdata,"awT"
+.globl x
+x: .long 1
+""")
+    refuses(t, "NPKLD-TLS-002", a, t.obj("g.c", "void *__tls_get_addr(void *p) { return p; }"))
+
+
+# --- layout -------------------------------------------------------------------
+
+
+@case(differs={"lld": "keeps them", "bfd": "keeps them"})
+def old_constructors(t):
+    """.ctors isn't supported unless it is empty."""
+    a = t.obj("a.s", '.globl main\nmain: ret\n.section .ctors,"aw"\n.quad main\n')
+    r = refuses(t, "NPKLD-LAY-001", a, "-e", "main")
+    expect_in(".ctors", r.err)
+
+
+@case(differs={"lld": "writes it", "bfd": "writes it"})
+def flat_image_too_big(t):
+    """Two sections 2 GiB apart don't make a flat image."""
+    a = t.obj("a.c", MAIN)
+    t.file("s.ld", "SECTIONS { .text 0x1000 : { *(.text) } .far 0x80000000 : { BYTE(1) } /DISCARD/ : { *(.comment .note* .eh_frame) } }")
+    refuses(t, "NPKLD-LAY-002", a, "-T", "s.ld", "--oformat=binary")
+
+
+@case
+def missing_entry(t):
+    """An entry symbol that doesn't exist gives a warning, and the program starts with its code."""
+    r = warns(t, "NPKLD-LAY-003", t.obj("a.c", MAIN), "-e", "nowhere", also="nowhere")
+    expect(r.rc, 0)
+    if t.npkld:
+        e = t.elf("out")
+        expect(e.e_entry, e.section(".text")["sh_addr"], "entry")
+
+
+@case(differs={"lld": "says nothing", "bfd": "says nothing, as Debian and Ubuntu build it"})
+def executable_stack_note(t):
+    """An object without .note.GNU-stack gives a warning."""
+    t.file("a.s", ".globl _start\n_start: ret\n")
+    t.must(["as", "a.s", "-o", "a.o"])
+    warns(t, "NPKLD-LAY-020", "a.o", also="a.o")
+
+
+# --- unwind tables ------------------------------------------------------------
+
+FRAMES = """
+.globl main
+main:
+.cfi_startproc
+ ret
+.cfi_endproc
+.globl f
+f:
+.cfi_startproc
+ ret
+.cfi_endproc
+"""
+
+
+@case(differs={"bfd": "copies it as it is"})
+def truncated_unwind_record(t):
+    """A record that is longer than its section."""
+    b = damage(t, t.obj("a.s", FRAMES), ".eh_frame", at=0, value=0x1000)
+    refuses(t, "NPKLD-EHF-001", b, "-e", "main", "--eh-frame-hdr")
+
+
+@case(differs={"bfd": "copies it as it is"})
+def unwind_record_without_cie(t):
+    """An entry for a function that refers to no common record."""
+    data = (t.dir / t.obj("a.s", FRAMES)).read_bytes()
+    _, off, _ = sections(data)[".eh_frame"]
+    first = 4 + struct.unpack_from("<I", data, off)[0]
+    b = damage(t, "a.o", ".eh_frame", at=first + 4, value=first + 2)
+    refuses(t, "NPKLD-EHF-002", b, "-e", "main", "--eh-frame-hdr")
+
+
+@case(differs={"lld": "says nothing", "bfd": "makes no table"})
+def unknown_augmentation(t):
+    """A common record that can't be read: the section is copied without a search table."""
+    data = (t.dir / t.obj("a.s", FRAMES)).read_bytes()
+    _, off, _ = sections(data)[".eh_frame"]
+    expect(data[off + 9:off + 12], b"zR\0", "augmentation")
+    b = damage(t, "a.o", ".eh_frame", at=10, value=ord("Q"), fmt="<B")
+    warns(t, "NPKLD-EHF-003", b, "-e", "main", "--eh-frame-hdr")
+
+
+@case(differs={"lld": "keeps one of them without a word", "bfd": "keeps both without a word"})
+def two_records_for_a_function(t):
+    """Two entries for one function: the first counts."""
+    a = t.obj("a.s", FRAMES)
+    data = (t.dir / a).read_bytes()
+    _, off, _ = sections(data)[".rela.eh_frame"]
+    second = damage(t, a, ".rela.eh_frame", at=24 + 16, value=struct.unpack_from("<q", data, off + 16)[0], fmt="<q")
+    warns(t, "NPKLD-EHF-004", second, "-e", "main", "--eh-frame-hdr")
+
+
+@case
+def unwind_table_too_far(t):
+    """A search table that is 4 GiB from the code it describes."""
+    t.file("s.ld", """SECTIONS {
+      .eh_frame_hdr 0x10000 : { *(.eh_frame_hdr) }
+      .eh_frame : { *(.eh_frame) }
+      .text 0x200000000 : { *(.text) }
+    }""")
+    a = t.obj("a.s", FRAMES.replace("main", "_start") + '.section .eh_frame,"a",@unwind\n')
+    refuses(t, "", a, "-T", "s.ld", "--eh-frame-hdr")

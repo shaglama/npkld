@@ -35,34 +35,36 @@ func:is_special_file = bool(uint8->:path) never fails {
     pass kind != 08000hexu32 && kind != 04000hexu32; // neither a file nor a directory
 };
 
-// Write all of `bytes` to a new or existing `path`.
-func:write_to = bool(Session->:s, string:shown, uint8->:path, oflags:how, uint8[]:bytes, int64:mode) never fails {
+// Write all of `bytes` to a new or existing `path`. `code` is the error if that fails.
+func:write_to = bool(Session->:s, int64:code, string:shown, uint8->:path, oflags:how,
+                     uint8[]:bytes, int64:mode) never fails {
     int32:flags = (how | O_CLOEXEC) => int32;
     Result<int64>:opened = sys(raw SYS_OPENAT(), raw AT_FDCWD(), path, flags, mode);
-    if (opened.is_error) { pass raw fail_write(s, OUT_WRITE, shown, opened.err); }
+    if (opened.is_error) { pass raw fail_write(s, code, shown, opened.err); }
     fd:file = (opened.value =>! int32) =>! fd;
     Result<NIL>:written = bytes_write_fd(bytes, file => int64);
     Result<NIL>:closed = close(file);
-    if (written.is_error) { pass raw fail_write(s, OUT_WRITE, shown, written.err); }
-    if (closed.is_error) { pass raw fail_write(s, OUT_WRITE, shown, closed.err); }
+    if (written.is_error) { pass raw fail_write(s, code, shown, written.err); }
+    if (closed.is_error) { pass raw fail_write(s, code, shown, closed.err); }
     pass true;
 };
 
 // Replace what is at `path`, or write to the device there. False after an error,
-// which has been recorded.
-pub func:write_out_file = bool(Session->:s, string:path, uint8[]:bytes, int64:mode) never fails {
+// which has been recorded: `code`, or OUT_RENAME when the finished file couldn't
+// be put in its place.
+pub func:write_out_file = bool(Session->:s, int64:code, string:path, uint8[]:bytes, int64:mode) never fails {
     Result<cstring>:final = to_cstring(path);
-    if (final.is_error) { pass raw fail_write(s, OUT_WRITE, path, final.err); }
+    if (final.is_error) { pass raw fail_write(s, code, path, final.err); }
     uint8->:to = final.value.ptr =>! uint8->;
-    if (raw is_special_file(to)) { pass raw write_to(s, path, to, O_WRONLY, bytes, mode); }
+    if (raw is_special_file(to)) { pass raw write_to(s, code, path, to, O_WRONLY, bytes, mode); }
 
     int64:me = 0i64;
     Result<int64>:rpid = sys(raw SYS_GETPID());
     if (!rpid.is_error) { me = rpid.value; }
     Result<cstring>:beside = to_cstring(string_concat(path, string_concat(".npkld.tmp.", int_to_string(me))));
-    if (beside.is_error) { pass raw fail_write(s, OUT_WRITE, path, beside.err); }
+    if (beside.is_error) { pass raw fail_write(s, code, path, beside.err); }
     uint8->:tmp = beside.value.ptr =>! uint8->;
-    if (raw write_to(s, path, tmp, (O_WRONLY | O_CREAT) | O_TRUNC, bytes, mode)) {
+    if (raw write_to(s, code, path, tmp, (O_WRONLY | O_CREAT) | O_TRUNC, bytes, mode)) {
         Result<int64>:renamed = sys(raw NR_RENAME(), tmp, to);
         if (!renamed.is_error) { pass true; }
         discard(raw fail_write(s, OUT_RENAME, path, renamed.err));

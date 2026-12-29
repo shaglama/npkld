@@ -314,18 +314,20 @@ func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
     InputSec:strs = raw section_at(s, fs, ds.sh_link => int64);
     BinCursor:names = relay cur_sub(fs.cur, strs.sh_offset, strs.sh_size);
     int64:first_ver = s.shared_verdefs.count;
-    relay read_verdefs(s, fs, names);
+    Result<NIL>:versions = read_verdefs(s, fs, names);
+    if (versions.is_error) { pass raw refuse(s, fs, ELF_BAD_VERSION, "an entry of .gnu.version_d is out of bounds"); }
 
     int64:n = (ds.sh_size / ELF64_SYM_SIZE) =>! int64;
     bool:has_versym = false;
     int64:versyms = 0i64;
     if (fs.versym >= 0i64) {
         InputSec:vss = raw section_at(s, fs, fs.versym);
-        if (vss.sh_size == ((n =>! uint64) * 2u64)) {
-            BinCursor:vc = relay cur_sub(fs.cur, vss.sh_offset, vss.sh_size);
-            versyms = vc.base;
-            has_versym = true;
+        if (vss.sh_size != ((n =>! uint64) * 2u64)) {
+            pass raw refuse(s, fs, ELF_BAD_VERSION, ".gnu.version doesn't have one entry for each symbol");
         }
+        BinCursor:vc = relay cur_sub(fs.cur, vss.sh_offset, vss.sh_size);
+        versyms = vc.base;
+        has_versym = true;
     }
     BinCursor:table = relay cur_sub(fs.cur, ds.sh_offset, ds.sh_size);
     drop list_reserve(@s.input_syms, n);

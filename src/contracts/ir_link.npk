@@ -431,6 +431,13 @@ pub struct:ArchiveMember = {
     bool:extracted;
 };
 
+// A name in the index of an archive, for --warn-archive-duplicates.
+#[derive(Copy)]
+pub struct:ArchiveOffer = {
+    StrId:name;
+    int64:member;        // in Session.archive_members
+};
+
 #[derive(Copy)]
 pub struct:Archive = {
     StrId:path;

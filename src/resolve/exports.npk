@@ -36,6 +36,25 @@ pub func:check_archive_backrefs = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// --warn-archive-duplicates: name every symbol that came from an archive although
+// another member has it too (doc 01 section 2.2).
+pub func:check_archive_duplicates = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.archive_offers.count) {
+        ArchiveOffer:offer = s.archive_offers[i];
+        ArchiveMember:member = s.archive_members[offer.member];
+        SymId:sid = raw sym_find(s, offer.name);
+        if (sid.i <= 0i64 || member.extracted) { continue; }
+        FileId:owner = s.symbols[sid.i - 1i64].def_file;
+        if (owner.i <= 0i64 || s.files[owner.i - 1i64].archive < 0i64) { continue; }
+        Place:other = raw no_place();
+        other.file = s.archives[member.archive_idx].path;
+        other.member = member.name;
+        DiagId:id = raw diag_record(s, ARC_DUP_MEMBER, raw str_text(s, offer.name), other);
+        drop diag_add_related(s, id, "taken from", raw definition_place(s, owner, NO_SEC, NO_STR));
+    }
+    pass NIL;
+};
+
 // --- exports (doc 02 section 1.4) --------------------------------------------
 
 // Which symbols the dynamic list and --export-dynamic-symbol name.

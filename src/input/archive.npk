@@ -295,17 +295,9 @@ func:offered_name = StrId(Session->:s, StrId:name) never fails {
 // taken at once if something already needs it (doc 01 section 2.2).
 func:offer_member = bool(Session->:s, StrId:name, int64:member) never fails {
     if (s.archive_members[member].extracted) { pass true; }
+    if (s.opts.warn_dup_archive) { drop list_push(@s.archive_offers, ArchiveOffer{ name: name, member: member }); }
     int64:known = s.strings[name.i].cand;
-    if (known >= 0i64 && !s.archive_members[known].extracted) {
-        if (s.opts.warn_dup_archive && known != member) {
-            Place:dp = raw no_place();
-            dp.file = s.archives[s.archive_members[member].archive_idx].path;
-            dp.member = s.archive_members[member].name;
-            dp.symbol = name;
-            discard(raw diag_record(s, ARC_DUP_MEMBER, raw str_text(s, name), dp));
-        }
-        pass true;
-    }
+    if (known >= 0i64 && !s.archive_members[known].extracted) { pass true; }
     s.strings[name.i].cand = member;
     SymId:sid = raw sym_find(s, name);
     if (sid.i <= 0i64) { pass true; }

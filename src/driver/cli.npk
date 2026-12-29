@@ -26,8 +26,7 @@ struct:InputState = {
 
 struct:Parse = {
     bool:is_static;
-    bool:pie;
-    bool:no_pie;
+    bool:pie;            // the last of -pie and -no-pie counts
     bool:shared;
     bool:has_interp;
     bool:done;           // --version or --help said all there is to say
@@ -434,7 +433,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
 
     // The kind of output.
     if (raw one_of("pie pic-executable", name)) { ps.pie = true; pass Applied.Yes; }
-    if (raw one_of("no-pie nopie", name)) { ps.no_pie = true; pass Applied.Yes; }
+    if (raw one_of("no-pie nopie", name)) { ps.pie = false; pass Applied.Yes; }
     if (raw one_of("shared Bshareable", name)) { ps.shared = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
     // Programs that aren't mapped page by page are for no loader either.
@@ -478,6 +477,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "error-unresolved-symbols")) { s.opts.warn_undefined = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-archive-duplicates")) { s.opts.warn_dup_archive = false; pass Applied.Yes; }
     if (raw str_eq(name, "fatal-warnings")) { s.opts.fatal_warnings = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-fatal-warnings")) { s.opts.fatal_warnings = false; pass Applied.Yes; }
     if (raw one_of("w no-warnings", name)) { s.opts.no_warnings = true; pass Applied.Yes; }
@@ -597,12 +598,8 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
 
 // Work out the kind of output (doc 00 section 2).
 func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
-    string:clash = "";
-    if (ps.shared && ps.is_static) { clash = "-shared cannot be combined with -static"; }
-    else if (ps.shared && ps.pie) { clash = "-shared cannot be combined with -pie"; }
-    else if (ps.pie && ps.no_pie) { clash = "-pie cannot be combined with -no-pie"; }
-    if (clash.len > 0i64) {
-        discard(raw diag_simple(s, CLI_CONFLICT, clash));
+    if (ps.shared && ps.pie) {
+        discard(raw diag_simple(s, CLI_CONFLICT, "-shared and -pie ask for different files"));
         pass false;
     }
     LinkMode:mode = LinkMode.DynamicExec;
@@ -625,7 +622,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     List<string>:args = raw list_init::<string>(argv.count + 1i64);
     drop expand_responses(argv, @args, 8i64);
     Parse:ps = Parse{
-        is_static: false, pie: false, no_pie: false, shared: false, has_interp: false,
+        is_static: false, pie: false, shared: false, has_interp: false,
         done: false, in_group: false, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)

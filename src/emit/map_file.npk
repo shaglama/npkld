@@ -168,7 +168,7 @@ pub func:write_map = bool(Session->:s) never fails {
     drop put_sections(s, @t);
     drop put_other_symbols(s, @t);
     if (!(raw str_eq(s.opts.map_file, "-"))) {
-        pass raw write_out_file(s, s.opts.map_file, raw text_view(@t), MODE_TEXT);
+        pass raw write_out_file(s, OUT_MAP_WRITE, s.opts.map_file, raw text_view(@t), MODE_TEXT);
     }
     Result<NIL>:r = bytes_write_fd(raw text_view(@t), 1i64);
     if (!r.is_error) { pass true; }

@@ -172,6 +172,7 @@ func:link = bool(Session->:s) never fails {
 
     // What every name means.
     drop check_archive_backrefs(s);
+    drop check_archive_duplicates(s);
     drop allocate_commons(s);
     drop define_cli_numbers(s);
     drop match_inputs(s);
@@ -222,7 +223,9 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
     if (ok) { ok = raw link(@s); }
     if (first && s.out_of_reach) { pass false; }
     (<-code) = raw exit_code(@s, ok);
-    if (s.diags.count > 0i64 || s.opts.json_diag) { drop flush_diagnostics(@s, <-code); }
+    if (s.diags.count > 0i64 || s.opts.json_diag) {
+        if (!(raw flush_diagnostics(@s, <-code)) && (<-code) == EXIT_OK) { (<-code) = EXIT_USAGE; }
+    }
     pass true;
 };
 
@@ -232,31 +235,35 @@ func:main = int32(cstring[]:argv) {
     exit code;
 };
 
+// Last words. Nothing is allocated for them, because memory may be what is
+// missing.
+func:defect = int32(string:what) never fails {
+    drop string_write_fd("npkld: NPKLD-GEN-001 [Fatal] ", 2i64);
+    drop string_write_fd(what, 2i64);
+    drop string_write_fd("\n", 2i64);
+    pass EXIT_DEFECT;
+};
+
 func:failsafe = int32(Error:e) {
     pick (e) {
-        (cursor.ECursorBounds)   { exit EXIT_DEFECT; },
-        (cursor.ECursorOverflow) { exit EXIT_DEFECT; },
-        (region.NoProgress)      { exit EXIT_DEFECT; },
-        (nfs.EFsPath)            { exit EXIT_DEFECT; },
-        (nfs.EFsIndex)           { exit EXIT_DEFECT; },
-        (nfs.EFsRecord)          { exit EXIT_DEFECT; },
-        (BadPath)                { exit EXIT_DEFECT; },
-        (RequiresViolated)       { exit EXIT_DEFECT; },
-        (EnsuresViolated)        { exit EXIT_DEFECT; },
-        (IntOverflow)            { exit EXIT_DEFECT; },
-        (OutOfBounds)            { exit EXIT_DEFECT; },
-        (LimitViolated)          { exit EXIT_DEFECT; },
-        (DecreasesViolated)      { exit EXIT_DEFECT; },
-        (ShiftRange)             { exit EXIT_DEFECT; },
-        (DivByZero)              { exit EXIT_DEFECT; },
-        (DivOverflow)            { exit EXIT_DEFECT; },
-        (HeapOom)                { exit EXIT_DEFECT; },
-        (HeapBadRequest)         { exit EXIT_DEFECT; },
-        (Unreachable)            { exit EXIT_DEFECT; },
-        (WildLeak)               { exit EXIT_DEFECT; },
-        (StackExhausted)         { exit EXIT_DEFECT; },
-        (MachineFault)           { exit EXIT_DEFECT; },
-        (*)                      { exit EXIT_DEFECT; }
+        (HeapOom, HeapBadRequest) { exit raw defect("out of memory"); },
+        (StackExhausted)         { exit raw defect("out of stack space"); },
+        (cursor.ECursorBounds, cursor.ECursorOverflow, OutOfBounds) {
+            exit raw defect("internal error: access outside of a table or file");
+        },
+        (IntOverflow, ShiftRange, DivByZero, DivOverflow) {
+            exit raw defect("internal error: a number is out of range");
+        },
+        (region.NoProgress)      { exit raw defect("internal error: a write made no progress"); },
+        (nfs.EFsPath, nfs.EFsIndex, nfs.EFsRecord, BadPath) {
+            exit raw defect("internal error: bad path");
+        },
+        (RequiresViolated, EnsuresViolated, LimitViolated, DecreasesViolated, Unreachable) {
+            exit raw defect("internal error: a condition of the program doesn't hold");
+        },
+        (WildLeak)               { exit raw defect("internal error: memory was not given back"); },
+        (MachineFault)           { exit raw defect("internal error: bad memory access"); },
+        (*)                      { exit raw defect("internal error"); }
     }
     exit EXIT_DEFECT;
 };

@@ -287,5 +287,5 @@ pub func:emit_output = bool(Session->:s) never fails {
     if (s.opts.map_file.len > 0i64) {
         if (!(raw write_map(s))) { pass false; }
     }
-    pass raw write_out_file(s, s.opts.output, raw region_view(s.img_map), MODE_PROGRAM);
+    pass raw write_out_file(s, OUT_WRITE, s.opts.output, raw region_view(s.img_map), MODE_PROGRAM);
 };

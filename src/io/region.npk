@@ -142,6 +142,15 @@ pub func:bytes_write_fd = NIL(uint8[]:b, int64:file) {
     pass NIL;
 };
 
+// Write `txt` without allocating anything, for a program that is about to end.
+// Whether it worked makes no difference then.
+pub func:string_write_fd = NIL(string:txt, int64:file) never fails {
+    if (txt.len == 0i64) { pass NIL; }
+    Result<int64>:r = sys(raw NR_WRITE(), file, txt.ptr =>! wild uint8->, txt.len);
+    if (r.is_error) { }
+    pass NIL;
+};
+
 // --- bulk copy, comparison and hashing ---------------------------------------
 //
 // The runtime's memcpy moves single bytes, so these work on 8 bytes at a time.

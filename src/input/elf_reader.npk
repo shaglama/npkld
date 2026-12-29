@@ -179,11 +179,12 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         // Tables of stack frames can't be joined by putting them behind each other, and
         // .eh_frame has all that they say. The build ID of an input isn't the output's.
         bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe") ||
-                        raw str_eq_lit(s, sname, ".note.gnu.build-id");
+                        raw str_eq_lit(s, sname, ".note.gnu.build-id") ||
+                        ((sh_flags & SHF_EXCLUDE) != 0u64 && s.opts.mode != LinkMode.Relocatable);
         if (!fs.is_dso) {
             if ((sh_flags & SHF_COMPRESSED) != 0u64 || raw str_starts_lit(s, sname, ".zdebug_")) {
-                unwanted = (s.opts.strip_all || s.opts.strip_debug) &&
-                           (raw str_starts_lit(s, sname, ".debug_") || raw str_starts_lit(s, sname, ".zdebug_"));
+                unwanted = unwanted || ((s.opts.strip_all || s.opts.strip_debug) &&
+                           (raw str_starts_lit(s, sname, ".debug_") || raw str_starts_lit(s, sname, ".zdebug_")));
                 fs.has_packed = fs.has_packed || !unwanted;
             }
             if (sh_type == SHT_REL) {

@@ -399,6 +399,20 @@ def compressed_debug_sections(t):
         t.prints("p", "")
 
 
+@case
+def excluded_sections_are_left_out(t):
+    """The flag `e` says that a section is only for the linker, whether it's loaded or not."""
+    a = t.obj("a.s", RET + "".join(f'.section .{name},"{flags}",@progbits\n.long {name}\n.globl {name}\n{name} = 1\n'
+                                   for name, flags in (("one", "ae"), ("two", "awe"), ("three", "e"), ("four", "a"))) +
+              '.section .five,"ae",@progbits\n.globl five\nfive: .long 5\n')
+    ours = {".one", ".two", ".three", ".four", ".five"}
+    expect(ours & set(t.elf(t.ld("p", a)).section_names()), {".four"}, "sections")
+    expect(ours & set(t.elf(t.ld("j.o", a, "-r")).section_names()), ours, "sections of a joined object")
+    expect(ours & set(t.elf(t.ld("p", "j.o")).section_names()), {".four"}, "sections of a program made from it")
+    r = t.ld_try("-o", "p", a, t.obj("b.s", '.section .use,"a",@progbits\n.quad five'))
+    t.refused(r, "NPKLD-SYM-002", "five")
+
+
 @case(differs={"lld": "puts them behind each other, so that only the first is found", "bfd": "makes one of them"})
 def tables_of_stack_frames_are_left_out(t):
     """.sframe tables can't just be put behind each other. .eh_frame has all that they say."""

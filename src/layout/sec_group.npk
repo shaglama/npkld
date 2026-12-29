@@ -121,9 +121,8 @@ func:is_lto_name = bool(string:name) pure never fails {
 // Whether a section that isn't loaded is about linking, and nothing that uses the image
 // asks for it. An object that isn't linked yet needs it still.
 func:is_for_linkers = bool(string:name, InputSec->:sec) never fails {
-    if (sec.sh_type == SHT_LLVM_LINKER_OPTIONS || sec.sh_type == SHT_LLVM_DEPENDENT_LIBRARIES) { pass true; }
-    pass (sec.sh_flags & SHF_EXCLUDE) != 0u64 || raw str_starts(name, ".gnu.warning.") ||
-         raw str_starts(name, ".note.GNU-");
+    pass sec.sh_type == SHT_LLVM_LINKER_OPTIONS || sec.sh_type == SHT_LLVM_DEPENDENT_LIBRARIES ||
+         raw str_starts(name, ".gnu.warning.") || raw str_starts(name, ".note.GNU-");
 };
 
 // True for a section that isn't loaded but belongs in the output: debug

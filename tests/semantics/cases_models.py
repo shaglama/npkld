@@ -215,9 +215,12 @@ def large_common_symbols(t):
 @case(differs={"lld": "puts the copy into .bss, and other data out of reach", "bfd": "does the same"})
 def copies_of_large_objects(t):
     """A copy of a library's large object stands among the program's large data."""
-    t.obj("lib.c", f"char huge[{FAR}UL]; int small = 5; char *at(unsigned long i){{ return &huge[i]; }}",
-          "-O1", "-fPIC", "-mcmodel=medium")
-    t.link("libhuge.so", "lib.o", "-shared")
+    def library(size):
+        t.obj("lib.c", f"char huge[{size}UL]; int small = 5; char *at(unsigned long i){{ return &huge[i]; }}",
+              "-O1", "-fPIC", "-mcmodel=medium")
+        t.link("libhuge.so", "lib.o", "-shared")
+
+    library(FAR)
     main = t.obj("main.c", f"""
         #include <stdio.h>
         extern char huge[{FAR}UL]; extern int small; int zeros[10]; char *at(unsigned long);
@@ -225,8 +228,9 @@ def copies_of_large_objects(t):
                          printf("%d %d %d\\n", *at({FAR - 1}UL), small, zeros[9]); return 0; }}""",
                  "-O1", "-fno-pie", "-mcmodel=medium")
     exe = t.link("p", main, "libhuge.so", "-no-pie")
-    t.prints(exe, "9 5 1")
     expect([t.elf(exe).home(n) for n in ("huge", "small")], [".lbss", ".bss"], "homes of the copies")
+    library(100)  # the loader copies as much as there is, and doesn't have to fill 2 GiB of memory
+    t.prints(exe, "9 5 1")
 
 
 @case

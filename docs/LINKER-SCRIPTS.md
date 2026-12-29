@@ -167,6 +167,7 @@ A section without contents is left out, unless the script gives it data or moves
 - `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
 - `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets.
 - `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT` and `SORT_BY_INIT_PRIORITY` sort what a pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal. If several patterns in the brackets have the same `SORT`, all that they take is sorted together. What has no `SORT`, or `SORT_NONE`, stands behind that.
+- `.ctors` and `.dtors` are the older forms of `.init_array` and `.fini_array`. If the script puts them into those, they are turned around, so that all runs in the right order. Anywhere else they stay as they are.
 
 Sections that nothing takes are *orphans*. They are placed behind the last section of their kind (code, constants, thread-local data, data, or data without contents) under their own name. Large data of the medium code model, such as `.ldata`, goes behind everything else. `--orphan-handling` can warn about them, refuse them or throw them away.
 

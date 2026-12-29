@@ -163,7 +163,7 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 
 **Checks.** Two sections with one address or load address are `NPKLD-SCR-014`, unless `--no-check-sections` is given. A region that's too small is `NPKLD-SCR-008`, with the number of bytes. `/DISCARD/` may drop the loader's tables, but not what code needs, such as the GOT (`NPKLD-SCR-017`).
 
-**What else is different with `SECTIONS`:** `.ctors` and `.dtors` are ordinary sections, there's no warning about the stack, and `.eh_frame_hdr` needs an `.eh_frame`. Doc 02 §2.3 says when loads from the GOT are shortened.
+**What else is different with `SECTIONS`:** `.ctors` and `.dtors` stay as they are unless they go to `.init_array` or `.fini_array` (doc 03 §1), there's no warning about the stack unless the script is the built-in one for `INSERT`, and `.eh_frame_hdr` needs an `.eh_frame`. Doc 02 §2.3 says when loads from the GOT are shortened.
 
 ### 3.3 Flat output
 

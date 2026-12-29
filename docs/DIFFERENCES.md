@@ -42,7 +42,6 @@ The others have these, and npkld refuses to do without them silently:
 |---|---|
 | Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
 | `extern "C++"` in version scripts | `NPKLD-SCR-012` |
-| `.ctors` and `.dtors` with contents | `NPKLD-LAY-001`, unless a linker script places them |
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
@@ -77,6 +76,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.
+- The lists of functions in `.ctors` and `.dtors`, which GCC made up to version 4.6, become part of `.init_array` and `.fini_array`, as with GNU ld. ld.lld leaves them as they are, and today's C libraries don't run them.
 - An object that keeps the name `foo` beside `foo@@V`, as `.symver foo, foo@@V` alone does, links as with ld.lld. For GNU ld that's a duplicate, except with `-r`.
 - A version script that declares a version twice is refused, as by GNU ld. ld.lld writes the version twice, and the loader only finds the first.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).

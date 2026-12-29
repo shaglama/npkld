@@ -865,12 +865,8 @@ pub func:layout_object = bool(Session->:s) never fails {
 
 // The layout that a script describes. False after an error.
 pub func:layout_with_script = bool(Session->:s) never fails {
-    if (s.script.built_in) {
-        // What the usual layout minds counts here too. Only code for an address of its own
-        // seldom has a stack from somebody else.
-        if (s.opts.section_starts.count == 0i64) { drop check_stack_notes(s); }
-        if (!(raw check_old_constructors(s))) { pass false; }
-    }
+    // Code for an address of its own seldom has a stack from somebody else.
+    if (s.script.built_in && s.opts.section_starts.count == 0i64) { drop check_stack_notes(s); }
     if (!(raw group_by_script(s))) { pass false; }
     if (!(raw check_counts(s))) { pass false; }
     drop align_tls(s);

@@ -182,7 +182,7 @@ The details begin with the number of the line.
 
 | Code | Severity | Text | What it means |
 |---|---|---|---|
-| `NPKLD-LAY-001` | Error | non-empty .ctors/.dtors sections are not supported | GCC before 4.7 made these. Compile again, or place them with a linker script. |
+| `NPKLD-LAY-001` | Error | .ctors or .dtors is no list of addresses | GCC before 4.7 made these sections, and each has 8 bytes for every function. This one is damaged, or it's something else with that name. |
 | `NPKLD-LAY-002` | Error | flat binary output exceeds 1 GiB limit | Sections are far apart. `AT` gives them load addresses that aren't. |
 | `NPKLD-LAY-003` | Warning | entry symbol not found; the program starts at its first code | |
 | `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off. |

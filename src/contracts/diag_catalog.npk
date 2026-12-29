@@ -243,7 +243,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_MIXED_STACKS)    { pass "functions that check their stack and others can't be in one object"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
     if (code == TLS_TPOFF_IN_DSO)    { pass "a shared library cannot use the local-exec TLS model"; }
-    if (code == LAY_CTORS)           { pass "non-empty .ctors/.dtors sections are not supported"; }
+    if (code == LAY_CTORS)           { pass ".ctors or .dtors is no list of addresses"; }
     if (code == LAY_FLAT_TOO_BIG)    { pass "flat binary output exceeds 1 GiB limit"; }
     if (code == LAY_NO_ENTRY)        { pass "entry symbol not found; the program starts at its first code"; }
     if (code == LAY_RWX)             { pass "writable and executable at the same time"; }

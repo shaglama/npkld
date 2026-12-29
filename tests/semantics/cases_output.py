@@ -3,7 +3,7 @@
 import re
 import struct
 
-from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC,
+from harness import (LINKERS, DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC,
                      SHF_COMPRESSED, SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Elf, Failed,
                      case, expect, expect_in, expect_not_in)
 
@@ -195,6 +195,72 @@ def constructors_run_in_order(t):
     a = t.obj("a.c", body % (300, "a", "a", "a") + 'int main(void){ puts("main"); return 0; }')
     b = t.obj("b.c", body % (200, "b", "b", "b"))
     t.prints(t.link("p", a, b), "b-early\na-early\na\nb\nmain\nb-bye\na-bye")
+
+
+# Functions in .ctors, .dtors and the newer sections, which print their names. Compilers align the lists to 8 bytes.
+OLD_ARRAYS = """
+    #include <stdio.h>
+    typedef void (*Function)(void);
+    #define LIST(number, name, ...) \\
+        __attribute__((section(name), used, aligned(8))) static Function list_##number[] = {__VA_ARGS__}
+    #define F(name) static void name(void){ printf(#name " "); }
+    F(c1) F(c2) F(c100) F(c200) F(i) F(i150) F(d1) F(d2) F(d100) F(d200) F(f) F(f150)
+    LIST(1, ".ctors", c1, c2); LIST(2, ".ctors.65435", c100); LIST(3, ".ctors.65335", c200);
+    LIST(4, ".init_array", i); LIST(5, ".init_array.00150", i150);
+    LIST(6, ".dtors", d1, d2); LIST(7, ".dtors.65435", d100); LIST(8, ".dtors.65335", d200);
+    LIST(9, ".fini_array", f); LIST(10, ".fini_array.00150", f150);
+    """
+OLD_ORDER = "c100 i150 c200 c2 c1 i more2 more1 main f d1 d2 d200 f150 d100"
+
+
+@case(differs={"lld": "leaves the lists as they are, and nothing runs them"})
+def old_constructors_run_too(t):
+    """.ctors and .dtors of old compilers become part of .init_array and .fini_array, turned around."""
+    a = t.obj("a.c", OLD_ARRAYS + 'int main(void){ printf("main "); return 0; }', "-fPIE")
+    b = t.obj("b.c", """
+        #include <stdio.h>
+        static void more1(void){ printf("more1 "); }
+        static void more2(void){ printf("more2 "); }
+        __attribute__((section(".ctors"), used, aligned(8))) static void (*list[])(void) = {more1, more2};""", "-fPIE")
+    script = t.must([LINKERS["bfd"], "--verbose"]).out.split("=" * 50)[1]
+    for kind in (["-no-pie"], ["-static"], ["-pie"], ["-static-pie"], ["-pie", "-Wl,--gc-sections"], ["-pie", "-Wl,-Ttext=0x10000000"],
+                 ["-no-pie", "-Wl,-T," + t.file("s.ld", script)]):
+        t.link("p", a, b, *kind)
+        t.prints("p", OLD_ORDER)
+        expect_not_in(".ctors", t.elf("p").section_names(), f"sections with {kind}")
+    # An object keeps them for the last link.
+    joined = t.elf(t.ld("r.o", "-r", a))
+    expect(joined.section(".ctors")["sh_size"], 16, ".ctors in an object")
+    t.link("p", "r.o", b)
+    t.prints("p", OLD_ORDER)
+
+
+@case(differs={"lld": "leaves the lists as they are, and nothing runs them"})
+def marks_of_old_constructors_stay(t):
+    """GCC's crtbegin.o and crtend.o used to mark the lists with -1 and 0. What runs there finds nothing left."""
+    begin = t.obj("crtbegin.s", '.section .ctors,"aw"\n.quad -1\n.section .dtors,"aw"\n.quad -1\n')
+    end = t.obj("crtendS.s", """
+        .section .ctors,"aw"\n list_end: .quad 0\n .section .dtors,"aw"\n .quad 0
+        .section .init,"ax"\n call run\n
+        .text\nrun: lea list_end-8(%rip), %rbx
+        1: mov (%rbx), %rax\n cmp $-1, %rax\n je 2f\n call *%rax\n sub $8, %rbx\n jmp 1b\n2: ret\n""")
+    a = t.obj("a.c", OLD_ARRAYS + 'int main(void){ printf("main "); return 0; }', "-fPIE")
+    t.ar("lib.a", "crtendS.o")
+    for last in (end, "-Wl,--whole-archive,lib.a,--no-whole-archive"):
+        t.link("p", begin, a, last)
+        expect(t.elf("p").content(".ctors"), b"\xff" * 8 + bytes(8), "marks")
+        t.prints("p", OLD_ORDER.replace("more2 more1 ", ""))
+
+
+@case
+def scripts_can_keep_old_constructors(t):
+    """A script that puts .ctors somewhere else gets them as they are, for its program to run them."""
+    a = t.obj("a.s", """
+        .text\n .globl _start\n_start: ret\none: ret\ntwo: ret
+        .section .ctors,"aw"\n .quad one, two\n .section .ctors.65000,"aw"\n .quad _start\n""")
+    t.file("own.ld", "SECTIONS { .text 0x1000 : { *(.text) } .data : { *(SORT(.ctors.*)) *(.ctors) } }")
+    elf = t.elf(t.ld("p", a, "-Town.ld"))
+    expect(struct.unpack("<3Q", elf.content(".data")), (0x1000, 0x1001, 0x1002), "list")
 
 
 @case

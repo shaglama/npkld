@@ -1,0 +1,109 @@
+// .ctors and .dtors: lists of functions to run at the start and at the end of a program, from
+// before there were .init_array and .fini_array. GCC made them up to version 4.6, and no
+// loader runs them. They were gone through the other way round, so their contents are turned
+// around, word by word, and then belong to the newer sections (plan doc 03 section 1).
+
+mod:old_arrays;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../input/elf_reader.npk".*;
+use "../input/version_script.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "./sec_group.npk".*;
+
+func:is_old_array = bool(Session->:s, InputSec->:sec) never fails {
+    if (!(raw str_starts_lit(s, sec.name, ".ctors")) && !(raw str_starts_lit(s, sec.name, ".dtors"))) { pass false; }
+    if (sec.discarded || sec.file.i <= 0i64 || sec.sh_type != SHT_PROGBITS || sec.sh_size == 0u64) { pass false; }
+    string:name = raw str_text(s, sec.name);
+    pass (sec.sh_flags & SHF_ALLOC) != 0u64 && (name.len == 6i64 || name.ptr[6i64] == 46u8);
+};
+
+// Whether a file is one of GCC's that mark the start and the end of the lists with a -1 and a 0,
+// for code of its own to run them. That finds nothing between the marks any more.
+func:has_marks = bool(Session->:s, FileId:file) never fails {
+    InputFile:f = s.files[file.i - 1i64];
+    string:name = raw str_text(s, is (f.member.i > 0i64) : f.member : f.path);
+    pass (raw glob_match("*crtbegin.o", name)) || (raw glob_match("*crtbegin?.o", name)) ||
+         (raw glob_match("*crtend.o", name)) || (raw glob_match("*crtend?.o", name));
+};
+
+// Whether the script puts a section into the output section `name`.
+func:goes_to = bool(Session->:s, int64:index, string:name) never fails {
+    int64:home = s.script.homes[index];
+    pass home >= 0i64 && raw str_eq_lit(s, s.script.out_secs[s.script.pats[home].out].name, name);
+};
+
+// Write a section and its relocations anew, with the last word first. False if it isn't a list
+// of addresses.
+func:turn_around = bool(Session->:s, int64:index) never fails {
+    InputSec:sec = s.input_secs[index];
+    int64:size = sec.sh_size =>! int64;
+    if ((size % 8i64) != 0i64) { pass false; }
+    int64:data_off = s.files[sec.file.i - 1i64].data_off;
+    int64:from = data_off + (sec.sh_offset =>! int64);
+    int64:to = raw region_room(@s.in_map, size + (sec.reloc_count * 24i64));
+    if (to < 0i64) { pass false; }
+    s.raw_bytes = raw region_view(s.in_map);
+    int64:last = size - 8i64;
+    uint64:last_off = last =>! uint64;
+    for (int64:i in 0i64...(size / 8i64)) {
+        drop store_u64(s.raw_bytes, to + last - (i * 8i64), raw load_u64(s.raw_bytes, from + (i * 8i64)));
+    }
+    int64:relocs = to + size;
+    for (int64:i in 0i64...sec.reloc_count) {
+        int64:was = sec.rel_off + (i * 24i64);
+        int64:to_be = relocs + ((sec.reloc_count - 1i64 - i) * 24i64);
+        uint64:off = raw load_u64(s.raw_bytes, was);
+        if ((off & 7u64) != 0u64 || off > last_off) { pass false; }
+        drop store_u64(s.raw_bytes, to_be, last_off - off);
+        drop store_u64(s.raw_bytes, to_be + 8i64, raw load_u64(s.raw_bytes, was + 8i64));
+        drop store_u64(s.raw_bytes, to_be + 16i64, raw load_u64(s.raw_bytes, was + 16i64));
+    }
+    s.input_secs[index].sh_offset = (to - data_off) =>! uint64;
+    s.input_secs[index].rel_off = relocs;
+    pass true;
+};
+
+// The name of the newer section that stands for .ctors.N: what ran last comes first.
+func:new_name = StrId(Session->:s, StrId:was, string:family) never fails {
+    string:name = raw str_text(s, was);
+    if (name.len <= 7i64) { pass raw intern_str(s, family); }
+    uint64:n = raw array_priority(name);
+    if (n > 65535u64) { pass raw intern_str(s, string_concat(family, raw str_slice_safe(name, 6i64, name.len))); }
+    pass raw intern_str(s, string_concat(string_concat(family, "."), int_to_string((65535u64 - n) =>! int64)));
+};
+
+// Do that for all of them. A script with a layout of its own may also want them as they are, for
+// a program that runs them itself, so it says first where they go: `placed` tells that it has.
+// False after an error.
+pub func:turn_old_arrays = bool(Session->:s, bool:placed) never fails {
+    bool:own_layout = s.script.has_sections && !s.script.built_in;
+    if (s.opts.mode == LinkMode.Relocatable || own_layout != placed) { pass true; }
+    bool:ok = true;
+    for (int64:i in 0i64...s.input_secs.len) {
+        if (!(raw is_old_array(s, @s.input_secs[i]))) { continue; }
+        InputSec:sec = s.input_secs[i];
+        bool:at_start = raw str_starts_lit(s, sec.name, ".ctors");
+        string:family = is (at_start) : ".init_array" : ".fini_array";
+        if (own_layout && !(raw goes_to(s, i, family))) { continue; }
+        if (!own_layout && (raw has_marks(s, sec.file))) { continue; }
+        if (!(raw turn_around(s, i))) {
+            InputFile:f = s.files[sec.file.i - 1i64];
+            Place:p = raw file_place(f.path, f.member);
+            p.section = sec.name;
+            discard(raw diag_record(s, LAY_CTORS, raw str_text(s, sec.name), p));
+            ok = false;
+            continue;
+        }
+        s.input_secs[i].sh_type = is (at_start) : SHT_INIT_ARRAY : SHT_FINI_ARRAY;
+        if (!own_layout) { s.input_secs[i].name = raw new_name(s, sec.name, family); }
+    }
+    pass ok;
+};

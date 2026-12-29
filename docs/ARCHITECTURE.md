@@ -242,6 +242,7 @@ About 22,000 lines, all in `src/`. Every file begins with a comment that says mo
 | --- | --- |
 | `src/layout/made_secs.npk` | the sections that the linker makes |
 | `src/layout/sec_group.npk` | output sections and their order |
+| `src/layout/old_arrays.npk` | `.ctors` and `.dtors`, which become `.init_array` and `.fini_array` |
 | `src/layout/object_layout.npk` | output sections of an object that is made of others |
 | `src/layout/segments.npk` | addresses, file offsets, program headers |
 | `src/layout/script_match.npk` | which pattern of a script takes a section |

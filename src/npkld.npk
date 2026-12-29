@@ -39,6 +39,7 @@ use "./resolve/script_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
 use "./target/x86_64_scan.npk".*;
 use "./layout/made_secs.npk".*;
+use "./layout/old_arrays.npk".*;
 use "./layout/object_layout.npk".*;
 use "./layout/property_note.npk".*;
 use "./layout/dyn_eh.npk".*;
@@ -222,7 +223,9 @@ func:link = bool(Session->:s) never fails {
     drop check_archive_duplicates(s);
     if (!relocatable || s.opts.define_common) { drop allocate_commons(s); }
     drop define_cli_numbers(s);
+    if (!(raw turn_old_arrays(s, false))) { pass false; }
     drop match_inputs(s);
+    if (!(raw turn_old_arrays(s, true))) { pass false; }
     drop register_script_symbols(s);
     drop trace_script_symbols(s);
     if (!relocatable) { drop register_synth_symbols(s); }

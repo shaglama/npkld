@@ -689,13 +689,14 @@ var: .quad 1
 # --- layout -------------------------------------------------------------------
 
 
-@case(differs={"lld": "keeps them", "bfd": "keeps them"})
+@case(differs={"lld": "keeps them"})
 def old_constructors(t):
-    """.ctors isn't supported unless it is empty."""
-    a = t.obj("a.s", '.globl main\nmain: ret\n.section .ctors,"aw"\n.quad main\n')
-    for args in ((), ("-Ttext=0x10000",)):
-        r = refuses(t, "NPKLD-LAY-001", a, "-e", "main", *args)
-        expect_in(".ctors", r.err)
+    """.ctors and .dtors hold addresses of 8 bytes and nothing else."""
+    for number, rest in enumerate(('.section .ctors,"aw"\n .quad main\n .long 1', '.section .dtors.1,"aw"\n .long 1\n .quad main\n .long 1')):
+        a = t.obj(f"a{number}.s", ".globl main\nmain: ret\n" + rest + "\n")
+        for args in ((), ("-Ttext=0x10000",)):
+            r = refuses(t, "NPKLD-LAY-001", a, "-e", "main", *args)
+            expect_in(rest.split('"')[0].split()[1].strip(","), r.err)
 
 
 @case(differs={"lld": "writes it", "bfd": "writes it"})

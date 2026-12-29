@@ -73,22 +73,6 @@ pub func:check_stack_notes = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Constructors in .ctors run in another order than those in .init_array, so
-// moving them there would be wrong.
-pub func:check_old_constructors = bool(Session->:s) never fails {
-    bool:ok = true;
-    for (int64:i in 0i64...s.input_secs.len) {
-        InputSec:sec = s.input_secs[i];
-        if (sec.discarded || sec.sh_size == 0u64 || sec.file.i <= 0i64 || (sec.sh_flags & SHF_ALLOC) == 0u64) {
-            continue;
-        }
-        if (!(raw str_starts_lit(s, sec.name, ".ctors")) && !(raw str_starts_lit(s, sec.name, ".dtors"))) { continue; }
-        discard(raw diag_record(s, LAY_CTORS, raw str_text(s, sec.name), raw file_place(s, sec.file, sec.name)));
-        ok = false;
-    }
-    pass ok;
-};
-
 // No page is both writable and executable (doc 03 section 1), so no section may be.
 func:check_write_or_execute = bool(Session->:s) never fails {
     bool:ok = true;
@@ -481,7 +465,6 @@ pub func:assign_symbol_values = NIL(Session->:s) never fails {
 // The layout without a linker script. False after an error.
 pub func:layout_elf_image = bool(Session->:s) never fails {
     drop check_stack_notes(s);
-    if (!(raw check_old_constructors(s))) { pass false; }
     if (!(raw group_sections(s))) { pass false; }
     if (!(raw check_write_or_execute(s))) { pass false; }
     drop align_tls(s);

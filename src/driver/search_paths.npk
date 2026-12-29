@@ -20,12 +20,19 @@ pub func:path_readable = bool(string:path) never fails {
     pass !r.is_error;
 };
 
+// Note a file that the output depends on, for --dependency-file.
+pub func:note_read = NIL(Session->:s, string:path) never fails {
+    if (s.opts.dep_file.len > 0i64) { drop list_push(@s.read_files, raw intern_str(s, path)); }
+    pass NIL;
+};
+
 // Read all of a file. False if that's impossible.
-pub func:read_text_file = bool(string:path, string->:out) never fails {
+pub func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
     Result<cstring>:cp = to_cstring(path);
     if (cp.is_error) { pass false; }
     Result<string>:r = read_file(cp.value);
     if (r.is_error) { pass false; }
+    drop note_read(s, path);
     (<-out) = move(r.value);
     pass true;
 };

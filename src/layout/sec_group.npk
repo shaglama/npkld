@@ -14,6 +14,8 @@ use "../resolve/str_merge.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/sort.npk".*;
 use "../io/region.npk".*;
+use "./made_secs.npk".*;
+use "./relr.npk".*;
 
 // --- names -------------------------------------------------------------------
 
@@ -260,20 +262,21 @@ func:rank_read_only = int64(string:name, uint32:sh_type) pure never fails {
     if (raw str_eq(name, ".note.gnu.property")) { pass 1i64; }
     if (raw str_eq(name, ".note.gnu.build-id")) { pass 2i64; }
     if (sh_type == SHT_NOTE) { pass 3i64; }
-    if (sh_type == SHT_GNU_HASH) { pass 4i64; }
+    if (sh_type == SHT_GNU_HASH || sh_type == SHT_HASH) { pass 4i64; }
     if (sh_type == SHT_DYNSYM) { pass 5i64; }
     if (raw str_eq(name, ".dynstr")) { pass 6i64; }
     if (sh_type == SHT_GNU_VERSYM) { pass 7i64; }
     if (sh_type == SHT_GNU_VERDEF) { pass 8i64; }
     if (sh_type == SHT_GNU_VERNEED) { pass 9i64; }
     if (raw str_eq(name, ".rela.dyn")) { pass 10i64; }
-    if (raw str_eq(name, ".rela.plt")) { pass 11i64; }
-    if (raw str_eq(name, ".rela.iplt")) { pass 12i64; }
-    if (raw str_eq(name, ".rodata")) { pass 13i64; }
-    if (raw str_eq(name, ".gcc_except_table")) { pass 15i64; }
-    if (raw str_eq(name, ".eh_frame_hdr")) { pass 16i64; }
-    if (raw str_eq(name, ".eh_frame")) { pass 17i64; }
-    pass 14i64;
+    if (sh_type == SHT_RELR) { pass 11i64; }
+    if (raw str_eq(name, ".rela.plt")) { pass 12i64; }
+    if (raw str_eq(name, ".rela.iplt")) { pass 13i64; }
+    if (raw str_eq(name, ".rodata")) { pass 14i64; }
+    if (raw str_eq(name, ".gcc_except_table")) { pass 16i64; }
+    if (raw str_eq(name, ".eh_frame_hdr")) { pass 17i64; }
+    if (raw str_eq(name, ".eh_frame")) { pass 18i64; }
+    pass 15i64;
 };
 
 func:rank_code = int64(string:name) pure never fails {
@@ -409,6 +412,21 @@ pub func:default_fill = ScrFill(Session->:s, OutSec->:os) never fails {
     pass raw byte_fill(is (runs_on) : 090hexu8 : 0CChexu8);
 };
 
+// Make room for .relr.dyn, whose size follows from the places in the other sections.
+func:place_relr = NIL(Session->:s) never fails {
+    if (!(raw fit_relr(s))) { pass NIL; }
+    InputSec:table = s.input_secs[(raw made_id(s, Made.RelrDyn)).i - 1i64];
+    OutSec->:os = @s.out_secs[table.out_sec.i - 1i64];
+    uint64:at = 0u64;
+    for (int64:i in os.first_member...(os.first_member + os.member_count)) {
+        InputSec->:sec = @s.input_secs[s.members[i]];
+        sec.out_offset = raw align_up(at, sec.sh_addralign);
+        at = sec.out_offset + sec.sh_size;
+    }
+    os.size = at;
+    pass NIL;
+};
+
 // Give every member its offset, and so every output section its size.
 func:place_members = bool(Session->:s) never fails {
     uint64:total = 0u64;
@@ -437,6 +455,7 @@ func:place_members = bool(Session->:s) never fails {
             pass false;
         }
     }
+    drop place_relr(s);
     pass true;
 };
 

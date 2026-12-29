@@ -43,10 +43,12 @@ use "./layout/segments.npk".*;
 use "./layout/script_match.npk".*;
 use "./layout/script_layout.npk".*;
 use "./emit/writer.npk".*;
+use "./emit/dep_file.npk".*;
+use "./emit/memory_usage.npk".*;
 
 // Read a text file that an option names.
 func:read_option_file = bool(Session->:s, string:path, string->:out) never fails {
-    if (raw read_text_file(path, out)) { pass true; }
+    if (raw read_text_file(s, path, out)) { pass true; }
     discard(raw diag_simple(s, CLI_INPUT_READ, path));
     pass false;
 };
@@ -193,8 +195,9 @@ func:link = bool(Session->:s) never fails {
 
     // Where it goes. All sizes are known by now.
     drop plan_dynamic_tables(s);
-    if (!(raw lay_out(s)) || s.error_count > 0i64) { pass false; }
-    pass raw emit_output(s);
+    if (!(raw lay_out(s)) || s.error_count > 0i64 || s.start_over) { pass false; }
+    if (!(raw emit_output(s))) { pass false; }
+    pass s.opts.dep_file.len == 0i64 || raw write_dep_file(s);
 };
 
 // Errors of the inputs count more than those of the command line and of files.
@@ -204,8 +207,10 @@ func:exit_code = int32(Session->:s, bool:ok) never fails {
     pass EXIT_LINK;
 };
 
-// Do what the command line asks for. False if that has to be done again without
-// shortening loads from the GOT (see reloc/gotpcrelx.npk).
+// Do what the command line asks for. False if that has to be done again without what
+// is decided before layout and may turn out not to suit it, as a linker script can put
+// anything anywhere: shortened loads from the GOT (reloc/gotpcrelx.npk), and packed
+// relocations (layout/relr.npk).
 func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
     Session:s = raw session_init();
     List<string>:args = raw list_init::<string>(16i64);
@@ -217,11 +222,13 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
     if (ok && s.cli_done) { (<-code) = EXIT_OK; pass true; }
     if (!first) {
         s.opts.no_relax = true;
+        s.opts.pack_relative = false;
         s.opts.trace = false; // this has been said already
         s.opts.print_gc = false;
     }
     if (ok) { ok = raw link(@s); }
-    if (first && s.out_of_reach) { pass false; }
+    if (first && s.start_over) { pass false; }
+    if (s.opts.print_memory && s.out_secs.count > 0i64) { drop print_memory_usage(@s); }
     (<-code) = raw exit_code(@s, ok);
     if (s.diags.count > 0i64 || s.opts.json_diag) {
         if (!(raw flush_diagnostics(@s, <-code)) && (<-code) == EXIT_OK) { (<-code) = EXIT_USAGE; }

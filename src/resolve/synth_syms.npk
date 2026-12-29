@@ -129,6 +129,15 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
         drop make_named(s, "__bss_start", ends);
     }
 
+    // Where this module's thread-local block starts, for code that uses descriptors
+    // (doc 02 section 4).
+    SymId:tls_base = raw sym_find(s, raw intern_str(s, "_TLS_MODULE_BASE_"));
+    if (raw is_missing(s, tls_base)) {
+        drop make_symbol(s, tls_base, STV_HIDDEN);
+        s.symbols[tls_base.i - 1i64].def_type = STT_TLS;
+        s.slot_plan.tls_base = tls_base;
+    }
+
     if (s.opts.mode == LinkMode.StaticExec) {
         drop make_named(s, "__rela_iplt_start", STV_HIDDEN);
         drop make_named(s, "__rela_iplt_end", STV_HIDDEN);
@@ -217,10 +226,21 @@ func:image_ends = ImageEnds(Session->:s, uint64:base) never fails {
     pass e;
 };
 
+// Start of the thread-local block, in its first section.
+func:tls_spot = Spot(Session->:s, Spot:otherwise) never fails {
+    for (int64:i in 0i64...s.out_secs.count) {
+        if ((s.out_secs[i].sh_flags & SHF_TLS) != 0u64) {
+            pass Spot{ vaddr: s.dyn_tbls.tls_vaddr, sec: s.out_secs[i].id };
+        }
+    }
+    pass otherwise;
+};
+
 // `start` is the start of the image, which counts as part of the first section.
 func:synth_spot = Spot(Session->:s, StrId:id, Spot:start, ImageEnds:ends) never fails {
     string:n = raw str_text(s, id);
     if (raw str_eq(n, "_DYNAMIC")) { pass raw start_of_made(s, Made.Dynamic, start); }
+    if (raw str_eq(n, "_TLS_MODULE_BASE_")) { pass raw tls_spot(s, start); }
     if (raw str_eq(n, "_GLOBAL_OFFSET_TABLE_")) {
         pass raw start_of_made(s, Made.GotPlt, raw start_of_made(s, Made.Got, start));
     }

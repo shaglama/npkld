@@ -25,18 +25,6 @@ use "./property_note.npk".*;
 use "./sec_group.npk".*;
 use "../emit/build_id.npk".*;
 
-// System V ELF hash (used in Elf64_Verdef.vd_hash and Elf64_Vernaux.vna_hash).
-pub func:elf_sysv_hash = uint32(string:s) pure never fails {
-    uint32:h = 0u32;
-    for (int64:i in 0i64...s.len) {
-        h = (h << 4u32) +% (s.ptr[i] => uint32);
-        uint32:g = h & 0F0000000hexu32;
-        if (g != 0u32) { h = h ^ (g >> 24u32); }
-        h = h & (~g);
-    }
-    pass h;
-};
-
 func:dynstr_add = uint32(Session->:s, string:txt) never fails {
     if (txt.len == 0i64) { pass 0u32; }
     uint32:off = s.dynstr_bytes.count =>! uint32;
@@ -135,7 +123,8 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
     drop dt_array(s, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, ".init_array");
     drop dt_array(s, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, ".fini_array");
 
-    drop dt_address(s, DT_GNU_HASH, Made.GnuHash);
+    if (raw has_made(s, Made.Hash)) { drop dt_address(s, DT_HASH, Made.Hash); }
+    if (raw has_made(s, Made.GnuHash)) { drop dt_address(s, DT_GNU_HASH, Made.GnuHash); }
     drop dt_address(s, DT_STRTAB, Made.DynStr);
     drop dt_address(s, DT_SYMTAB, Made.DynSym);
     drop dt_size(s, DT_STRSZ, Made.DynStr);
@@ -146,6 +135,11 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
         drop dt_size(s, DT_RELASZ, Made.RelaDyn);
         drop dt_value(s, DT_RELAENT, ELF64_RELA_SIZE);
         if (s.slot_plan.relacount > 0i64) { drop dt_value(s, DT_RELACOUNT, s.slot_plan.relacount =>! uint64); }
+    }
+    if (raw has_made(s, Made.RelrDyn)) {
+        drop dt_address(s, DT_RELR, Made.RelrDyn);
+        drop dt_size(s, DT_RELRSZ, Made.RelrDyn);
+        drop dt_value(s, DT_RELRENT, 8u64);
     }
     if (raw has_made(s, Made.RelaPlt)) {
         drop dt_address(s, DT_PLTGOT, Made.GotPlt);
@@ -249,6 +243,42 @@ func:version_source = FileId(Session->:s, SymId:sid) never fails {
     pass g.def_file;
 };
 
+// Add a version to those that this module needs of a library. Returns its number.
+func:add_verneed = int64(Session->:s, VerNeedLib->:lib, StrId:version) never fails {
+    int64:a = s.verneed_auxs.count;
+    string:name = raw str_text(s, version);
+    drop list_push(@s.verneed_auxs, VerNeedAux{
+        ver_name: version, ver_name_off: raw dynstr_add(s, name),
+        elf_hash: raw elf_sysv_hash(name), out_ndx: 0u16, weak_only: true, next: 0i64 - 1i64
+    });
+    if (lib.last_aux < 0i64) { lib.first_aux = a; }
+    else { s.verneed_auxs[lib.last_aux].next = a; }
+    lib.last_aux = a;
+    lib.aux_count = lib.aux_count + 1i64;
+    pass a;
+};
+
+// A glibc that doesn't know .relr.dyn would run the program all the same, with words
+// that were never moved. One that does has a version for the program to ask for.
+func:need_relr_version = NIL(Session->:s) never fails {
+    if (!s.opts.relr_version || !(raw has_made(s, Made.RelrDyn))) { pass NIL; }
+    for (int64:l in 0i64...s.verneed_libs.count) {
+        VerNeedLib:lib = s.verneed_libs[l];
+        if (!(raw str_starts_lit(s, lib.soname, "libc.so."))) { continue; }
+        bool:is_glibc = false;
+        int64:a = lib.first_aux;
+        while (a >= 0i64) decreases s.verneed_auxs.count - a {
+            if (raw str_starts_lit(s, s.verneed_auxs[a].ver_name, "GLIBC_2.")) { is_glibc = true; }
+            a = s.verneed_auxs[a].next;
+        }
+        if (!is_glibc) { continue; }
+        a = raw add_verneed(s, @lib, raw intern_str(s, "GLIBC_ABI_DT_RELR"));
+        s.verneed_auxs[a].weak_only = false;
+        s.verneed_libs[l] = lib;
+    }
+    pass NIL;
+};
+
 // List the versions this module needs of each library. `first_ndx` is the first
 // free version number. Returns the size of .gnu.version_r.
 func:plan_verneeds = uint64(Session->:s, uint16:first_ndx) never fails {
@@ -269,28 +299,21 @@ func:plan_verneeds = uint64(Session->:s, uint16:first_ndx) never fails {
                 first_aux: none, last_aux: none, aux_count: 0i64
             });
         }
-        VerNeedLib->:lib = @s.verneed_libs[lib_of[file.i]];
-        Symbol->:g = @s.symbols[sid.i - 1i64];
+        VerNeedLib:lib = s.verneed_libs[lib_of[file.i]];
+        Symbol:g = s.symbols[sid.i - 1i64];
         bool:weak = !(raw ref_has_strong(g.refs)) && (raw ref_has_weak(g.refs));
         int64:a = lib.first_aux;
         while (a != none && s.verneed_auxs[a].ver_name.i != g.version.i) decreases s.verneed_auxs.count - a {
             a = s.verneed_auxs[a].next;
         }
         if (a == none) {
-            a = s.verneed_auxs.count;
-            string:name = raw str_text(s, g.version);
-            drop list_push(@s.verneed_auxs, VerNeedAux{
-                ver_name: g.version, ver_name_off: raw dynstr_add(s, name),
-                elf_hash: raw elf_sysv_hash(name), out_ndx: 0u16, weak_only: true, next: none
-            });
-            if (lib.last_aux == none) { lib.first_aux = a; }
-            else { s.verneed_auxs[lib.last_aux].next = a; }
-            lib.last_aux = a;
-            lib.aux_count = lib.aux_count + 1i64;
+            a = raw add_verneed(s, @lib, g.version);
+            s.verneed_libs[lib_of[file.i]] = lib;
         }
         if (!weak) { s.verneed_auxs[a].weak_only = false; }
         drop list_push(@aux_of, a);
     }
+    drop need_relr_version(s);
     uint16:ndx = first_ndx;
     for (int64:l in 0i64...s.verneed_libs.count) {
         int64:a = s.verneed_libs[l].first_aux;
@@ -349,6 +372,8 @@ func:size_slots = NIL(Session->:s) never fails {
     SlotPlan:sp = s.slot_plan;
     uint64:plts = sp.plt_count =>! uint64;
     drop set_made_size(s, Made.RelaDyn, (sp.rela_dyn_count =>! uint64) * ELF64_RELA_SIZE);
+    // Any size will do for now. Layout finds the one it needs (layout/relr.npk).
+    if (sp.relr_count > 0i64) { drop set_made_size(s, Made.RelrDyn, 8u64); }
     drop set_made_size(s, Made.RelaPlt, (sp.rela_plt_count =>! uint64) * ELF64_RELA_SIZE);
     drop set_made_size(s, Made.RelaIplt, (sp.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE);
     drop set_made_size(s, Made.PltGot, (sp.plt_got_count =>! uint64) * 8u64);
@@ -380,7 +405,9 @@ pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
         s.opts.interp.len > 0i64 && !s.opts.no_dynamic_linker) {
         drop set_made_size(s, Made.Interp, (s.opts.interp.len + 1i64) =>! uint64);
     }
-    drop set_made_size(s, Made.GnuHash, raw plan_dynsym_and_gnu_hash(s));
+    uint64:gnu_size = raw plan_dynsym_and_gnu_hash(s);
+    if (s.opts.hash_gnu) { drop set_made_size(s, Made.GnuHash, gnu_size); }
+    if (s.opts.hash_sysv) { drop set_made_size(s, Made.Hash, raw sysv_hash_size(s)); }
     drop set_made_size(s, Made.DynSym, (s.dyn_tbls.dynsym_count =>! uint64) * ELF64_SYM_SIZE);
 
     drop list_push(@s.dynstr_bytes, 0u8);
@@ -503,6 +530,7 @@ pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
     if (raw has_made(s, Made.DynStr)) { drop bytes_put_list(img, raw made_pos(s, Made.DynStr), @s.dynstr_bytes); }
     if (raw has_made(s, Made.DynSym)) { drop emit_dynsym(s, img); }
     drop emit_gnu_hash(s, img);
+    drop emit_sysv_hash(s, img);
     if (raw has_made(s, Made.VerSym)) {
         int64:base = raw made_pos(s, Made.VerSym);
         for (int64:i in 0i64...s.dynsym_items.count) {

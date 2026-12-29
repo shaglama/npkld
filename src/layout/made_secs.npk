@@ -20,6 +20,7 @@ pub enum:Made = {
     Interp;
     Property;
     BuildId;
+    Hash;
     GnuHash;
     DynSym;
     DynStr;
@@ -27,6 +28,7 @@ pub enum:Made = {
     VerDef;
     VerNeed;
     RelaDyn;
+    RelrDyn;
     RelaPlt;
     RelaIplt;
     EhFrameHdr;
@@ -64,6 +66,7 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".interp",            SHT_PROGBITS,    0u64, 1u64,  0u64);
     drop add_made(s, ".note.gnu.property", SHT_NOTE,        0u64, 8u64,  0u64);
     drop add_made(s, ".note.gnu.build-id", SHT_NOTE,        0u64, 4u64,  0u64);
+    drop add_made(s, ".hash",              SHT_HASH,        0u64, 8u64,  4u64);
     drop add_made(s, ".gnu.hash",          SHT_GNU_HASH,    0u64, 8u64,  0u64);
     drop add_made(s, ".dynsym",            SHT_DYNSYM,      0u64, 8u64,  ELF64_SYM_SIZE);
     drop add_made(s, ".dynstr",            SHT_STRTAB,      0u64, 1u64,  0u64);
@@ -71,6 +74,7 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".gnu.version_d",     SHT_GNU_VERDEF,  0u64, 8u64,  0u64);
     drop add_made(s, ".gnu.version_r",     SHT_GNU_VERNEED, 0u64, 8u64,  0u64);
     drop add_made(s, ".rela.dyn",          SHT_RELA,        0u64, 8u64,  ELF64_RELA_SIZE);
+    drop add_made(s, ".relr.dyn",          SHT_RELR,        0u64, 8u64,  8u64);
     drop add_made(s, ".rela.plt",          SHT_RELA,        SHF_INFO_LINK, 8u64, ELF64_RELA_SIZE);
     drop add_made(s, ".rela.iplt",         SHT_RELA,        SHF_INFO_LINK, 8u64, ELF64_RELA_SIZE);
     drop add_made(s, ".eh_frame_hdr",      SHT_PROGBITS,    0u64, 4u64,  0u64);

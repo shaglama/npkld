@@ -12,12 +12,17 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../layout/made_secs.npk".*;
+use "../layout/relr.npk".*;
 use "../io/region.npk".*;
 
+// Note a relocation for the loader. One that only moves a word goes to .relr.dyn if
+// that's asked for and possible.
 pub func:add_dyn_reloc = NIL(Session->:s, DynReloc:dr) never fails {
+    if (dr.r_type == R_X86_64_RELATIVE && raw can_pack(s, dr.in_sec, dr.offset)) { dr.table = DynTable.RelrDyn; }
     s.dyn_relocs = raw table_push::<DynReloc>(@s.dynrel_map, dr);
     pick (dr.table) {
         (DynTable.RelaDyn)  { s.slot_plan.rela_dyn_count = s.slot_plan.rela_dyn_count + 1i64; },
+        (DynTable.RelrDyn)  { s.slot_plan.relr_count = s.slot_plan.relr_count + 1i64; pass NIL; },
         (DynTable.RelaPlt)  { s.slot_plan.rela_plt_count = s.slot_plan.rela_plt_count + 1i64; },
         (DynTable.RelaIplt) { s.slot_plan.rela_iplt_count = s.slot_plan.rela_iplt_count + 1i64; }
     }
@@ -210,6 +215,11 @@ func:give_tls = NIL(Session->:s, SymId:sid, uint8:needs) never fails {
         s.symbols[sid.i - 1i64].tls_ie_slot = id;
         drop add_table_reloc(s, Made.Got, s.got_slots[id.i - 1i64].offset, R_X86_64_TPOFF64, sid);
     }
+    if ((needs & NEED_TLSDESC) != 0u8) {
+        GotSlotId:id = raw add_got_slot(s, GotKind.GotTlsDesc, sid, 2i64);
+        s.symbols[sid.i - 1i64].tls_desc_slot = id;
+        drop add_table_reloc(s, Made.Got, s.got_slots[id.i - 1i64].offset, R_X86_64_TLSDESC, sid);
+    }
     pass NIL;
 };
 
@@ -238,7 +248,7 @@ pub func:allocate_slots = NIL(Session->:s) never fails {
                         (raw sym_is_dynamic(@s.symbols[sid.i - 1i64]));
             if (stub) { drop give_plt(s, sid); }
         }
-        if ((needs & (NEED_TLSGD | NEED_TLSIE)) != 0u8) { drop give_tls(s, sid, needs); }
+        if ((needs & (NEED_TLSGD | NEED_TLSIE | NEED_TLSDESC)) != 0u8) { drop give_tls(s, sid, needs); }
     }
     pass NIL;
 };

@@ -178,6 +178,12 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
         if (relax == TlsRelaxKind.TlsNone) { drop need(s, raw record_of(s, m, rel), NEED_TLSIE); }
         pass true;
     }
+    if (rt == R_X86_64_GOTPC32_TLSDESC) {
+        if (relax == TlsRelaxKind.DescToIe) { drop need(s, raw record_of(s, m, rel), NEED_TLSIE); }
+        else if (relax == TlsRelaxKind.TlsNone) { drop need(s, raw record_of(s, m, rel), NEED_TLSDESC); }
+        pass true;
+    }
+    if (rt == R_X86_64_TLSDESC_CALL) { pass true; }
     // An offset that has to be known now: the variable must be in this module.
     if (t.dynamic) {
         pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against a thread-local symbol of another module");

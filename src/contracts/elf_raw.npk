@@ -57,6 +57,7 @@ pub fixed uint32:SHT_FINI_ARRAY     = 15u32;
 pub fixed uint32:SHT_PREINIT_ARRAY  = 16u32;
 pub fixed uint32:SHT_GROUP          = 17u32;
 pub fixed uint32:SHT_SYMTAB_SHNDX   = 18u32;
+pub fixed uint32:SHT_RELR           = 19u32;
 pub fixed uint32:SHT_GNU_HASH       = 06FFFFFF6hexu32;
 pub fixed uint32:SHT_GNU_VERDEF     = 06FFFFFFDhexu32;
 pub fixed uint32:SHT_GNU_VERNEED    = 06FFFFFFEhexu32;
@@ -169,6 +170,9 @@ pub fixed uint64:DT_RUNPATH         = 29u64;
 pub fixed uint64:DT_FLAGS           = 30u64;
 pub fixed uint64:DT_PREINIT_ARRAY   = 32u64;
 pub fixed uint64:DT_PREINIT_ARRAYSZ = 33u64;
+pub fixed uint64:DT_RELRSZ          = 35u64;
+pub fixed uint64:DT_RELR            = 36u64;
+pub fixed uint64:DT_RELRENT         = 37u64;
 pub fixed uint64:DT_GNU_HASH        = 06FFFFEF5hexu64;
 pub fixed uint64:DT_VERSYM          = 06FFFFFF0hexu64;
 pub fixed uint64:DT_RELACOUNT       = 06FFFFFF9hexu64;
@@ -206,7 +210,7 @@ pub fixed uint32:NT_GNU_ABI_TAG         = 1u32;
 pub fixed uint32:NT_GNU_BUILD_ID        = 3u32;
 pub fixed uint32:NT_GNU_PROPERTY_TYPE_0 = 5u32;
 
-// x86-64 relocations 0..42 (doc 02 section 2.1: 25 accepted, 16 refused, 2 reserved)
+// x86-64 relocations 0..42 (doc 02 section 2.1: 27 accepted, 14 refused, 2 reserved)
 pub fixed uint32:R_X86_64_NONE            = 0u32;
 pub fixed uint32:R_X86_64_64              = 1u32;
 pub fixed uint32:R_X86_64_PC32            = 2u32;
@@ -263,6 +267,7 @@ pub func:reloc_classify = RelocAccept(uint32:t) pure never fails {
         t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32 || t == R_X86_64_PC64 ||
         t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
         t == R_X86_64_SIZE32 || t == R_X86_64_SIZE64 ||
+        t == R_X86_64_GOTPC32_TLSDESC || t == R_X86_64_TLSDESC_CALL ||
         t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX) {
         pass RelocAccept.Accepted;
     }
@@ -273,6 +278,7 @@ pub func:reloc_width = int64(uint32:t) pure never fails {
     if (t == R_X86_64_NONE) { pass 0i64; }
     if (t == R_X86_64_8 || t == R_X86_64_PC8) { pass 1i64; }
     if (t == R_X86_64_16 || t == R_X86_64_PC16) { pass 2i64; }
+    if (t == R_X86_64_TLSDESC_CALL) { pass 2i64; } // it marks a call through a register
     if (t == R_X86_64_64 || t == R_X86_64_DTPOFF64 || t == R_X86_64_PC64 ||
         t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC64 || t == R_X86_64_SIZE64) {
         pass 8i64;
@@ -283,7 +289,8 @@ pub func:reloc_width = int64(uint32:t) pure never fails {
 pub func:reloc_is_tls = bool(uint32:t) pure never fails {
     pass t == R_X86_64_TLSGD || t == R_X86_64_TLSLD ||
          t == R_X86_64_DTPOFF32 || t == R_X86_64_DTPOFF64 ||
-         t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32;
+         t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32 ||
+         t == R_X86_64_GOTPC32_TLSDESC || t == R_X86_64_TLSDESC_CALL;
 };
 
 pub func:reloc_is_pcrel = bool(uint32:t) pure never fails {
@@ -291,7 +298,8 @@ pub func:reloc_is_pcrel = bool(uint32:t) pure never fails {
          t == R_X86_64_PC16 || t == R_X86_64_PC8 || t == R_X86_64_PC64 ||
          t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
          t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX ||
-         t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_GOTTPOFF;
+         t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_GOTTPOFF ||
+         t == R_X86_64_GOTPC32_TLSDESC;
 };
 
 pub func:reloc_name = string(uint32:t) pure never fails {

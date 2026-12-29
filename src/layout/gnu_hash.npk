@@ -1,4 +1,5 @@
-// .gnu.hash table planner & emitter (plan doc 03 section 2.2 & WP-27).
+// The order of .dynsym, and the tables that find a name in it: .gnu.hash and .hash
+// (plan doc 03 section 2.2 & WP-27).
 //
 // .dynsym order:
 //   [0]                 = STN_UNDEF
@@ -18,6 +19,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../io/cursor.npk".*;
+use "../io/region.npk".*;
 use "./made_secs.npk".*;
 
 func:str_less = bool(string:a, string:b) pure never fails {
@@ -203,6 +205,45 @@ pub func:emit_gnu_hash = NIL(Session->:s, uint8[]:img) never fails {
     for (int64:i in 0i64...chains.count) {
         drop patch_u32(img, pos, chains[i]);
         pos = pos + 4i64;
+    }
+    pass NIL;
+};
+
+// --- the older table, .hash --------------------------------------------------
+
+// Its hash function, which symbol versions use as well.
+pub func:elf_sysv_hash = uint32(string:s) pure never fails {
+    uint32:h = 0u32;
+    for (int64:i in 0i64...s.len) {
+        h = (h << 4u32) +% (s.ptr[i] => uint32);
+        uint32:g = h & 0F0000000hexu32;
+        if (g != 0u32) { h = h ^ (g >> 24u32); }
+        h = h & (~g);
+    }
+    pass h;
+};
+
+// As many buckets as symbols, like ld.lld: this table is there for old loaders, and
+// has nothing like the filter of .gnu.hash.
+pub func:sysv_hash_size = uint64(Session->:s) never fails {
+    pass 8u64 + ((s.dyn_tbls.dynsym_count =>! uint64) * 8u64);
+};
+
+// Two counts, the first symbol of each bucket, and the one after each symbol in its
+// bucket.
+pub func:emit_sysv_hash = NIL(Session->:s, uint8[]:img) never fails {
+    if (!(raw has_made(s, Made.Hash))) { pass NIL; }
+    int64:base = raw made_pos(s, Made.Hash);
+    int64:n = s.dyn_tbls.dynsym_count;
+    drop patch_u32(img, base, n =>! uint32);
+    drop patch_u32(img, base + 4i64, n =>! uint32);
+    int64:buckets = base + 8i64;
+    int64:chains = buckets + (n * 4i64);
+    for (int64:i in 1i64...n) {
+        string:name = raw sym_base_name(s, s.symbols[s.dynsym_items[i].sym.i - 1i64].name);
+        int64:b = ((raw elf_sysv_hash(name)) => int64) % n;
+        drop patch_u32(img, chains + (i * 4i64), raw load_u32(img, buckets + (b * 4i64)));
+        drop patch_u32(img, buckets + (b * 4i64), i =>! uint32);
     }
     pass NIL;
 };

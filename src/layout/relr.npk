@@ -1,0 +1,115 @@
+// .relr.dyn: the words that the loader only has to move along with the image, packed
+// (plan doc 03 section 2.4). The words themselves hold the addresses of the link.
+//
+// An even entry is the address of such a word. An odd one stands for the 63 words
+// behind the last place, one bit for each. Every output section begins with an
+// address, so the number of entries follows from the places inside of the sections
+// and is known before their addresses are.
+
+mod:relr;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "./made_secs.npk".*;
+
+// A place is the number of an output section, and below it 47 bits for the offset
+// (see IMAGE_MAX).
+fixed uint64:SEC_SHIFT   = 47u64;
+fixed uint64:OFFSET_MASK = 07FFFFFFFFFFFhexu64;
+
+// Bytes that one odd entry covers.
+fixed uint64:ENTRY_SPAN = 504u64;
+
+// Whether an entry can name this place, wherever its section goes: it has to be even.
+pub func:can_pack = bool(Session->:s, SecId:sec, uint64:offset) never fails {
+    pass s.opts.pack_relative && (offset & 1u64) == 0u64 && s.input_secs[sec.i - 1i64].sh_addralign >= 2u64;
+};
+
+func:packed_places = List<SortItem>(Session->:s) never fails {
+    List<SortItem>:places = raw list_init::<SortItem>(s.slot_plan.relr_count + 1i64);
+    for (int64:i in 0i64...s.dyn_relocs.len) {
+        DynReloc->:dr = @s.dyn_relocs[i];
+        if (dr.table != DynTable.RelrDyn) { continue; }
+        InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+        if (sec.out_sec.i <= 0i64) { continue; }
+        uint64:offset = (sec.out_offset +% dr.offset) & OFFSET_MASK;
+        drop list_push(@places, SortItem{ key: ((sec.out_sec.i =>! uint64) << SEC_SHIFT) | offset, val: i });
+    }
+    drop sort_items(@places);
+    pass move(places);
+};
+
+func:place_vaddr = uint64(Session->:s, uint64:place) never fails {
+    pass s.out_secs[((place >> SEC_SHIFT) =>! int64) - 1i64].vaddr +% (place & OFFSET_MASK);
+};
+
+// The entries, whose addresses are right once layout is done.
+func:make_entries = List<uint64>(Session->:s) never fails {
+    List<SortItem>:places = raw packed_places(s);
+    int64:n = places.count;
+    List<uint64>:entries = raw list_init::<uint64>((n / 16i64) + 8i64);
+    int64:i = 0i64;
+    while (i < n) decreases n - i {
+        uint64:at = places[i].key;
+        drop list_push(@entries, raw place_vaddr(s, at));
+        uint64:next = at + 8u64;
+        uint64:bits = 1u64;
+        i = i + 1i64;
+        while (bits != 0u64) unbounded { // until nothing more is near
+            bits = 0u64;
+            while (i < n) decreases n - i {
+                uint64:key = places[i].key;
+                if (key != at) { // a word is moved only once
+                    uint64:distance = key -% next;
+                    if (distance >= ENTRY_SPAN || (distance & 7u64) != 0u64) { break; }
+                    bits = bits | (1u64 << (distance / 8u64));
+                    at = key;
+                }
+                i = i + 1i64;
+            }
+            if (bits != 0u64) { drop list_push(@entries, (bits << 1u64) | 1u64); }
+            next = next + ENTRY_SPAN;
+        }
+    }
+    pass move(entries);
+};
+
+// Give the table its size, once all members of the output sections have their offsets.
+// It never shrinks, so that linker scripts come to rest. True if it has grown.
+pub func:fit_relr = bool(Session->:s) never fails {
+    if (!(raw has_made(s, Made.RelrDyn))) { pass false; }
+    List<uint64>:entries = raw make_entries(s);
+    uint64:size = (entries.count =>! uint64) * 8u64;
+    SecId:id = raw made_id(s, Made.RelrDyn);
+    if (size <= s.input_secs[id.i - 1i64].sh_size) { pass false; }
+    s.input_secs[id.i - 1i64].sh_size = size;
+    pass true;
+};
+
+// Whether all words are at even addresses. A linker script can put them elsewhere.
+pub func:relr_is_even = bool(Session->:s) never fails {
+    if (!(raw has_made(s, Made.RelrDyn))) { pass true; }
+    List<SortItem>:places = raw packed_places(s);
+    for (int64:i in 0i64...places.count) {
+        if (((raw place_vaddr(s, places[i].key)) & 1u64) != 0u64) { pass false; }
+    }
+    pass true;
+};
+
+pub func:emit_relr = NIL(Session->:s, uint8[]:img) never fails {
+    if (!(raw has_made(s, Made.RelrDyn))) { pass NIL; }
+    List<uint64>:entries = raw make_entries(s);
+    int64:base = raw made_pos(s, Made.RelrDyn);
+    int64:room = (raw made_size(s, Made.RelrDyn)) =>! int64;
+    for (int64:i in 0i64...(room / 8i64)) {
+        // An odd entry without other bits moves nothing.
+        drop patch_u64(img, base + (i * 8i64), is (i < entries.count) : entries[i] : 1u64);
+    }
+    pass NIL;
+};

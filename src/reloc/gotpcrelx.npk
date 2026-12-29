@@ -30,7 +30,7 @@ pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:r
     uint64:dist = (target -% place) -% 4u64;
     if (!(raw fits_i32s(dist)) || !(raw fits_i32s(dist +% 1u64))) {
         if (!s.script.given) { pass raw relax_defect(s, sec, ri, "the target is out of range"); }
-        s.out_of_reach = true;
+        s.start_over = true;
         pass false;
     }
     uint32:disp = (dist & 0FFFFFFFFhexu64) =>! uint32;

@@ -886,7 +886,7 @@ func:read_include = NIL(Session->:s, string:src, Lex->:lx, Level:level, int64:ou
     if (depth <= 0i64 || s.script_stack.count >= 16i64) { drop lex_fail(s, lx, SCR_DEPTH, name); pass NIL; }
     string:path = raw resolve_script_file(s, raw str_text(s, lx.file), name);
     string:text = "";
-    if (path.len == 0i64 || !(raw read_text_file(path, @text))) {
+    if (path.len == 0i64 || !(raw read_text_file(s, path, @text))) {
         drop lex_fail(s, lx, CLI_INPUT_READ, name);
         pass NIL;
     }

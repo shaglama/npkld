@@ -6,6 +6,9 @@
 //   LD->LE (13B): 66 66 66 66 64 48 8B 04 25 00000000
 //   IE->LE mov  : 48/4C 8B /r  -> 48/49 C7 C0+r <offset>
 //   IE->LE add  : 48/4C 03 /r  -> 48/49 81 C0+r <offset>
+//   Desc->LE    : 48/4C 8D /r  -> 48/49 C7 C0+r <offset>
+//   Desc->IE    : 48/4C 8D /r  -> 48/4C 8B /r <distance to the GOT slot>
+//                 FF 10        -> 66 90, for the call of either
 //
 // The scan has checked the bytes of every sequence. `dst` is where the field of
 // the first relocation is in the image.
@@ -52,14 +55,29 @@ pub func:rewrite_ld_to_le = NIL(uint8[]:img, int64:dst) never fails {
 };
 
 // The register moves from the reg field to the r/m field, and its fourth bit
-// from REX.R to REX.B.
+// from REX.R to REX.B. An `add` stays one; a load and a descriptor's `lea` become
+// a `mov` of the offset itself.
 pub func:rewrite_ie_to_le = NIL(uint8[]:img, int64:dst, uint32:offset) never fails {
     uint8:rex = img[dst - 3i64];
     uint8:op = img[dst - 2i64];
     uint8:reg = (img[dst - 1i64] >> 3u8) & 7u8;
     drop patch_u8(img, dst - 3i64, is ((rex & 4u8) != 0u8) : 049hexu8 : 048hexu8);
-    drop patch_u8(img, dst - 2i64, is (op == 08Bhexu8) : 0C7hexu8 : 081hexu8);
+    drop patch_u8(img, dst - 2i64, is (op == 003hexu8) : 081hexu8 : 0C7hexu8);
     drop patch_u8(img, dst - 1i64, 0C0hexu8 | reg);
     drop patch_u32(img, dst, offset);
+    pass NIL;
+};
+
+// The `lea` of a descriptor becomes a load of the offset from a GOT slot.
+pub func:rewrite_desc_to_ie = NIL(uint8[]:img, int64:dst, uint32:disp) never fails {
+    drop patch_u8(img, dst - 2i64, 08Bhexu8);
+    drop patch_u32(img, dst, disp);
+    pass NIL;
+};
+
+// The offset is in the register already.
+pub func:rewrite_desc_call = NIL(uint8[]:img, int64:dst) never fails {
+    drop patch_u8(img, dst, 066hexu8); // xchg %ax, %ax
+    drop patch_u8(img, dst + 1i64, 090hexu8);
     pass NIL;
 };

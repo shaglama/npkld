@@ -493,8 +493,8 @@ int dso_tls_check(int tid) {
 def test_at20(td: pathlib.Path):
     d = td / "at20"
     d.mkdir()
-    # 1. All 16 refused + 2 reserved (39, 40) + >42 (43) relocation types refused by name!
-    refused_types = [3, 5, 6, 7, 8, 16, 18, 27, 28, 30, 31, 34, 35, 36, 37, 38]
+    # 1. All 14 refused + 2 reserved (39, 40) + >42 (43) relocation types refused by name!
+    refused_types = [3, 5, 6, 7, 8, 16, 18, 27, 28, 30, 31, 36, 37, 38]
     reserved_types = [39, 40]
     for rt in refused_types:
         obj = d / f"ref_{rt}.o"
@@ -609,15 +609,15 @@ no_rel_weak:
     r_tr = run_cmd([NPKLD, "-pie", "-o", str(d / "tr_out"), str(obj_txt)])
     assert r_tr.returncode == 1 and "NPKLD-REL-003" in r_tr.stderr, f"expected NPKLD-REL-003, got {r_tr.stderr}"
 
-    print("AT-20 pass: 25 accepted relocs + exact range limits/overflows + 16 refused/2 reserved/>42 + 3 GOTPCRELX relaxations & non-relax cases + -z text")
+    print("AT-20 pass: 27 accepted relocs + exact range limits/overflows + 14 refused/2 reserved/>42 + 3 GOTPCRELX relaxations & non-relax cases + -z text")
 
 
 def test_at22(td: pathlib.Path):
     d = td / "at22"
     d.mkdir()
-    # 1. Generate 100 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
+    # 1. Generate 110 outputs across all 5 ELF LinkModes and verify every ElfAuditReportV1 passes & matches schema!
     outputs = []
-    # Base objects for fast linking of 100 varied outputs
+    # Base objects for fast linking of 110 varied outputs
     (d / "a.c").write_text('#include <stdio.h>\nint addk(int x){return x+1;}\nint main(void){printf("%d\\n", addk(41)); return 0;}\n')
     (d / "dso.c").write_text('int dso_f1(int x){return x+1;} int dso_f2(int x){return x+2;}\n')
     (d / "tiny.s").write_text('.text\n.globl _start\n_start:\n  mov $60, %eax\n  xor %edi, %edi\n  syscall\n.section .note.GNU-stack,"",@progbits\n')
@@ -626,7 +626,7 @@ def test_at22(td: pathlib.Path):
     subprocess.run([CC, "-fPIC", "-O2", "-c", d / "dso.c", "-o", d / "dso.o"], check=True)
     subprocess.run([CC, "-c", d / "tiny.s", "-o", d / "tiny.o"], check=True)
 
-    # 20 variants x 5 modes = 100 outputs!
+    # 22 variants x 5 modes = 110 outputs!
     combos = [
         ([], []),
         (["-z", "now"], ["-z", "now"]),
@@ -648,8 +648,10 @@ def test_at22(td: pathlib.Path):
         (["-z", "now", "-s"], ["-z", "now"]),
         (["-z", "lazy", "--build-id=fast"], ["-z", "lazy"]),
         (["--gc-sections", "--build-id=fast"], ["--gc-sections"]),
+        (["--hash-style=both", "-z", "pack-relative-relocs"], []),
+        (["--hash-style=sysv", "--pack-dyn-relocs=relr", "-s"], []),
     ]
-    assert len(combos) == 20
+    assert len(combos) == 22
     reports = []
     for ci, (fl, aud_fl) in enumerate(combos):
         # 1. StaticExec
@@ -669,17 +671,55 @@ def test_at22(td: pathlib.Path):
         assert run_cmd([NPKLD, "-shared", "-soname", f"lib_{ci}.so", *fl, "-o", str(o4),
                         CRT_I, CRTBS, str(d / "dso.o"), *LIB_DIRS, "-lc", CRTES, CRT_N]).returncode == 0
         outputs.append((o4, "SharedDso", aud_fl))
-        # 5. StaticPie (use tiny.o to keep 20x fast!)
+        # 5. StaticPie (use tiny.o to keep it fast!)
         o5 = d / f"sp_{ci}"
         assert run_cmd([NPKLD, "-static", "-pie", "--no-dynamic-linker", *fl, "-o", str(o5), str(d / "tiny.o")]).returncode == 0
         outputs.append((o5, "StaticPie", aud_fl))
 
-    assert len(outputs) == 100
+    assert len(outputs) == 110
     for path, mode, afl in outputs:
         rep = elf_audit.audit_elf(str(path), mode, afl, [])
         failed = [c for c in rep["checks"] if c["result"] == "Failed"]
         assert not failed, f"AT-22 audit failed on {path} ({mode}): {failed}"
         reports.append(rep)
+
+    # Words that hold addresses, at even and odd places, in modules that move: with the
+    # inputs at hand the audit checks that each has its relative relocation, packed or not.
+    (d / "words.s").write_text('''
+.data
+.p2align 3
+.globl w
+w:
+.rept 70
+.quad v + 8
+.endr
+.byte 1
+.quad v
+.section .data.rel.ro,"aw",@progbits
+.quad f, w_local
+.bss
+v: .zero 64
+.text
+.globl f
+.type f, @function
+f: ret
+.data
+w_local: .quad 5
+.section .note.GNU-stack,"",@progbits
+''')
+    subprocess.run([CC, "-c", d / "words.s", "-o", d / "words.o"], check=True)
+    for style in ("gnu", "sysv", "both"):
+        for pack in ([], ["-z", "pack-relative-relocs"]):
+            for mode, kind in (("SharedDso", ["-shared"]), ("StaticPie", ["-static", "-pie", "-e", "f"])):
+                o = d / f"words_{style}_{len(pack)}_{mode}"
+                r = run_cmd([NPKLD, *kind, *pack, f"--hash-style={style}", "-o", str(o), str(d / "words.o")])
+                assert r.returncode == 0, r.stderr
+                rep = elf_audit.audit_elf(str(o), mode, [], [str(d / "words.o")])
+                failed = [c for c in rep["checks"] if c["result"] == "Failed"]
+                assert not failed, f"AT-22 audit failed on {o}: {failed}"
+                examined = {c["name"]: c["examined"] for c in rep["checks"]}["Relocations"]
+                assert examined >= 2 * 72, f"{o}: only {examined} relocations examined"
+                reports.append(rep)
 
     # Schema-validate representative reports across all 5 LinkModes with jsonschema!
     sample_file = d / "audit_samples.json"
@@ -693,7 +733,7 @@ for r in json.load(open({str(sample_file)!r})):
 """])
     assert sv.returncode == 0, f"ElfAuditReportV1 schema validation failed: {sv.stderr}"
 
-    # 2. 30 planted-fault outputs — each must be caught by its EXACT named check!
+    # 2. 36 planted-fault outputs — each must be caught by its EXACT named check!
     base_pie = (d / "p_0").read_bytes()
     base_dso = (d / "lib_0.so").read_bytes()
     base_static = (d / "s_0").read_bytes()
@@ -845,7 +885,34 @@ helper:
                          bytes(b[eh_hdr["sh_offset"] + 12:eh_hdr["sh_offset"] + 20]),
                      ))
 
-    print("AT-22 pass: 100 outputs across all 5 LinkModes audited & schema-validated + all 30/30 planted faults caught by exact named check")
+    # --- 6 faults in packed relocations and the older hash table ---
+    base_words = (d / "words_both_2_SharedDso").read_bytes()
+    ef_words = elf_audit.ElfFile(base_words, "words")
+    words_o = [str(d / "words.o")]
+    relr = ef_words.section_by_name(".relr.dyn")["sh_offset"]
+    maps = next(i for i in range(8) if base_words[relr + 8 * i] & 1)
+    old = ef_words.section_by_name(".hash")["sh_offset"]
+    data = ef_words.section_by_name(".data")["sh_offset"]
+    dyn_words = ef_words.section_by_name(".dynamic")
+    mutate_and_check("31_relr_word_forgotten", base_words, "SharedDso", [], words_o, "Relocations",
+                     lambda b: struct.pack_into("<Q", b, relr + 8 * maps,
+                                                struct.unpack_from("<Q", b, relr + 8 * maps)[0] & ~2))
+    mutate_and_check("32_relr_outside_load", base_words, "SharedDso", [], [], "Relocations",
+                     lambda b: struct.pack_into("<Q", b, relr, 0xDEADBEEF00))
+    mutate_and_check("33_relr_wrong_word", base_words, "SharedDso", [], words_o, "Relocations",
+                     lambda b: struct.pack_into("<Q", b, data, struct.unpack_from("<Q", b, data)[0] + 4))
+    mutate_and_check("34_dyn_relr_size", base_words, "SharedDso", [], [], "DynamicTags",
+                     lambda b: [struct.pack_into("<Q", b, dyn_words["sh_offset"] + i * 16 + 8, 8)
+                                for i in range(dyn_words["sh_size"] // 16)
+                                if struct.unpack_from("<q", b, dyn_words["sh_offset"] + i * 16)[0] == elf_audit.DT_RELRSZ])
+    mutate_and_check("35_hash_empty_buckets", base_words, "SharedDso", [], [], "GnuHash",
+                     lambda b: struct.pack_into(f"<{struct.unpack_from('<I', b, old)[0]}I", b, old + 8,
+                                                *[0] * struct.unpack_from("<I", b, old)[0]))
+    mutate_and_check("36_hash_wrong_count", base_words, "SharedDso", [], [], "GnuHash",
+                     lambda b: struct.pack_into("<I", b, old + 4, 99))
+
+    print("AT-22 pass: 110 outputs across all 5 LinkModes audited & schema-validated + 12 outputs with their inputs "
+          "+ all 36/36 planted faults caught by exact named check")
 
 
 def main():

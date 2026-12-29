@@ -85,6 +85,19 @@ pub func:check_gottpoff_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off) 
     pass true;
 };
 
+// Verify the two instructions of a TLS descriptor's use, which compilers may put apart:
+//   lea: 48/4C 8D /r (mod=00, rm=101)   3 bytes before GOTPC32_TLSDESC
+//   call *(%rax): FF 10                 at TLSDESC_CALL
+pub func:check_tlsdesc_bytes = bool(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
+    int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (r_off =>! int64);
+    if (rt == R_X86_64_TLSDESC_CALL) {
+        pass (r_off + 2u64) <= sec.sh_size && s.raw_bytes[p] == 0FFhexu8 && s.raw_bytes[p + 1i64] == 010hexu8;
+    }
+    if (r_off < 3u64 || (r_off + 4u64) > sec.sh_size) { pass false; }
+    pass (s.raw_bytes[p - 3i64] & 0FBhexu8) == 048hexu8 && s.raw_bytes[p - 2i64] == 08Dhexu8 &&
+         (s.raw_bytes[p - 1i64] & 0C7hexu8) == 05hexu8;
+};
+
 // Check that the next relocation is the paired __tls_get_addr call at `want_off` and consume it.
 pub func:consume_tls_call = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec, uint64:want_off) never fails {
     if ((rel_idx_in_sec + 1i64) >= sec.reloc_count) { pass false; }
@@ -113,7 +126,7 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
 
     if (rt == R_X86_64_TPOFF32) {
         if (!is_exec) {
-            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, "R_X86_64_TPOFF32", raw reloc_place(s, sec, rel_idx_in_sec)));
+            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, "R_X86_64_TPOFF32; recompile with -fPIC", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         pass true;
@@ -177,6 +190,16 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
             s.slot_plan.has_static_tls = true; // DF_STATIC_TLS in shared library (doc 02 section 4)
         }
         (<-out_relax) = TlsRelaxKind.TlsNone;
+        pass true;
+    }
+
+    if (rt == R_X86_64_GOTPC32_TLSDESC || rt == R_X86_64_TLSDESC_CALL) {
+        if (!is_exec) { pass true; } // the loader fills in the descriptor
+        if (!(raw check_tlsdesc_bytes(s, sec, rt, rel.r_offset))) {
+            discard(raw diag_record(s, TLS_BAD_SEQ, "invalid instruction for a TLS descriptor", raw reloc_place(s, sec, rel_idx_in_sec)));
+            pass false;
+        }
+        (<-out_relax) = is (sym_is_preemptible) : TlsRelaxKind.DescToIe : TlsRelaxKind.DescToLe;
         pass true;
     }
 

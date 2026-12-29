@@ -132,11 +132,12 @@ pub struct:ComdatGroup = {
 };
 
 // What the relocations of kept sections need of a symbol (Symbol.needs).
-pub fixed uint8:NEED_GOT   = 1u8;  // a GOT slot that holds its address
-pub fixed uint8:NEED_PLT   = 2u8;  // a stub to call it through
-pub fixed uint8:NEED_ADDR  = 4u8;  // an address fixed at link time: a copy of a library's object, or a stub
-pub fixed uint8:NEED_TLSGD = 8u8;  // a module and offset pair
-pub fixed uint8:NEED_TLSIE = 16u8; // a slot with its offset from the thread pointer
+pub fixed uint8:NEED_GOT     = 1u8;  // a GOT slot that holds its address
+pub fixed uint8:NEED_PLT     = 2u8;  // a stub to call it through
+pub fixed uint8:NEED_ADDR    = 4u8;  // an address fixed at link time: a copy of a library's object, or a stub
+pub fixed uint8:NEED_TLSGD   = 8u8;  // a module and offset pair
+pub fixed uint8:NEED_TLSIE   = 16u8; // a slot with its offset from the thread pointer
+pub fixed uint8:NEED_TLSDESC = 32u8; // a descriptor: a function that returns that offset, and its argument
 
 // Global symbol table entry (doc 02 section 1.1).
 // References, definition, and archive candidate are tracked separately.
@@ -175,6 +176,7 @@ pub struct:Symbol = {
     PltSlotId:plt_slot;
     GotSlotId:tls_gd_slot;
     GotSlotId:tls_ie_slot;
+    GotSlotId:tls_desc_slot;
     bool:needs_copy;
     bool:canonical_plt;  // function address taken in PDE -> st_shndx=0, st_value=PLT
     uint64:copy_offset;  // offset among the copies
@@ -255,6 +257,7 @@ pub enum:GotKind = {
     GotTlsGd;
     GotTlsLd;
     GotTlsIe;
+    GotTlsDesc;
 };
 
 #[derive(Copy)]
@@ -278,7 +281,7 @@ pub struct:PltSlot = {
 
 // The table a dynamic relocation is written to.
 #[derive(Copy)]
-pub enum:DynTable = { RelaDyn; RelaPlt; RelaIplt; };
+pub enum:DynTable = { RelaDyn; RelrDyn; RelaPlt; RelaIplt; };
 
 #[derive(Copy)]
 pub struct:DynReloc = {
@@ -296,12 +299,14 @@ pub struct:SlotPlan = {
     bool:allow_got_relax;
     bool:uses_got_base;    // something counts from the start of the GOT
     GotSlotId:tls_ld_slot; // the module's own TLS pair, or NO_GOT_SLOT
+    SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM
     bool:has_static_tls;
     int64:got_count;
     int64:plt_count;
     int64:plt_got_count;
     int64:iplt_count;
     int64:rela_dyn_count;
+    int64:relr_count;    // of words, not of entries
     int64:rela_plt_count;
     int64:rela_iplt_count;
     int64:copy_bss_size;

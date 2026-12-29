@@ -54,6 +54,7 @@ pub func:sym_new = SymId(Session->:s, StrId:name) never fails {
         plt_slot: NO_PLT_SLOT,
         tls_gd_slot: NO_GOT_SLOT,
         tls_ie_slot: NO_GOT_SLOT,
+        tls_desc_slot: NO_GOT_SLOT,
         needs_copy: false,
         canonical_plt: false,
         copy_offset: 0u64,

@@ -1070,6 +1070,31 @@ def search_table_needs_unwind_tables(t):
     expect(elf.segments(0x6474E550), [], "PT_GNU_EH_FRAME")
 
 
+@case
+def how_full_the_regions_are(t):
+    """--print-memory-usage: one line for each region, also if one is too small."""
+    a = t.obj("a.s", RET + " .zero 99\n" + bytes_in(".data", [1] * 24, RW) + section(".bss", " .zero 1000", BSS) +
+              section(".big", " .zero 2048", BSS))
+    text = """
+        MEMORY { rom : ORIGIN = 0x1000, LENGTH = %s  ram : ORIGIN = 0x8000, LENGTH = 64K  huge : ORIGIN = 0x100000, LENGTH = 3M
+                 empty : ORIGIN = 0x5000, LENGTH = 17  a_name_of_many_letters : ORIGIN = 0x6000, LENGTH = 3000 }
+        SECTIONS { .text : { *(.text) } >rom .data : { *(.data) } >ram AT>rom .bss : { *(.bss) } >ram
+                   .big : { *(.big) } >huge /DISCARD/ : { *(.note* .comment) } }"""
+    head = "Memory region         Used Size  Region Size  %age Used\n"
+    rows = ("             ram:        1024 B        64 KB      1.56%\n"
+            "            huge:          2 KB         3 MB      0.07%\n"
+            "           empty:           0 B         17 B      0.00%\n"
+            "a_name_of_many_letters:           0 B       3000 B      0.00%\n")
+    rows = rows.replace("1024 B ", "  1 KB ")
+    if t.linker == "lld":
+        rows = rows.replace("empty:           0 B", "empty:          0 GB").replace("letters:           0 B", "letters:          0 GB")
+    r = t.ld_try("-o", "p", a, script(t, text % "200"), "--print-memory-usage")
+    expect((r.rc, r.out), (0, head + "             rom:         124 B        200 B     62.00%\n" + rows), "table")
+    r = t.ld_try("-o", "p", a, script(t, text % "100"), "--print-memory-usage")
+    t.refused(r, "NPKLD-SCR-008", "rom, by 24 bytes")
+    expect(r.out, head + "             rom:         124 B        100 B    124.00%\n" + rows, "table of the link that failed")
+
+
 # --- flat images -------------------------------------------------------------
 
 @case(differs={"lld": "also counts sections without contents for the lowest address"})

@@ -144,7 +144,7 @@ func:check_reloc_table = bool() never fails {
         else { res = res + 1i64; }
         t = t + 1u32;
     }
-    if (acc != 25i64 || ref != 16i64 || res != 2i64) { pass false; }
+    if (acc != 27i64 || ref != 14i64 || res != 2i64) { pass false; }
     if ((raw reloc_classify(43u32)) != RelocAccept.Refused) { pass false; }
     pass true;
 };

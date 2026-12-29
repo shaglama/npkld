@@ -1,0 +1,64 @@
+// --dependency-file: a rule for make or ninja that names every file the link has read
+// (driver/search_paths.npk notes them).
+
+mod:dep_file;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/out_file.npk".*;
+use "../io/text_buf.npk".*;
+
+// A path as make and ninja read it, by the rules that compilers follow: \# and $$, and a
+// blank behind a backslash, which doubles those that stand in front of it.
+func:put_path = NIL(TextBuf->:t, string:path) never fails {
+    for (int64:i in 0i64...path.len) {
+        uint8:c = path.ptr[i];
+        if (c == 36u8) { drop text_byte(t, 36u8); }
+        if (c == 35u8 || c == 32u8) { drop text_byte(t, 92u8); }
+        if (c == 32u8) {
+            int64:k = i;
+            while (k > 0i64 && path.ptr[k - 1i64] == 92u8) decreases k {
+                drop text_byte(t, 92u8);
+                k = k - 1i64;
+            }
+        }
+        drop text_byte(t, c);
+    }
+    pass NIL;
+};
+
+// The files, each only once, in the order in which they were first read.
+func:files_read = List<StrId>(Session->:s) never fails {
+    List<bool>:seen = raw list_init::<bool>(s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@seen, false); }
+    List<StrId>:files = raw list_init::<StrId>(s.read_files.count + 1i64);
+    for (int64:i in 0i64...s.read_files.count) {
+        StrId:id = s.read_files[i];
+        if (seen[id.i]) { continue; }
+        seen[id.i] = true;
+        drop list_push(@files, id);
+    }
+    pass move(files);
+};
+
+// False after an error, which has been recorded.
+pub func:write_dep_file = bool(Session->:s) never fails {
+    List<StrId>:files = raw files_read(s);
+    TextBuf:t = raw text_new();
+    drop put_path(@t, s.opts.output);
+    drop text_put(@t, ":");
+    for (int64:i in 0i64...files.count) {
+        drop text_put(@t, " \\\n  ");
+        drop put_path(@t, raw str_text(s, files[i]));
+    }
+    drop text_put(@t, "\n");
+    // Rules without anything to do: a file that is gone must not stop make.
+    for (int64:i in 0i64...files.count) {
+        drop text_put(@t, "\n");
+        drop put_path(@t, raw str_text(s, files[i]));
+        drop text_put(@t, ":\n");
+    }
+    pass raw write_out_file(s, OUT_WRITE, s.opts.dep_file, raw text_view(@t), MODE_TEXT);
+};

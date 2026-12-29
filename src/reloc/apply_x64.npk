@@ -55,8 +55,14 @@ func:store_value = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
 func:apply_tls = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri, uint32:rt, SymId:sid,
                       RelocValue:v, int64:dst, uint64:place) never fails {
     TlsRelaxKind:relax = raw reloc_tls_relax(s, sec, ri);
-    // An absent variable has the offset 0.
-    uint64:offset = is (v.undefined) : 0u64 : (raw tls_tpoff(s, v.sym));
+    if (rt == R_X86_64_TLSDESC_CALL) {
+        if (relax != TlsRelaxKind.TlsNone) { drop rewrite_desc_call(img, dst); }
+        pass true;
+    }
+    // An absent variable has the offset 0. So has _TLS_MODULE_BASE_, since the
+    // offsets added to it count from the thread pointer once they are rewritten.
+    bool:zero = v.undefined || (sid.i > 0i64 && sid.i == s.slot_plan.tls_base.i);
+    uint64:offset = is (zero) : 0u64 : (raw tls_tpoff(s, v.sym));
     if (rt == R_X86_64_TPOFF32 || relax == TlsRelaxKind.LdToLe) {
         if (rt == R_X86_64_TLSLD) {
             drop rewrite_ld_to_le(img, dst);
@@ -68,7 +74,7 @@ func:apply_tls = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri, uint32
         uint64:in_block = is (v.undefined) : 0u64 : (v.sym -% s.dyn_tbls.tls_vaddr);
         pass raw store_value(s, img, sec, ri, rt, dst, in_block +% v.add);
     }
-    if (relax == TlsRelaxKind.GdToLe || relax == TlsRelaxKind.IeToLe) {
+    if (relax == TlsRelaxKind.GdToLe || relax == TlsRelaxKind.IeToLe || relax == TlsRelaxKind.DescToLe) {
         // The addend of a distance counts from the field to the end of it.
         uint64:val = offset +% v.add +% 4u64;
         if (!(raw check_value(s, sec, ri, val))) { pass false; }
@@ -85,12 +91,21 @@ func:apply_tls = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri, uint32
         uint64:pair = raw got_slot_vaddr(s, s.symbols[sid.i - 1i64].tls_gd_slot);
         pass raw store_value(s, img, sec, ri, rt, dst, (pair +% v.add) -% place);
     }
+    if (rt == R_X86_64_GOTPC32_TLSDESC && relax == TlsRelaxKind.TlsNone) {
+        uint64:desc = raw got_slot_vaddr(s, s.symbols[sid.i - 1i64].tls_desc_slot);
+        pass raw store_value(s, img, sec, ri, rt, dst, (desc +% v.add) -% place);
+    }
     uint64:slot = raw got_slot_vaddr(s, s.symbols[sid.i - 1i64].tls_ie_slot);
     uint64:dist = (slot +% v.add) -% place;
     if (relax == TlsRelaxKind.GdToIe) {
         dist = dist -% 8u64; // the new field is 8 bytes behind the old one
         if (!(raw check_value(s, sec, ri, dist))) { pass false; }
         drop rewrite_gd_to_ie(img, dst, (dist & 0FFFFFFFFhexu64) =>! uint32);
+        pass true;
+    }
+    if (relax == TlsRelaxKind.DescToIe) {
+        if (!(raw check_value(s, sec, ri, dist))) { pass false; }
+        drop rewrite_desc_to_ie(img, dst, (dist & 0FFFFFFFFhexu64) =>! uint32);
         pass true;
     }
     pass raw store_value(s, img, sec, ri, rt, dst, dist);

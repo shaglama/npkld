@@ -1,0 +1,65 @@
+// --print-memory-usage: how much of each MEMORY region the output takes, in the form
+// that GNU ld and ld.lld print.
+
+mod:memory_usage;
+
+use "../contracts/handles.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
+use "../io/text_buf.npk".*;
+
+// In the largest unit that divides it.
+func:put_size = NIL(TextBuf->:t, uint64:size) never fails {
+    uint64:n = size;
+    string:suffix = " B";
+    if (size != 0u64 && (size & 03FFFFFFFhexu64) == 0u64) { n = size >> 30u64; suffix = " GB"; }
+    else if (size != 0u64 && (size & 0FFFFFhexu64) == 0u64) { n = size >> 20u64; suffix = " MB"; }
+    else if (size != 0u64 && (size & 03FFhexu64) == 0u64) { n = size >> 10u64; suffix = " KB"; }
+    else { drop text_put(t, " "); }
+    drop text_dec(t, n, 10i64);
+    drop text_put(t, suffix);
+    pass NIL;
+};
+
+func:put_percentage = NIL(TextBuf->:t, uint64:used, uint64:length) never fails {
+    // So small that it can be multiplied.
+    while (used > 01000000000000hexu64) decreases used {
+        used = used >> 1u64;
+        length = length >> 1u64;
+    }
+    if (length == 0u64) { pass NIL; }
+    uint64:scaled = used * 10000u64;
+    uint64:hundredths = scaled / length;
+    uint64:rest = scaled % length;
+    // Of two numbers that are equally near, the even one.
+    if (rest > (length - rest) || (rest == (length - rest) && (hundredths & 1u64) == 1u64)) {
+        hundredths = hundredths + 1u64;
+    }
+    drop text_put(t, "    ");
+    drop text_dec(t, hundredths / 100u64, 3i64);
+    drop text_put(t, is ((hundredths % 100u64) < 10u64) : ".0" : ".");
+    drop text_dec(t, hundredths % 100u64, 1i64);
+    drop text_put(t, "%");
+    pass NIL;
+};
+
+pub func:print_memory_usage = NIL(Session->:s) never fails {
+    TextBuf:t = raw text_new();
+    drop text_put(@t, "Memory region         Used Size  Region Size  %age Used\n");
+    for (int64:i in 0i64...s.script.memories.count) {
+        ScrMemory:m = s.script.memories[i];
+        int64:width = raw str_len(s, m.name);
+        while (width < 16i64) decreases 16i64 - width { drop text_put(@t, " "); width = width + 1i64; }
+        drop text_put(@t, raw str_text(s, m.name));
+        drop text_put(@t, ": ");
+        drop put_size(@t, m.pos -% m.origin);
+        drop put_size(@t, m.length);
+        drop put_percentage(@t, m.pos -% m.origin, m.length);
+        drop text_put(@t, "\n");
+    }
+    Result<NIL>:r = bytes_write_fd(raw text_view(@t), 1i64);
+    if (r.is_error) { } // nobody is listening
+    pass NIL;
+};

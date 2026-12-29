@@ -1,5 +1,5 @@
 // The relocations left to the loader: .rela.dyn, .rela.plt & .rela.iplt (plan
-// doc 03 section 2.4).
+// doc 03 section 2.4). layout/relr.npk has those of .relr.dyn.
 
 mod:dyn_relocs;
 
@@ -10,6 +10,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../reloc/addresses.npk".*;
 use "./made_secs.npk".*;
+use "./relr.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
 use "../io/sort.npk".*;
@@ -22,7 +23,9 @@ func:target_vaddr = uint64(Session->:s, DynReloc->:dr) never fails {
 // module needs no name for that.
 func:names_symbol = bool(Session->:s, DynReloc->:dr) never fails {
     if (dr.sym.i <= 0i64 || dr.r_type == R_X86_64_RELATIVE || dr.r_type == R_X86_64_IRELATIVE) { pass false; }
-    if (dr.r_type == R_X86_64_TPOFF64) { pass raw sym_is_dynamic(@s.symbols[dr.sym.i - 1i64]); }
+    if (dr.r_type == R_X86_64_TPOFF64 || dr.r_type == R_X86_64_TLSDESC) {
+        pass raw sym_is_dynamic(@s.symbols[dr.sym.i - 1i64]);
+    }
     pass true;
 };
 
@@ -35,7 +38,7 @@ func:addend_of = uint64(Session->:s, uint8[]:img, DynReloc->:dr) never fails {
         pass raw load_u64(img, at =>! int64);
     }
     if (dr.r_type == R_X86_64_IRELATIVE) { pass s.symbols[dr.sym.i - 1i64].final_vaddr; }
-    if (dr.r_type == R_X86_64_TPOFF64 && !(raw names_symbol(s, dr))) {
+    if ((dr.r_type == R_X86_64_TPOFF64 || dr.r_type == R_X86_64_TLSDESC) && !(raw names_symbol(s, dr))) {
         pass s.symbols[dr.sym.i - 1i64].final_vaddr -% s.dyn_tbls.tls_vaddr;
     }
     pass dr.addend =>! uint64;
@@ -77,6 +80,7 @@ pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
         DynReloc->:dr = @s.dyn_relocs[i];
         pick (dr.table) {
             (DynTable.RelaDyn)  { drop list_push(@order, SortItem{ key: raw target_vaddr(s, dr), val: i }); },
+            (DynTable.RelrDyn)  { },
             // Entry n of .rela.plt is what stub n names.
             (DynTable.RelaPlt)  { drop emit_entry(s, img, plt_pos, dr); plt_pos = plt_pos + 24i64; },
             (DynTable.RelaIplt) { drop emit_entry(s, img, iplt_pos, dr); iplt_pos = iplt_pos + 24i64; }
@@ -96,5 +100,6 @@ pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
     for (int64:i in 0i64...order.count) {
         drop emit_entry(s, img, pos + (i * 24i64), @s.dyn_relocs[order[i].val]);
     }
+    drop emit_relr(s, img);
     pass NIL;
 };

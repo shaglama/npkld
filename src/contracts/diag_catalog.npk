@@ -227,7 +227,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_RELAX_DEFECT)    { pass "relaxed instruction target out of range"; }
     if (code == REL_DISCARDED)       { pass "relocation refers to a symbol in a discarded section"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
-    if (code == TLS_TPOFF_IN_DSO)    { pass "R_X86_64_TPOFF32 is not allowed in shared objects"; }
+    if (code == TLS_TPOFF_IN_DSO)    { pass "a shared library cannot use the local-exec TLS model"; }
     if (code == LAY_CTORS)           { pass "non-empty .ctors/.dtors sections are not supported"; }
     if (code == LAY_FLAT_TOO_BIG)    { pass "flat binary output exceeds 1 GiB limit"; }
     if (code == LAY_NO_ENTRY)        { pass "entry symbol not found; the program starts at its first code"; }

@@ -51,6 +51,7 @@ pub func:load_file_bytes = bool(Session->:s, string:path, int64->:out_off, int64
     Result<NIL>:rc = close(rf.value);
     if (rc.is_error) { }
     if (!ok) { discard(raw diag_simple(s, CLI_INPUT_READ, path)); }
+    drop note_read(s, path);
     pass ok;
 };
 

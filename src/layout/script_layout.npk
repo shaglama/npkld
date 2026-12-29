@@ -19,6 +19,7 @@ use "../io/diag_json.npk".*;
 use "../io/sort.npk".*;
 use "../input/script_lexer.npk".*;
 use "./script_expr.npk".*;
+use "./relr.npk".*;
 use "./script_group.npk".*;
 use "./sec_group.npk".*;
 use "./segments.npk".*;
@@ -737,7 +738,8 @@ func:settle = bool(Session->:s, Eval->:ev, uint64:origin) never fails {
         drop run_script(s, ev, origin);
         if (s.script.has_sections) { discard(raw lay_out_file(s, ev)); }
         drop note_value(ev, s.phdrs.count =>! uint64);
-        settled = round > 0i64 && ev.hash == hash;
+        bool:grown = raw fit_relr(s);
+        settled = round > 0i64 && ev.hash == hash && !grown;
         hash = ev.hash;
         if (settled) { break; }
     }
@@ -750,6 +752,7 @@ func:settle = bool(Session->:s, Eval->:ev, uint64:origin) never fails {
     if (s.script.has_sections) { stop = raw lay_out_file(s, ev); }
     ev.report = false;
     drop finish_symbols(s);
+    if (!(raw relr_is_even(s))) { s.start_over = true; }
     s.contents_size = is (s.script.has_sections) : stop : s.contents_size;
     pass ev.ok;
 };

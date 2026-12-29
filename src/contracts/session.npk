@@ -132,6 +132,7 @@ pub struct:Options = {
     string:sysroot;
     bool:nostdlib;              // -nostdlib: search only the -L directories
     string:map_file;            // -Map=<file>, "-" for standard output
+    string:dep_file;            // --dependency-file
     string:script_file;         // -T <script>
     string:version_script;      // --version-script=<file>
     string:dynamic_list;        // --dynamic-list=<file>
@@ -149,6 +150,10 @@ pub struct:Options = {
     bool:print_gc;              // --print-gc-sections
     bool:start_stop_gc;         // -z start-stop-gc
     bool:eh_frame_hdr;          // --eh-frame-hdr
+    bool:hash_gnu;              // --hash-style: which tables the loader finds symbols with
+    bool:hash_sysv;
+    bool:pack_relative;         // -z pack-relative-relocs, --pack-dyn-relocs=relr
+    bool:relr_version;          // and glibc has to be one that knows .relr.dyn
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
@@ -170,6 +175,7 @@ pub struct:Options = {
     bool:fatal_warnings;        // --fatal-warnings
     bool:no_warnings;           // -w
     bool:trace;                 // -t / --trace
+    bool:print_memory;          // --print-memory-usage
     uint64:max_page_size;       // -z max-page-size (default 4096)
     bool:has_image_base;        // --image-base, -Ttext-segment
     uint64:image_base;
@@ -306,10 +312,11 @@ pub struct:Session = {
     Script:script;
     List<StrId>:lib_needs;      // DT_NEEDED of the shared libraries, file by file
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
+    List<StrId>:read_files;     // for --dependency-file
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
     SlotPlan:slot_plan;
-    bool:out_of_reach;         // a linker script puts code too far from what it loads from the GOT
+    bool:start_over;           // the layout doesn't allow what the scan has decided (npkld.npk)
     DynTables:dyn_tbls;
     List<DynSymItem>:dynsym_items;
     List<uint8>:dynstr_bytes;
@@ -345,6 +352,7 @@ pub func:options_default = Options() never fails {
         sysroot: "",
         nostdlib: false,
         map_file: "",
+        dep_file: "",
         script_file: "",
         version_script: "",
         dynamic_list: "",
@@ -362,6 +370,10 @@ pub func:options_default = Options() never fails {
         print_gc: false,
         start_stop_gc: false,
         eh_frame_hdr: false,
+        hash_gnu: true,
+        hash_sysv: false,
+        pack_relative: false,
+        relr_version: false,
         relro: true,
         bind_now: true,
         execstack: false,
@@ -383,6 +395,7 @@ pub func:options_default = Options() never fails {
         fatal_warnings: false,
         no_warnings: false,
         trace: false,
+        print_memory: false,
         max_page_size: 4096u64,
         has_image_base: false,
         image_base: 0u64,
@@ -412,12 +425,14 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
         allow_got_relax: false,
         uses_got_base: false,
         tls_ld_slot: NO_GOT_SLOT,
+        tls_base: NO_SYM,
         has_static_tls: false,
         got_count: 0i64,
         plt_count: 0i64,
         plt_got_count: 0i64,
         iplt_count: 0i64,
         rela_dyn_count: 0i64,
+        relr_count: 0i64,
         rela_plt_count: 0i64,
         rela_iplt_count: 0i64,
         copy_bss_size: 0i64,
@@ -498,10 +513,11 @@ pub func:session_init = Session() never fails {
         script: raw script_empty(),
         lib_needs: raw list_init::<StrId>(16i64),
         script_stack: raw list_init::<StrId>(16i64),
+        read_files: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         input_pos: 0i64,
         slot_plan: raw slot_plan_empty(),
-        out_of_reach: false,
+        start_over: false,
         dyn_tbls: raw dyn_tables_empty(),
         dynsym_items: raw list_init::<DynSymItem>(32i64),
         dynstr_bytes: raw list_init::<uint8>(256i64),

@@ -85,6 +85,8 @@ pub func:reloc_tls_relax = TlsRelaxKind(Session->:s, InputSec->:sec, int64:ri) n
         (2u8) { pass TlsRelaxKind.GdToIe; },
         (3u8) { pass TlsRelaxKind.LdToLe; },
         (4u8) { pass TlsRelaxKind.IeToLe; },
+        (5u8) { pass TlsRelaxKind.DescToLe; },
+        (6u8) { pass TlsRelaxKind.DescToIe; },
         (*)   { pass TlsRelaxKind.TlsNone; }
     }
 };
@@ -92,11 +94,13 @@ pub func:reloc_tls_relax = TlsRelaxKind(Session->:s, InputSec->:sec, int64:ri) n
 pub func:reloc_set_tls_relax = NIL(Session->:s, InputSec->:sec, int64:ri, TlsRelaxKind:kind) never fails {
     uint8:v = 0u8;
     pick (kind) {
-        (TlsRelaxKind.TlsNone) { v = 0u8; },
-        (TlsRelaxKind.GdToLe)  { v = 1u8; },
-        (TlsRelaxKind.GdToIe)  { v = 2u8; },
-        (TlsRelaxKind.LdToLe)  { v = 3u8; },
-        (TlsRelaxKind.IeToLe)  { v = 4u8; }
+        (TlsRelaxKind.TlsNone)  { v = 0u8; },
+        (TlsRelaxKind.GdToLe)   { v = 1u8; },
+        (TlsRelaxKind.GdToIe)   { v = 2u8; },
+        (TlsRelaxKind.LdToLe)   { v = 3u8; },
+        (TlsRelaxKind.IeToLe)   { v = 4u8; },
+        (TlsRelaxKind.DescToLe) { v = 5u8; },
+        (TlsRelaxKind.DescToIe) { v = 6u8; }
     }
     int64:at = sec.first_reloc + ri;
     s.rel_state[at] = (s.rel_state[at] & (~STATE_TLS_MASK)) | v;

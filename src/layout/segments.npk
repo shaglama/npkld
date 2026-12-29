@@ -169,6 +169,7 @@ pub func:link_tables = NIL(Session->:s) never fails {
     uint32:syms = raw number_of(s, Made.DynSym);
     uint32:names = raw number_of(s, Made.DynStr);
     drop set_link(s, Made.DynSym, names, 1u32);
+    drop set_link(s, Made.Hash, syms, 0u32);
     drop set_link(s, Made.GnuHash, syms, 0u32);
     drop set_link(s, Made.VerSym, syms, 0u32);
     drop set_link(s, Made.VerDef, names, s.dyn_tbls.verdef_num =>! uint32);

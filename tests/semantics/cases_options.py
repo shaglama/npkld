@@ -445,6 +445,34 @@ def inputs_are_listed(t):
     expect(("a.o" in r.out, "m.o" in r.out or t.linker == "bfd", "n.o" in r.out), (True, True, False), "files")
 
 
+@case(differs={"bfd": "writes the paths as they are, blanks and all"})
+def files_read_become_a_rule_for_make(t):
+    """--dependency-file names every file that was read, each once, as make and ninja read names."""
+    t.obj("m.s", ".globl m\nm: ret\n")
+    t.ar("lib.a", "m.o")
+    t.file("libs.ld", "INPUT(lib.a lib.a)")
+    t.file("v.map", "{ local: hidden*; };")
+    odd = t.obj("a $1#b.s", RET + " call m\n")
+    args = ["-shared", odd, "libs.ld", "--version-script=v.map"]
+    t.ld("p", *args, "--dependency-file=p.d")
+    names = ["a\\ $$1\\#b.o", "lib.a", "libs.ld", "v.map"]
+    text = (t.dir / "p.d").read_text()
+    rule, *rest = text.split("\n\n")
+    expect(rule.startswith("p:"), True, "the output comes first")
+    listed = [line.strip().removesuffix(" \\") for line in rule.splitlines()[1:]]
+    expect(sorted(listed), names, "inputs")
+    expect(sorted(r.strip() for r in rest), [f"{n}:" for n in names], "a rule for each input")
+    # What make makes of it: the output is out of date if an input is newer.
+    t.file("Makefile", "p: ; @echo again\ninclude p.d\n")
+    os.utime(t.dir / odd, (1, 1))
+    for f in ("lib.a", "libs.ld", "v.map"):
+        os.utime(t.dir / f, (1, 1))
+    expect_in("up to date", t.must(["make", "-r", "p"]).out, "nothing has changed")
+    os.utime(t.dir / odd, (2**33, 2**33))
+    expect_in("again", t.must(["make", "-r", "p"]).out, "an input has changed")
+    t.refused(t.ld_try("-o", "p", *args, "--dependency-file=/no/such/place"), "NPKLD-OUT-001")
+
+
 # --- the output file ---------------------------------------------------------
 
 @case

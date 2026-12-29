@@ -35,9 +35,10 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .interp : { *(.interp) }\n");
     t = string_concat(t, "  .note.gnu.property : { *(.note.gnu.property) }\n");
     t = string_concat(t, "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n");
-    t = string_concat(t, "  .gnu.hash : { *(.gnu.hash) } .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) }\n");
+    t = string_concat(t, "  .hash : { *(.hash) } .gnu.hash : { *(.gnu.hash) }\n");
+    t = string_concat(t, "  .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) }\n");
     t = string_concat(t, "  .gnu.version : { *(.gnu.version) } .gnu.version_d : { *(.gnu.version_d) }\n");
-    t = string_concat(t, "  .gnu.version_r : { *(.gnu.version_r) } .rela.dyn : { *(.rela.dyn) }\n");
+    t = string_concat(t, "  .gnu.version_r : { *(.gnu.version_r) } .rela.dyn : { *(.rela.dyn) } .relr.dyn : { *(.relr.dyn) }\n");
     t = string_concat(t, "  .rela.plt : { *(.rela.plt) PROVIDE_HIDDEN(__rela_iplt_start = .);\n");
     t = string_concat(t, "    *(.rela.iplt) PROVIDE_HIDDEN(__rela_iplt_end = .); }\n");
     t = string_concat(t, page);

@@ -29,6 +29,8 @@ pub enum:TlsRelaxKind = {
     GdToIe;
     LdToLe;
     IeToLe;
+    DescToLe;
+    DescToIe;
 };
 
 // Symbol reference flags (doc 02 section 1.1).

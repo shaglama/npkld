@@ -35,6 +35,7 @@ SHT_PROGBITS = 1
 SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_RELA = 4
+SHT_HASH = 5
 SHT_DYNAMIC = 6
 SHT_NOTE = 7
 SHT_NOBITS = 8
@@ -45,6 +46,7 @@ SHT_FINI_ARRAY = 15
 SHT_PREINIT_ARRAY = 16
 SHT_GROUP = 17
 SHT_SYMTAB_SHNDX = 18
+SHT_RELR = 19
 SHT_GNU_HASH = 0x6FFFFFF6
 SHT_GNU_VERDEF = 0x6FFFFFFD
 SHT_GNU_VERNEED = 0x6FFFFFFE
@@ -73,6 +75,7 @@ DT_NULL = 0
 DT_NEEDED = 1
 DT_PLTRELSZ = 2
 DT_PLTGOT = 3
+DT_HASH = 4
 DT_STRTAB = 5
 DT_SYMTAB = 6
 DT_RELA = 7
@@ -95,6 +98,9 @@ DT_RUNPATH = 29
 DT_FLAGS = 30
 DT_PREINIT_ARRAY = 32
 DT_PREINIT_ARRAYSZ = 33
+DT_RELRSZ = 35
+DT_RELR = 36
+DT_RELRENT = 37
 DT_GNU_HASH = 0x6FFFFEF5
 DT_VERSYM = 0x6FFFFFF0
 DT_RELACOUNT = 0x6FFFFFF9
@@ -142,6 +148,15 @@ def gnu_hash(name: str) -> int:
     h = 5381
     for b in name.encode("utf-8"):
         h = ((h << 5) + h + b) & 0xFFFFFFFF
+    return h
+
+
+def sysv_hash(name: str) -> int:
+    h = 0
+    for b in name.encode("utf-8"):
+        h = ((h << 4) + b) & 0xFFFFFFFF
+        h ^= (h >> 24) & 0xF0
+        h &= 0x0FFFFFFF
     return h
 
 
@@ -506,6 +521,14 @@ def check_relro(elf: ElfFile, zf: dict) -> dict:
     return out
 
 
+def first_export(elf: ElfFile, dynsyms: list) -> int:
+    """Where the symbols begin that others may look up: .gnu.hash says so, or else what is defined."""
+    gh_sh = elf.section_by_type(SHT_GNU_HASH)
+    if gh_sh and gh_sh["sh_size"] >= 16:
+        return struct.unpack_from("<IIII", elf.section_bytes(gh_sh), 0)[1]
+    return next((s["idx"] for s in dynsyms[1:] if s["shndx"] != SHN_UNDEF), len(dynsyms))
+
+
 def check_exports(elf: ElfFile, link_mode: str, zf: dict, input_paths: list) -> dict:
     has_dyn = any(p["p_type"] == PT_DYNAMIC for p in elf.phdrs)
     if not has_dyn:
@@ -528,10 +551,7 @@ def check_exports(elf: ElfFile, link_mode: str, zf: dict, input_paths: list) -> 
             out["findings"] = findings[:20]
         return out
 
-    gh_sh = elf.section_by_type(SHT_GNU_HASH)
-    symoffset = 1
-    if gh_sh and gh_sh["sh_size"] >= 16:
-        _, symoffset, _, _ = struct.unpack_from("<IIII", elf.section_bytes(gh_sh), 0)
+    symoffset = first_export(elf, dynsyms)
     if symoffset < 1 or symoffset > len(dynsyms):
         findings.append(f"invalid symoffset {symoffset} for dynsym len {len(dynsyms)}")
         symoffset = min(max(symoffset, 1), len(dynsyms))
@@ -572,12 +592,54 @@ def check_exports(elf: ElfFile, link_mode: str, zf: dict, input_paths: list) -> 
     return out
 
 
+def check_sysv_hash(elf: ElfFile, sh: dict) -> tuple:
+    """The older table, .hash: it lists every dynamic symbol, imports too."""
+    raw = elf.section_bytes(sh)
+    dynsyms = elf.read_symtab(SHT_DYNSYM)
+    if len(raw) < 8:
+        return 0, [".hash truncated (<8B)"]
+    nbucket, nchain = struct.unpack_from("<II", raw, 0)
+    if nchain != len(dynsyms) or nbucket < 1 or len(raw) != 8 + 4 * (nbucket + nchain):
+        return 1, [f".hash: nbucket {nbucket}, nchain {nchain}, size {len(raw)} for {len(dynsyms)} symbols"]
+    buckets = struct.unpack_from(f"<{nbucket}I", raw, 8)
+    chains = struct.unpack_from(f"<{nchain}I", raw, 8 + 4 * nbucket)
+    findings = []
+
+    def names_for(name: str) -> list:
+        found, idx = [], buckets[sysv_hash(name) % nbucket]
+        while idx != 0 and idx < nchain and len(found) <= nchain:
+            found.append(idx)
+            idx = chains[idx]
+        if idx != 0:
+            findings.append(f".hash: the chain for {name} doesn't end")
+        return found
+
+    for sym in dynsyms[1:]:
+        if sym["idx"] not in names_for(sym["name"]):
+            findings.append(f"{sym['name']} (idx {sym['idx']}) not found via .hash")
+    known = {s["name"] for s in dynsyms}
+    for k in range(1000):
+        nm = f"__npkld_audit_absent_sym_{k}__"
+        if nm not in known and any(dynsyms[i]["name"] == nm for i in names_for(nm)):
+            findings.append(f"absent symbol {nm} falsely found in .hash")
+    return len(dynsyms) + 1000, findings
+
+
 def check_gnu_hash(elf: ElfFile) -> dict:
     has_dyn = any(p["p_type"] == PT_DYNAMIC for p in elf.phdrs)
     if not has_dyn:
         return {"name": "GnuHash", "result": "DoesNotApply", "examined": 0}
     findings = []
     gh_sh = elf.section_by_type(SHT_GNU_HASH)
+    old_sh = elf.section_by_type(SHT_HASH)
+    old_examined = 0
+    if old_sh:
+        old_examined, findings = check_sysv_hash(elf, old_sh)
+    if old_sh and not gh_sh:
+        out = {"name": "GnuHash", "result": "Failed" if findings else "Passed", "examined": old_examined}
+        if findings:
+            out["findings"] = findings[:20]
+        return out
     if not gh_sh:
         return {"name": "GnuHash", "result": "Failed", "examined": 0, "findings": ["missing .gnu.hash"]}
     raw = elf.section_bytes(gh_sh)
@@ -587,7 +649,7 @@ def check_gnu_hash(elf: ElfFile) -> dict:
     nbuckets, symoffset, bloom_size, bloom_shift = struct.unpack_from("<IIII", raw, 0)
     dynsyms = elf.read_symtab(SHT_DYNSYM)
     nexp = len(dynsyms) - symoffset
-    examined = 0
+    examined = old_examined
 
     if nbuckets < 1:
         findings.append("nbuckets < 1")
@@ -609,7 +671,7 @@ def check_gnu_hash(elf: ElfFile) -> dict:
     chains = list(struct.unpack_from(f"<{nexp}I", raw, 16 + bloom_size * 8 + nbuckets * 4))
 
     if nexp == 0:
-        examined = 1
+        examined += 1
         if nbuckets != 1 or bloom_size != 1 or bloom[0] != 0 or buckets[0] != 0:
             findings.append("zero-export .gnu.hash must have nbuckets=1, bloom=[0], bucket=[0]")
     else:
@@ -711,6 +773,18 @@ def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
         expect_tag(DT_STRSZ, sec_str["sh_size"], "DT_STRSZ")
     if sec_gh:
         expect_tag(DT_GNU_HASH, sec_gh["sh_addr"], "DT_GNU_HASH")
+    sec_old = elf.section_by_type(SHT_HASH)
+    if sec_old:
+        expect_tag(DT_HASH, sec_old["sh_addr"], "DT_HASH")
+    elif DT_HASH in tags:
+        findings.append("DT_HASH without .hash")
+    sec_relr = elf.section_by_type(SHT_RELR)
+    if sec_relr and sec_relr["sh_size"] > 0:
+        expect_tag(DT_RELR, sec_relr["sh_addr"], "DT_RELR")
+        expect_tag(DT_RELRSZ, sec_relr["sh_size"], "DT_RELRSZ")
+        expect_tag(DT_RELRENT, 8, "DT_RELRENT")
+    elif DT_RELR in tags:
+        findings.append("DT_RELR without .relr.dyn")
 
     sec_rd = elf.section_by_name(".rela.dyn")
     sec_rp = elf.section_by_name(".rela.plt")
@@ -938,8 +1012,46 @@ class Placement:
         return None
 
 
-def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, findings: list) -> int:
-    """Compute every relocated field of the inputs again and compare it with the output."""
+def packed_places(raw: bytes) -> list:
+    """Decode .relr.dyn: an even word is a place, an odd one a bitmap of the 63 words behind the last."""
+    places, where = [], 0
+    for (word,) in struct.iter_unpack("<Q", raw):
+        if word & 1 == 0:
+            places.append(word)
+            where = word + 8
+        else:
+            places += [where + 8 * bit for bit in range(63) if word >> (bit + 1) & 1]
+            where += 63 * 8
+    return places
+
+
+def check_packed(elf: ElfFile, findings: list) -> dict:
+    """Which words .relr.dyn moves, and the addresses they hold in the file."""
+    sh = elf.section_by_type(SHT_RELR)
+    if not sh:
+        return {}
+    if sh["sh_size"] % 8 != 0 or sh["sh_entsize"] != 8:
+        findings.append(f".relr.dyn: size {sh['sh_size']}, entry size {sh['sh_entsize']}")
+        return {}
+    loads = [p for p in elf.phdrs if p["p_type"] == PT_LOAD]
+    held = {}
+    for place in packed_places(elf.section_bytes(sh)):
+        home = next((p for p in loads if p["p_vaddr"] <= place and place + 8 <= p["p_vaddr"] + p["p_filesz"]), None)
+        if home is None or home["p_flags"] & PF_W == 0:
+            findings.append(f".relr.dyn: {place:#x} isn't in the writable part of the file")
+            continue
+        if place in held:
+            findings.append(f".relr.dyn: {place:#x} is moved twice")
+        at = place - home["p_vaddr"] + home["p_offset"]
+        held[place] = int.from_bytes(elf.data[at:at + 8], "little")
+        if not any(p["p_vaddr"] <= held[place] <= p["p_vaddr"] + p["p_memsz"] for p in loads):
+            findings.append(f".relr.dyn: {place:#x} holds {held[place]:#x}, which is no address of the image")
+    return held
+
+
+def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, findings: list) -> int:
+    """Compute every relocated field of the inputs again and compare it with the output.
+    `moved` holds what the loader adds the load address to, by place."""
     placed = Placement(objs)
     headers = {(sh["name"], bool(sh["sh_flags"] & SHF_ALLOC), bool(sh["sh_flags"] & SHF_TLS)): sh
                for sh in elf.shdrs[1:]}
@@ -983,6 +1095,11 @@ def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, findings: list)
                     continue
                 P, dst = osh["sh_addr"] + base + r_off, osh["sh_offset"] + base + r_off
                 what = f"{Path(obj.path).name}:{key[0]}+{r_off:#x}"
+                if r_type == R_X86_64_64 and key[1] and not static and syms[sym]["shndx"] != SHN_ABS:
+                    examined += 1
+                    if moved.get(P) != S_A:
+                        findings.append(f"{what}: relative relocation for {moved.get(P)}, want {S_A:#x}")
+                    continue
                 if r_type == R_X86_64_64 and (static or not key[1]):
                     want, width = S_A, 8
                 elif r_type in (R_X86_64_32, R_X86_64_32S):
@@ -1014,6 +1131,8 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
     loads = [p for p in elf.phdrs if p["p_type"] == PT_LOAD]
 
     # Part A: every relocation the output leaves to the loader or to itself.
+    moved = check_packed(elf, findings)
+    examined += len(moved)
     for rname in (".rela.dyn", ".rela.plt", ".rela.iplt"):
         rsh = elf.section_by_name(rname)
         if not rsh or rsh["sh_size"] == 0:
@@ -1032,6 +1151,9 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
                 findings.append(f"{rname}[{i}]: r_offset {r_off:#x} outside PT_LOAD")
             if rname == ".rela.dyn":
                 if r_type == R_X86_64_RELATIVE:
+                    if r_off in moved:
+                        findings.append(f".rela.dyn[{i}]: {r_off:#x} is moved twice")
+                    moved[r_off] = r_add
                     if seen_non_rel:
                         findings.append(f".rela.dyn[{i}]: RELATIVE after non-RELATIVE")
                 else:
@@ -1057,7 +1179,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
         if obj.e_type == 1:
             objs.append(obj)
     if objs and not zf["gc_sections"] and not zf["has_script"]:
-        examined += check_input_relocs(elf, objs, link_mode, findings)
+        examined += check_input_relocs(elf, objs, link_mode, moved, findings)
 
     if examined == 0:
         return {"name": "Relocations", "result": "NotRun", "examined": 0}

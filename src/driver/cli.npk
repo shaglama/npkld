@@ -60,6 +60,7 @@ func:one_of = bool(string:words, string:name) pure never fails {
 
 func:takes_value = bool(string:name) pure never fails {
     pass raw one_of("o output e entry m l library L library-path z u undefined require-defined", name) ||
+         raw one_of("dependency-file", name) ||
          raw one_of("dynamic-linker I hash-style h soname R rpath rpath-link sysroot T script", name) ||
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
@@ -85,7 +86,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 func:is_unsupported = bool(string:name) pure never fails {
     pass raw one_of("r i relocatable q emit-relocs N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
-         raw one_of("compress-debug-sections icf pack-dyn-relocs section-ordering-file symbol-ordering-file", name) ||
+         raw one_of("compress-debug-sections icf section-ordering-file symbol-ordering-file", name) ||
          raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name);
 };
 
@@ -151,11 +152,13 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "initfirst")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INITFIRST; pass Applied.Yes; }
     if (raw str_eq(a, "interpose")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INTERPOSE; pass Applied.Yes; }
     if (raw str_eq(a, "global")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAL; pass Applied.Yes; }
+    if (raw str_eq(a, "pack-relative-relocs")) { s.opts.pack_relative = true; s.opts.relr_version = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nopack-relative-relocs")) { s.opts.pack_relative = false; pass Applied.Yes; }
     // Code is always apart from data, .rela.dyn always sorted, and text never relocated.
-    if (raw one_of("text separate-code noseparate-code combreloc nocombreloc nopack-relative-relocs", a)) {
+    if (raw one_of("text separate-code noseparate-code combreloc nocombreloc", a)) {
         pass Applied.Yes;
     }
-    if (raw one_of("notext textoff ibt shstk pack-relative-relocs keep-text-section-prefix", a)) {
+    if (raw one_of("notext textoff ibt shstk keep-text-section-prefix", a)) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
     }
     int64:eq = raw index_of(a, 61u8);
@@ -325,8 +328,11 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "hash-style")) {
-        if (raw str_eq(v, "gnu")) { pass Applied.Yes; }
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--hash-style=", v));
+        bool:both = raw str_eq(v, "both");
+        s.opts.hash_gnu = both || raw str_eq(v, "gnu");
+        s.opts.hash_sysv = both || raw str_eq(v, "sysv");
+        if (s.opts.hash_gnu || s.opts.hash_sysv) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_OPTION, string_concat("--hash-style=", v));
     }
     if (raw str_eq(name, "h") || raw str_eq(name, "soname")) { s.opts.soname = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "R") || raw str_eq(name, "rpath")) {
@@ -364,6 +370,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "sysroot")) { s.opts.sysroot = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "dependency-file")) { s.opts.dep_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "init")) { s.opts.init_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "fini")) { s.opts.fini_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "orphan-handling")) { pass raw apply_orphans(s, v); }
@@ -493,6 +500,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
     if (raw one_of("M print-map", name)) { s.opts.map_file = "-"; pass Applied.Yes; }
     if (raw one_of("t trace", name)) { s.opts.trace = true; pass Applied.Yes; }
+    if (raw str_eq(name, "print-memory-usage")) { s.opts.print_memory = true; pass Applied.Yes; }
     if (raw one_of("v V verbose", name)) { drop print_version(); ps.done = ps.done || s.opts.inputs.count == 0i64; pass Applied.Yes; }
     if (raw str_eq(name, "version")) { drop print_version(); ps.done = true; pass Applied.Yes; }
     if (raw str_eq(name, "help")) { drop print_help(); ps.done = true; pass Applied.Yes; }
@@ -508,7 +516,16 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
         pass Applied.Yes;
     }
     if (raw one_of("threads color-diagnostics demangle sort-common", name)) { pass Applied.Yes; }
-    if (raw one_of("icf compress-debug-sections pack-dyn-relocs", name) && raw str_eq(v, "none")) { pass Applied.Yes; }
+    if (raw str_eq(name, "pack-dyn-relocs")) {
+        // Android's own packing is for its loader only.
+        if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
+            pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--pack-dyn-relocs=", v));
+        }
+        s.opts.pack_relative = raw str_eq(v, "relr");
+        if (s.opts.pack_relative || raw str_eq(v, "none")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_OPTION, string_concat("--pack-dyn-relocs=", v));
+    }
+    if (raw one_of("icf compress-debug-sections", name) && raw str_eq(v, "none")) { pass Applied.Yes; }
     pass Applied.No;
 };
 

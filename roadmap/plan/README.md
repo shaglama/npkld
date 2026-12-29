@@ -4,7 +4,7 @@
 
 1. **Zero-Libc Nitpick Self-Linking (`npkc` + `npkrt.o`)**: Links static Nitpick executables directly while respecting `npkrt.o`'s custom `arch_prctl(ARCH_SET_FS)` `%fs:0x70` split-stack TLS layout and two-symbol (`{main, npk_failsafe}`) freestanding floor.
 2. **Full `npkcee` & System C17 Compatibility**: Takes the argument lists that `npkcee` passes (doc 00 §1), parses Debian/Ubuntu's implicit ASCII `libc.so` / `libm.so` `GROUP ( ... AS_NEEDED ( ... ) )` scripts, handles static & dynamic `STT_GNU_IFUNC` (`__rela_iplt_start`), and handles the four TLS models (`GD`, `LD`, `IE`, `LE`) and TLS descriptors.
-3. **Output-Verified W^X & RELRO Hardening**: Four loads (`R`, `RX`, `RW` made read-only after start, `RW`), and two more if there's large data; no page both writable and executable, a stack that isn't executable, and a separate reader of ELF that audits the outputs of the tests (doc 04 §2).
+3. **Output-Verified W^X & RELRO Hardening**: Four loads (`R`, `RX`, `RW` made read-only after start, `RW`), and two more if there's large data; no page both writable and executable unless `-N` asks for it, a stack that isn't executable, and a separate reader of ELF that audits the outputs of the tests (doc 04 §2).
 
 ## 1. Blueprint Manifest & Reading Order
 

@@ -324,7 +324,7 @@ func:begins_load = bool(Session->:s, OutSec->:last, uint64:stop, uint32:flags, O
     if (((os.vaddr -% (raw align_addr(stop, s.opts.max_page_size))) >> 63u64) == 0u64) {
         if ((os.vaddr -% (raw align_addr(stop, s.opts.max_page_size))) >= s.opts.max_page_size) { pass true; }
     }
-    if ((raw flags_of(os)) != flags) { pass true; }
+    if (!s.opts.omagic && (raw flags_of(os)) != flags) { pass true; }
     pass last.sh_type == SHT_NOBITS && os.sh_type != SHT_NOBITS;
 };
 
@@ -371,7 +371,8 @@ func:divide_loads = List<Load>(Session->:s) never fails {
                 begins = raw begins_load(s, @before, stop, loads[loads.count - 1i64].flags, @os);
             }
             if (begins) {
-                drop list_push(@loads, raw new_load(is (last == NONE) : 0i64 : k, PF_R, raw page_size(s)));
+                uint32:flags = is (s.opts.omagic) : PF_ALL : PF_R;
+                drop list_push(@loads, raw new_load(is (last == NONE) : 0i64 : k, flags, raw page_size(s)));
                 loads[loads.count - 1i64].vaddr = os.vaddr;
                 loads[loads.count - 1i64].paddr = os.lma;
             }
@@ -989,7 +990,7 @@ pub func:layout_with_script = bool(Session->:s) never fails {
         if (!(raw place_flat(s))) { pass false; }
     } else {
         if (!(raw check_counts(s))) { pass false; }
-        if (s.opts.warn_rwx) { drop warn_write_and_execute(s); }
+        if (s.opts.warn_rwx && !s.opts.omagic) { drop warn_write_and_execute(s); }
         drop place_unloaded(s, s.contents_size);
     }
     drop assign_symbol_values(s);

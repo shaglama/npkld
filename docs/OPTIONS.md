@@ -47,7 +47,8 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `--no-dynamic-linker` | Name no loader. A static PIE relocates itself. |
 | `-e SYMBOL`, `--entry=SYMBOL` | Where the program starts: a symbol, or an address. Default: `_start`, and without it the first byte of `.text` with a warning. A shared library has an entry only if this option or `ENTRY` names one. |
 | `-n`, `--nmagic` | Don't align loads to pages, and take only static libraries, for boot loaders and the like. Linux doesn't run such programs, as sections with different permissions share pages. |
-| `--no-nmagic` | Take `-n` back. |
+| `-N`, `--omagic` | The same, but everything is in one load that is writable and executable. That's for boot sectors, small kernels and code that changes itself. |
+| `--no-nmagic`, `--no-omagic` | Take both back. |
 
 Whether a program without `-pie` is static or dynamic follows from its inputs. If there is no shared library among them, it's static and needs no loader. If there is one, it's dynamic, even if `-static` stands behind that library.
 
@@ -342,7 +343,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | Option | Why |
 |---|---|
 | `-O LEVEL` | There are no levels: mergeable sections are always merged. |
-| `-g`, `-EL`, `--no-omagic`, `--no-icf-sections` | This is how npkld works anyway. |
+| `-g`, `-EL`, `--no-icf-sections` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
 | `--plugin=FILE`, `--plugin-opt=TEXT`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
@@ -367,7 +368,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do |
 |---|---|
-| `-N`, `--omagic` | Make the code writable. |
 | `-dT FILE`, `--default-script=FILE` | Use a linker script unless there's another one. |
 | `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |
 | `--just-symbols=FILE` | Take only the addresses of another file. |

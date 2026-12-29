@@ -175,8 +175,85 @@ def nmagic(t):
     expect(all(p["p_align"] < 0x1000 for p in elf.segments(PT_LOAD)), True, "small alignments")
     if t.linker != "bfd":
         expect(len((t.dir / "p").read_bytes()) < 0x1000, True, "small file")
-    if t.npkld:
-        t.refused(t.ld_try("-o", "p", a, "-N"), "NPKLD-CLI-003", "-N")
+
+
+# Changes its own code, and tells about it with its exit code.
+CHANGING = """.globl _start
+_start: movl $5, counter(%rip)
+ movl $30, 1f + 1(%rip)
+1: mov $1, %edi
+ add counter(%rip), %edi
+ add seven(%rip), %edi
+ mov $60, %eax
+ syscall
+.section .rodata
+seven: .long 7
+.data
+.balign 32
+counter: .long 1
+.bss
+.balign 64
+.zero 100
+.section .note.GNU-stack,"",@progbits
+"""
+
+
+@case
+def omagic(t):
+    """-N puts everything in one load, which is writable and executable."""
+    a = t.obj("a.s", CHANGING)
+    everything = PF_R | PF_W | PF_X
+    elf = t.elf(t.ld("p", a, "-N"))
+    expect([p["p_flags"] for p in elf.segments(PT_LOAD)], [everything], "loads")
+    expect(t.run("./p").rc, 42, "what the program says that has changed its code")
+    expect(len((t.dir / "p").read_bytes()) < 0x1000, True, "small file")
+    elf = t.elf(t.ld("p", a, "-N", "--no-omagic"))
+    expect([p["p_flags"] & (PF_W | PF_X) == PF_W | PF_X for p in elf.segments(PT_LOAD)].count(True), 0,
+           "writable and executable loads with --no-omagic behind it")
+    # Sections that have to be both are no error then.
+    t.ld("p", t.obj("b.s", CHANGING.replace(".globl", '.section .both, "awx"\n .globl', 1)), "-N")
+    expect(t.run("./p").rc, 42, "a program in a section that is writable and executable")
+
+
+@case
+def omagic_at_an_address(t):
+    """With -N and -Ttext, constants and data follow the code directly, as a boot sector needs it."""
+    a = t.obj("a.s", CHANGING)
+    for option in ("-N",) if t.linker == "bfd" else ("-N", "-n"):
+        elf = t.elf(t.ld("p", a, option, "-Ttext", "0x7c00"))
+        size = elf.section(".text")["sh_size"]
+        expect([elf.section(n)["sh_addr"] for n in (".text", ".rodata", ".data", ".bss")],
+               [0x7c00, 0x7c00 + size, 0x7c40, 0x7c80], "addresses with " + option)
+    if t.linker != "lld":  # has no flat images with -Ttext
+        t.ld("p.bin", a, "-N", "-Ttext", "0x7c00", "--oformat=binary")
+        expect(len((t.dir / "p.bin").read_bytes()), 0x44, "size of the flat image")
+
+
+@case
+def omagic_with_script(t):
+    """The sections of a script share a load with -N, except across whole pages that aren't used."""
+    a = t.obj("a.s", CHANGING)
+    t.file("s.ld", """SECTIONS { . = 0x100000; .text : { *(.text) } . = ALIGN(4096); .rodata : { *(.rodata) }
+                      . = ALIGN(4096); .data : { *(.data) } .bss : { *(.bss) } }""")
+    r = t.must([t.ld_path, "-o", "p", a, "-N", "-T", "s.ld"])
+    loads = t.elf("p").segments(PT_LOAD)
+    expect([(p["p_flags"], p["p_vaddr"], p["p_memsz"]) for p in loads], [(PF_R | PF_W | PF_X, 0x100000, 0x20a4)], "loads")
+    if t.linker != "bfd":  # warns about what was asked for
+        expect(r.err, "", "messages")
+    t.file("far.ld", "SECTIONS { .text 0x100000 : { *(.text) *(.rodata) } .data 0x200000 : { *(.data) } }")
+    t.ld("p", a, "-N", "-T", "far.ld")
+    if t.linker != "lld":  # fills the file with zeros up to there
+        expect([p["p_vaddr"] for p in t.elf("p").segments(PT_LOAD)], [0x100000, 0x200000], "loads that are far from each other")
+
+
+@case
+def omagic_with_large_data(t):
+    """Large data of the medium code model has a load behind .bss with -N too, so the file stays small."""
+    a = t.obj("a.s", CHANGING.replace(".zero 100", ".zero 0x100000")
+              + '.section .ldata,"awl",@progbits\n .long 9\n .section .lrodata,"al",@progbits\n .long 9\n')
+    elf = t.elf(t.ld("p", a, "-N"))
+    expect([p["p_filesz"] < 0x2000 for p in elf.segments(PT_LOAD)], [True, True], "small loads")
+    expect(elf.section(".ldata")["sh_addr"] > elf.section(".bss")["sh_addr"], True, ".ldata behind .bss")
 
 
 # --- kinds of output ---------------------------------------------------------

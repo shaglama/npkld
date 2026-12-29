@@ -9,6 +9,7 @@
 // and two more for the data of the medium code model, which may be larger than 2 GiB:
 //   4  read-only    .lrodata
 //   5  writable     .ldata, .lbss
+// With -N everything is in one load, and the large data in another one behind .bss.
 // layout/sec_group.npk decides which section goes where.
 
 mod:segments;
@@ -44,6 +45,9 @@ pub struct:Load = {
     bool:as_loaded;      // the file has the sections as they're loaded, not by their addresses
 };
 
+// What any load permits with -N.
+pub fixed uint32:PF_ALL = PF_R | PF_W | PF_X;
+
 pub func:new_load = Load(int64:first, uint32:flags, uint64:align) pure never fails {
     pass Load{
         first: first, stop: first, flags: flags, file_off: 0u64, vaddr: 0u64, paddr: 0u64,
@@ -74,8 +78,10 @@ pub func:check_stack_notes = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// No page is both writable and executable (doc 03 section 1), so no section may be.
+// No page is both writable and executable (doc 03 section 1), so no section may be, unless
+// -N asks for it.
 func:check_write_or_execute = bool(Session->:s) never fails {
+    if (s.opts.omagic) { pass true; }
     bool:ok = true;
     uint64:both = SHF_WRITE | SHF_EXECINSTR;
     for (int64:i in 0i64...s.out_secs.count) {
@@ -363,11 +369,11 @@ func:load_flags = uint32(int64:kind) pure never fails {
 };
 
 // The runs of output sections with the ranks of each load. Those of a load
-// without contents count as part of the one before.
+// without contents count as part of the one before, as do most of them with -N.
 func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
     uint64:page = raw page_size(s);
     List<Load>:loads = raw list_init::<Load>(4i64);
-    drop list_push(@loads, raw new_load(0i64, PF_R, page));
+    drop list_push(@loads, raw new_load(0i64, is (s.opts.omagic) : PF_ALL : PF_R, page));
     int64:i = 0i64;
     for (int64:kind in 0i64...6i64) {
         int64:first = i;
@@ -378,9 +384,11 @@ func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
             if (!(raw is_tls_nobits(os))) { size = size + os.size; }
             i = i + 1i64;
         }
-        if (kind > 0i64 && size > 0u64) {
+        bool:begins = kind > 0i64 && size > 0u64;
+        if (s.opts.omagic) { begins = begins && kind >= 4i64 && loads.count == 1i64; }
+        if (begins) {
             if (kind == 2i64 && s.opts.relro) { (<-relro) = loads.count; }
-            drop list_push(@loads, raw new_load(first, raw load_flags(kind), page));
+            drop list_push(@loads, raw new_load(first, is (s.opts.omagic) : PF_ALL : (raw load_flags(kind)), page));
         }
         loads[loads.count - 1i64].stop = i;
     }

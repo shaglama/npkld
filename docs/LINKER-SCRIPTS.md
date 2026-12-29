@@ -282,7 +282,7 @@ memcpy(stage, __load_start_game, __load_stop_game - __load_start_game);
 
 ## Program headers
 
-Without `PHDRS`, npkld makes the headers. It takes the sections in the order of their addresses, which needn't be that of the script. A new load begins where the distance to the load address changes, and on another page also where the permissions change, where contents follow a section without contents, or where a whole page would be unused. Sections with different permissions *on one page* share a load. If this makes a load both writable and executable, there is a warning (`NPKLD-LAY-004`); an `ALIGN(CONSTANT(MAXPAGESIZE))` between them helps.
+Without `PHDRS`, npkld makes the headers. It takes the sections in the order of their addresses, which needn't be that of the script. A new load begins where the distance to the load address changes, and on another page also where the permissions change, where contents follow a section without contents, or where a whole page would be unused. Sections with different permissions *on one page* share a load. If this makes a load both writable and executable, there is a warning (`NPKLD-LAY-004`); an `ALIGN(CONSTANT(MAXPAGESIZE))` between them helps. With `-N` permissions don't count: every load is writable and executable, without a warning.
 
 The ELF header and the program headers are part of the first load if there is room for them in front of its first section, which `. = 0x400000 + SIZEOF_HEADERS` provides. Without them in memory, a dynamic program can't work, but a static one can.
 
@@ -327,7 +327,7 @@ This works with a script, with `-Ttext=0x7c00` for a boot sector, and with neith
 
 ## The built-in script
 
-`-Ttext` and its like can't use npkld's normal layout, in which constants come before the code, and `INSERT` needs a script to insert into. They use a script in the order of GNU ld's: headers and tables for the loader, code, constants, thread-local data, arrays of constructors, relocated data, data, data without contents, and the large data of the medium code model. Only `.text` is the first section with code, so that `-Ttext=0x401000` doesn't collide with stubs in front of it.
+`-Ttext` and its like can't use npkld's normal layout, in which constants come before the code, and `INSERT` needs a script to insert into. They use a script in the order of GNU ld's: headers and tables for the loader, code, constants, thread-local data, arrays of constructors, relocated data, data, data without contents, and the large data of the medium code model. Only `.text` is the first section with code, so that `-Ttext=0x401000` doesn't collide with stubs in front of it. With `-n` and `-N` nothing in it is aligned to pages, so `-N -Ttext=0x7c00` puts constants and data right behind the code.
 
 If the options leave no room for the headers in front of the sections, or put a section below the usual address, the headers get a page of their own below everything else, but not below 0x10000, where Linux maps nothing.
 

@@ -58,7 +58,7 @@ With `-r` the way ends differently: behind "what stays", the sections are joined
 
 - `--image-base` and a linker script put the image elsewhere.
 - Of `-pie` and `-no-pie` the last one counts. Nothing takes `-static` back. `-shared` with `-pie` is an error (`NPKLD-CLI-007`), and so is `-r` with either, with `--oformat=binary` or with an option that gives an address.
-- `-n` (`--nmagic`) takes only archives for `-l`, and nothing is protected after the start.
+- `-n` (`--nmagic`) and `-N` (`--omagic`) take only archives for `-l`, and nothing is protected after the start.
 - When the inputs are read, a `DynamicExec` without any shared library becomes a `StaticExec`: there's nothing for a loader to do. A `StaticExec` or `StaticPie` with one, which stands in front of `-static` then, becomes a `DynamicExec` or `PieExec`.
 
 ### Diagnostics

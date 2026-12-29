@@ -251,7 +251,8 @@ pub struct:Options = {
     string:build_id_hex;
     List<uint8>:package_metadata; // --package-metadata
     OrphanMode:orphan_handling;
-    bool:nmagic;                // -n
+    bool:nmagic;                // -n, -N: loads aren't aligned to pages
+    bool:omagic;                // -N: and all of them are writable and executable
     bool:check_sections;        // --[no-]check-sections
     bool:warn_rwx;              // --[no-]warn-rwx-segments
     bool:warn_execstack;        // --[no-]warn-execstack
@@ -530,6 +531,7 @@ pub func:options_default = Options() never fails {
         package_metadata: raw list_init::<uint8>(0i64),
         orphan_handling: OrphanMode.OrphanPlace,
         nmagic: false,
+        omagic: false,
         check_sections: true,
         warn_rwx: true,
         warn_execstack: true,

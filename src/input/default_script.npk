@@ -11,9 +11,10 @@ mod:default_script;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/session.npk".*;
 
-// A new page for sections with other permissions. Flat images have no pages.
+// A new page for sections with other permissions. Flat images have no pages, and with -n
+// and -N nothing is aligned to them.
 func:next_page = string(Session->:s) never fails {
-    if (s.opts.mode == LinkMode.FlatBinary) { pass ""; }
+    if (s.opts.mode == LinkMode.FlatBinary || s.opts.nmagic) { pass ""; }
     pass "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n";
 };
 

@@ -191,7 +191,7 @@ The details begin with the number of the line.
 | `NPKLD-LAY-001` | Error | .ctors or .dtors is no list of addresses | GCC before 4.7 made these sections, and each has 8 bytes for every function. This one is damaged, or it's something else with that name. |
 | `NPKLD-LAY-002` | Error | flat binary output exceeds 1 GiB limit | Sections are far apart. `AT` gives them load addresses that aren't. |
 | `NPKLD-LAY-003` | Warning | entry symbol not found; the program starts at its first code | |
-| `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off. |
+| `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off. With `-N` it's neither. |
 | `NPKLD-LAY-005` | Error | output is too big | Its addresses reach beyond 2^47, or it has more than 65,000 sections. |
 | `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. |
 | `NPKLD-LAY-021` | Warning | object doesn't have the properties that -z cet-report looks for | IBT, SHSTK or both. Compile it with `-fcf-protection`, or let assembly code say it. With `-z cet-report=error` this is an error. |

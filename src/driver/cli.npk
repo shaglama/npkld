@@ -76,7 +76,7 @@ func:takes_value = bool(string:name) pure never fails {
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
     pass raw one_of("g EL no-ld-generated-unwind-info", name) ||
-         raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
+         raw one_of("ld-generated-unwind-info sort-common no-icf-sections", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
@@ -91,8 +91,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("N omagic", name) ||
-         raw one_of("f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
+    pass raw one_of("f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
          raw one_of("cref default-script dT", name);
@@ -610,8 +609,13 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "force-group-allocation")) { s.opts.join_groups = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
     // Programs that aren't mapped page by page are for no loader either.
-    if (raw one_of("n nmagic", name)) { s.opts.nmagic = true; ps.state.bstatic = true; pass Applied.Yes; }
-    if (raw str_eq(name, "no-nmagic")) { s.opts.nmagic = false; pass Applied.Yes; }
+    if (raw one_of("n nmagic N omagic", name)) {
+        s.opts.nmagic = true;
+        if (raw one_of("N omagic", name)) { s.opts.omagic = true; }
+        ps.state.bstatic = true;
+        pass Applied.Yes;
+    }
+    if (raw one_of("no-nmagic no-omagic", name)) { s.opts.nmagic = false; s.opts.omagic = false; pass Applied.Yes; }
     if (raw str_eq(name, "nostdlib")) { s.opts.nostdlib = true; pass Applied.Yes; }
 
     // What it exports.

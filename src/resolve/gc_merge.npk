@@ -126,8 +126,8 @@ func:mark_symbol = NIL(Session->:s, Graph->:g, SymId:id) never fails {
 
 // Keep what relocation `ri` of section number `si` refers to.
 func:mark_target = NIL(Session->:s, Graph->:g, int64:si, int64:ri) never fails {
+    // R_X86_64_NONE changes nothing, but may be there just to keep something.
     InputReloc:rel = raw reloc_get(s, @s.input_secs[si], ri);
-    if (rel.r_type == R_X86_64_NONE) { pass NIL; }
     InputSym:isym = s.input_syms[s.files[s.input_secs[si].file.i - 1i64].first_sym + rel.sym_index];
     if (isym.global_sym.i > 0i64) {
         drop mark_symbol(s, g, isym.global_sym);

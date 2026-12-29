@@ -147,7 +147,7 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 
 **Roots:** the entry symbol; `-u`, `--require-defined`, `-init`, `-fini`; every symbol that's exported or referred to by a library; `.init`, `.fini`, `.preinit_array*`, `.init_array*`, `.fini_array*`, `.ctors*`, `.dtors*`; notes that aren't in a group; sections with `SHF_GNU_RETAIN`; `KEEP(…)`; the target of a script's assignments.
 
-**Edges:** a relocation from a kept section keeps its target, also through a weak reference. A group is kept or dropped whole. `SHF_LINK_ORDER` follows its section. A piece of a mergeable section is kept by references to it.
+**Edges:** a relocation from a kept section keeps its target, also through a weak reference, and also if it is `R_X86_64_NONE`, which is written for just that. A group is kept or dropped whole. `SHF_LINK_ORDER` follows its section. A piece of a mergeable section is kept by references to it.
 
 - `__start_NAME` or `__stop_NAME` in a kept section keeps all input sections called NAME, as GNU `ld` does. `-z start-stop-gc` turns that off, which is `ld.lld`'s default. A program that depends on it links with GNU `ld` and fails with plain `ld.lld --gc-sections`, so the safe choice is the default here.
 - Unwind records keep nothing by themselves. When a function is kept, so are its record, its personality routine and its exception table (LSDA). The tables of dropped functions go, which `ld.lld` keeps, and with them what they refer to.
@@ -184,6 +184,8 @@ If a unique or an IFUNC symbol is defined, the header's OSABI is GNU.
 ### 5.2 Debug sections
 
 Relocations in sections that aren't loaded are applied without any dynamic part. A reference to a dropped section gets a marker that readers know: 1 in `.debug_ranges` and `.debug_loc`, where 0 ends a list, all ones in `.debug_names`, and 0 elsewhere. `ld.lld` does the same. A debugger may still show such an entry, so what's tested is that a kept function's lines are right, and nothing is claimed about the rest.
+
+A section that was dropped with its group is another matter if it isn't loaded either and the group that was kept has one of the same name and size: the reference then leads to that one. `gcc -g3` puts the macros of each header into a group, and every object that includes the header refers to its own copy. GNU `ld` does this too. `ld.lld` writes 0, and a debugger then shows the macros of the first object in place of those of all others. The two copies of a *function* may differ, so that a reference to one says nothing about the other: it gets the marker.
 
 ## 6. Build ID, map and writing
 

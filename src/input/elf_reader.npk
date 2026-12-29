@@ -535,15 +535,16 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
         }
         uint32:flags = relay cur_u32(s, fs.cur, gs.sh_offset);
         GroupId:grp = GroupId{ i: s.groups.count + 1i64 };
-        bool:keep = true;
+        GroupId:kept = NO_GROUP; // one that came before
         if ((flags & GRP_COMDAT) != 0u32) {
-            if (s.strings[sig.i].group.i > 0i64) { keep = false; }
-            else { s.strings[sig.i].group = grp; }
+            kept = s.strings[sig.i].group;
+            if (kept.i <= 0i64) { s.strings[sig.i].group = grp; }
         }
-        drop list_push(@s.groups, ComdatGroup{
-            id: grp, file: fs.fid, flags: flags
-        });
         int64:words = (gs.sh_size / 4u64) =>! int64;
+        drop list_push(@s.groups, ComdatGroup{
+            id: grp, sec: gs.id, flags: flags, members_at: fs.cur.base + (gs.sh_offset =>! int64) + 4i64,
+            member_count: words - 1i64, instead: kept
+        });
         for (int64:wi in 1i64...words) {
             uint32:member = relay cur_u32(s, fs.cur, gs.sh_offset + ((wi =>! uint64) * 4u64));
             int64:mi = member => int64;
@@ -555,7 +556,7 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
                 pass raw refuse(s, fs, ELF_BAD_GROUP, "section listed in two groups");
             }
             s.input_secs[fs.first_sec + mi].group = grp;
-            if (!keep) { s.input_secs[fs.first_sec + mi].discarded = true; }
+            if (kept.i > 0i64) { s.input_secs[fs.first_sec + mi].discarded = true; }
         }
         // The SHT_GROUP section itself never reaches the output.
         s.input_secs[fs.first_sec + gi].discarded = true;

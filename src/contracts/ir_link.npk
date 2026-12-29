@@ -126,8 +126,11 @@ pub struct:Piece = {
 #[derive(Copy)]
 pub struct:ComdatGroup = {
     GroupId:id;
-    FileId:file;
+    SecId:sec;           // the section that lists its members
     uint32:flags;
+    int64:members_at;    // their numbers in their file, in Session.raw_bytes
+    int64:member_count;
+    GroupId:instead;     // the group of this name that is kept instead, or NO_GROUP
 };
 
 // What the relocations of kept sections need of a symbol (Symbol.needs).

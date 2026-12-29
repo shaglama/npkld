@@ -271,6 +271,31 @@ def what_describes_a_dropped_function_goes_too(t):
     expect([len(elf.content(n)) for n in ("about_both", "deeper")], [8, 8], "sizes of what describes the function")
 
 
+@case(differs={"lld": "refers to the start of the section"})
+def debug_information_of_dropped_copies(t):
+    """Objects share GCC's macros of a header as a group. Whoever refers to a dropped copy means the one that stays."""
+    def source(own):
+        return (f'.section .debug_info,"",@progbits\n.long shared, own\n.section .debug_macro,"",@progbits\n'
+                f'own: .ascii "{own}"\n.section .debug_macro,"G",@progbits,both,comdat\nshared: .rept 100\n.ascii "both"\n.endr\n')
+    for packed in ("none", "zlib"):
+        a, b = (t.obj(f"{n}_{packed}.s", (RET if n == "a" else "") + source(n * 4), f"-Wa,--compress-debug-sections={packed}")
+                for n in "ab")
+        elf = t.elf(t.ld("p", a, b))
+        macros = elf.content(".debug_macro")
+        found = [macros[at:at + 4] for at in struct.unpack("<4I", elf.content(".debug_info"))]
+        expect(found, [b"both", b"aaaa", b"both", b"bbbb"], f"what is referred to ({packed})")
+        expect(len(macros), 408, "size of the macros")
+
+
+@case
+def a_reference_that_changes_nothing_keeps_its_target(t):
+    """R_X86_64_NONE has no effect on the bytes; compilers and assemblers write it to keep a section."""
+    a = t.obj("a.s", RET + ".reloc ., R_X86_64_NONE, wanted\n"
+              '.section wants,"a"\nwanted: .quad 1\n.section other,"a"\n.quad 2\n')
+    names = t.elf(t.ld("p", a, "--gc-sections")).section_names()
+    expect([n for n in ("wants", "other") if n in names], ["wants"], "sections that stay")
+
+
 @case
 def big_alignment_holds_at_run_time(t):
     """An object may ask for more than a page of alignment."""

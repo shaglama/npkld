@@ -227,9 +227,13 @@ pub func:expect = bool(Session->:s, string:src, Lex->:lx, uint8:c, string:spot) 
     pass false;
 };
 
-// True if an assignment operator comes next.
+// True if an assignment operator comes next. Otherwise the line stays that of the last token,
+// for a message about it.
 pub func:next_assigns = bool(string:src, Lex->:lx) never fails {
-    pass (raw at_token(src, lx)) && (raw assignment_at(src, lx.pos)) > 0i64;
+    Lex:before = <-lx;
+    if ((raw at_token(src, lx)) && (raw assignment_at(src, lx.pos)) > 0i64) { pass true; }
+    (<-lx) = before;
+    pass false;
 };
 
 // Skip the next word if it's `word`.

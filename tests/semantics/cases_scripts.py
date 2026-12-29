@@ -938,7 +938,8 @@ def wrong_syntax_is_refused_with_its_line(t):
             ("SECTIONS { .text : { *(.text) }", "NPKLD-SCR-002", "line 1"),
             ("MEMORY { rom (rq) : ORIGIN = 0, LENGTH = 1K }", "NPKLD-SCR-002", "line 1"),
             ("/* never closed", "NPKLD-SCR-002", "line 1"),
-            ("x = 1;\nFROBNICATE(x)", "NPKLD-SCR-003", "line 2: FROBNICATE")):
+            ("x = 1;\nFROBNICATE(x)", "NPKLD-SCR-003", "line 2: FROBNICATE"),
+            ("x = 1;\nFROBNICATE\n\n\n(x)", "NPKLD-SCR-003", "line 2: FROBNICATE")):
         r = t.ld_try("-o", "p", a, script(t, text))
         t.refused(r, code, also)
 

@@ -30,7 +30,7 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 
 A group has a 32-bit flag word and section indices. Its signature is the symbol `sh_info` of the symbol table `sh_link`; if that's a section symbol, the section's name. With `GRP_COMDAT` the first group of a signature stays, and the members of later ones are dropped before their symbols are entered. "First" is the order of §2.3. A member listed in two groups, or the group itself, is an error. With `-r` the group that stays goes out as one (doc 03 §7).
 
-A section with `SHF_LINK_ORDER` describes the one that its `sh_link` names. When that is dropped, here or by a linker script's `/DISCARD/`, so is the description, and whatever describes it in turn: a table of functions must not list the copy that stays twice.
+A section with `SHF_LINK_ORDER` describes the one that its `sh_link` names. When that is dropped, here, for its `SHF_EXCLUDE`, or by a linker script's `/DISCARD/`, so is the description, and whatever describes it in turn: a table of functions must not list the copy that stays twice.
 
 A symbol of a dropped section may still be referred to: by debug and unwind sections (doc 03 §5), and by name from anywhere, as the copy that stays has the same names. A reference to a local symbol of a dropped section from code or data is `NPKLD-REL-009`.
 

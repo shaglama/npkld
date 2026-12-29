@@ -413,6 +413,16 @@ def excluded_sections_are_left_out(t):
     t.refused(r, "NPKLD-SYM-002", "five")
 
 
+@case(differs={"lld": "refuses it"})
+def descriptions_of_excluded_sections(t):
+    """What describes a section that is only for the linker goes with it."""
+    a = t.obj("a.s", RET + "".join(f'.section .{name},"{flags},@progbits{of}\n.quad 1\n' for name, flags, of in (
+        ("one", 'ae"', ""), ("two", 'ao"', ",.one"), ("three", 'ao"', ",.two"), ("four", 'ao"', ",.text"))))
+    ours = {".one", ".two", ".three", ".four"}
+    expect(ours & set(t.elf(t.ld("p", a)).section_names()), {".four"}, "sections")
+    expect(ours & set(t.elf(t.ld("p", t.ld("j.o", "-r", a))).section_names()), {".four"}, "sections of a joined object")
+
+
 @case(differs={"lld": "puts them behind each other, so that only the first is found", "bfd": "makes one of them"})
 def tables_of_stack_frames_are_left_out(t):
     """.sframe tables can't just be put behind each other. .eh_frame has all that they say."""

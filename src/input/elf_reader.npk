@@ -116,6 +116,7 @@ struct:FileScan = {
     int64:versym;
     int64:verdef;
     bool:has_groups;
+    bool:has_linked;     // some section has SHF_LINK_ORDER
     bool:has_packed;
     bool:has_gnu_stack;
     bool:gnu_stack_exec;
@@ -225,6 +226,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         else if (sh_type == SHT_GNU_VERSYM) { fs.versym = si; }
         else if (sh_type == SHT_GNU_VERDEF) { fs.verdef = si; }
         else if (sh_type == SHT_GROUP) { fs.has_groups = true; }
+        if ((sh_flags & SHF_LINK_ORDER) != 0u64) { fs.has_linked = true; }
 
         if (align == 0u64) { align = 1u64; }
         InputSec:sec = raw no_input_sec();
@@ -585,7 +587,6 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
         // the members that are left (layout/object_layout.npk).
         s.input_secs[fs.first_sec + gi].discarded = true;
     }
-    drop drop_descriptions(s, fs.first_sec, fs.sec_count);
     pass true;
 };
 
@@ -640,7 +641,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
-        has_groups: false, has_packed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        has_groups: false, has_linked: false, has_packed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
         split_stack: false, no_split_stack: false,
         relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count
     };
@@ -656,6 +657,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     } else {
         if (!(relay read_symbols(s, @fs))) { pass NO_FILE; }
         if (!(relay read_groups(s, @fs))) { pass NO_FILE; }
+        if (fs.has_linked) { drop drop_descriptions(s, fs.first_sec, fs.sec_count); }
         if (fs.has_packed && !(raw unpack_sections(s, fp, data_off, fs.first_sec, fs.sec_count))) { pass NO_FILE; }
         if (!(relay read_relocs(s, @fs))) { pass NO_FILE; }
     }

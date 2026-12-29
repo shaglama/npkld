@@ -75,12 +75,15 @@ pub struct:InputArg = {
     int64:pos;           // its number, the same for all of a --start-group
 };
 
-// --defsym=NAME=VALUE: a number, or a symbol and an offset from it.
+// --defsym=NAME=VALUE: a number, a symbol and an offset from it, or another expression.
 #[derive(Copy)]
 pub struct:DefSym = {
     StrId:name;
     StrId:target;        // NO_STR for a number
     uint64:offset;
+    bool:is_text;        // it's another expression, which only a linker script can hold
+    StrId:text;          // how a linker script would say it
+    int64:pos;           // how many scripts stand before it on the command line
 };
 
 // The address of an output section: --section-start=NAME=ADDRESS, -Ttext and the like.
@@ -201,7 +204,6 @@ pub struct:Options = {
     List<StrId>:export_syms;    // --export-dynamic-symbol
     List<StrId>:exclude_libs;   // --exclude-libs
     List<DefSym>:defsyms;       // --defsym
-    List<string>:defsym_texts;  // those with an expression, which count as a linker script
     List<SectionStart>:section_starts;
     List<WrapName>:wraps;       // --wrap
     List<InputArg>:inputs;
@@ -433,7 +435,6 @@ pub func:options_default = Options() never fails {
         export_syms: raw list_init::<StrId>(4i64),
         exclude_libs: raw list_init::<StrId>(4i64),
         defsyms: raw list_init::<DefSym>(4i64),
-        defsym_texts: raw list_init::<string>(0i64),
         section_starts: raw list_init::<SectionStart>(0i64),
         wraps: raw list_init::<WrapName>(4i64),
         inputs: raw list_init::<InputArg>(16i64)

@@ -155,6 +155,27 @@ def several_scripts_count_as_one(t):
 
 
 @case
+def last_of_script_and_defsym_counts(t):
+    """--defsym is an assignment at its place on the command line: a script behind it replaces it, one before it doesn't."""
+    a = t.obj("a.s", ".globl _start\n_start: ret\n.zero 63\n.globl here\nhere: ret\n")
+    t.file("s.ld", "x = 7; y = DEFINED(y) ? y : 8; PROVIDE(z = 9); SECTIONS { .text : { *(.text) } }")
+
+    def values(*args):
+        elf = t.elf(t.ld("p", a, *args))
+        here = elf.sym("here")["value"]
+        return tuple({here: "here", here + 1: "here+1"}.get(v, v) for v in (elf.sym(n)["value"] for n in "xyz"))
+
+    def options(value):
+        return [f"--defsym={name}={value}" for name in "xyz"]
+
+    for value, result in (("5", 5), ("here", "here"), ("here+1", "here+1"), ("5*2", 10)):
+        expect(values(*options(value), "-Ts.ld"), (7, result, result), f"values with --defsym=...={value} before the script")
+        expect(values("-Ts.ld", *options(value)), (result,) * 3, f"values with --defsym=...={value} behind it")
+        for other in ("6", "here+1", "2*3"):
+            expect(values(*options(other), *options(value)), (result,) * 3, f"values with {other} and then {value}")
+
+
+@case
 def symbols_mark_places(t):
     """Assignments inside and between output sections give the address at that point."""
     a = t.obj("a.s", RET + bytes_in(".data", [1] * 6, RW) + section(".bss", " .zero 10", BSS))

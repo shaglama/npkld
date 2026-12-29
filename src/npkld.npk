@@ -54,9 +54,45 @@ func:read_option_file = bool(Session->:s, string:path, string->:out) never fails
     pass false;
 };
 
+// Whether a script assigns this symbol, and not only if nothing else defines it.
+func:is_assigned = bool(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.script.items.count) {
+        ScrItem:it = s.script.items[i];
+        if (it.kind == ScrItemKind.ItemAssign && !it.provide && it.name.i == name.i) { pass true; }
+    }
+    pass false;
+};
+
+// A --defsym that only a script can express, or whose symbol a script assigns too, is an
+// assignment at its place among the scripts: the last one counts. `starts` tells where the
+// statements of each script begin.
+func:place_defsyms = bool(Session->:s, List<int64>->:starts) never fails {
+    List<DefSym>:others = raw list_init::<DefSym>(s.opts.defsyms.count + 1i64);
+    List<ScrStmt>:own = raw list_init::<ScrStmt>(4i64);
+    int64:placed = 0i64;
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        DefSym:d = s.opts.defsyms[i];
+        if (!d.is_text && !(raw is_assigned(s, d.name))) { drop list_push(@others, d); continue; }
+        int64:end_before = s.script.stmts.count;
+        string:text = raw str_copy(raw str_text(s, d.text));
+        if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
+        drop list_clear(@own);
+        for (int64:k in end_before...s.script.stmts.count) { drop list_push(@own, s.script.stmts[k]); }
+        drop list_truncate(@s.script.stmts, end_before);
+        for (int64:k in 0i64...own.count) {
+            drop list_insert(@s.script.stmts, (<-starts)[d.pos] + placed, own[k]);
+            placed = placed + 1i64;
+        }
+    }
+    s.opts.defsyms = move(others);
+    pass true;
+};
+
 // Read the scripts that -T names, which may be in a -L directory. They count as one.
 func:read_layout_scripts = bool(Session->:s) never fails {
+    List<int64>:starts = raw list_init::<int64>(4i64);
     for (int64:i in 0i64...s.opts.script_files.count) {
+        drop list_push(@starts, s.script.stmts.count);
         string:name = raw str_copy(s.opts.script_files[i]);
         string:path = raw resolve_script_file(s, "", name);
         if (path.len == 0i64) { path = move(name); }
@@ -64,6 +100,8 @@ func:read_layout_scripts = bool(Session->:s) never fails {
         if (!(raw read_option_file(s, path, @text))) { pass false; }
         if (!(raw parse_layout_script(s, path, text))) { pass false; }
     }
+    drop list_push(@starts, s.script.stmts.count);
+    if (!(raw place_defsyms(s, @starts))) { pass false; }
     if (s.opts.inputs.count == 0i64) { discard(raw diag_simple(s, CLI_NO_INPUTS, "")); }
     pass s.opts.inputs.count > 0i64;
 };
@@ -82,10 +120,6 @@ func:read_name_lists = bool(Session->:s, List<string>->:files) never fails {
 // Read the -T scripts, the version scripts, and the lists of names to export.
 func:read_option_files = bool(Session->:s) never fails {
     if (!(raw read_layout_scripts(s))) { pass false; }
-    for (int64:i in 0i64...s.opts.defsym_texts.count) {
-        string:text = raw str_copy(s.opts.defsym_texts[i]);
-        if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
-    }
     for (int64:i in 0i64...s.opts.version_scripts.count) {
         string:path = raw str_copy(s.opts.version_scripts[i]);
         string:text = "";

@@ -126,7 +126,7 @@ func:add_script_sym = int64(Session->:s, SymId:sid) never fails {
 };
 
 // The items of the script in the order in which they take effect.
-func:items_in_order = List<int64>(Session->:s) never fails {
+pub func:items_in_order = List<int64>(Session->:s) never fails {
     List<int64>:out = raw list_init::<int64>(s.script.items.count + 1i64);
     for (int64:i in 0i64...s.script.stmts.count) {
         ScrStmt:st = s.script.stmts[i];

@@ -259,15 +259,24 @@ func:add_section_start = Applied(Session->:s, string:name, string:v) never fails
 };
 
 // --defsym=NAME=VALUE, where VALUE is a number, a symbol, a symbol and an offset, or
-// another expression of the linker script language.
+// another expression of the linker script language. The last one for a name counts.
 func:apply_defsym = Applied(Session->:s, string:v) never fails {
     int64:eq = raw index_of(v, 61u8);
     if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--defsym needs NAME=VALUE: ", v)); }
-    string:name = raw str_slice_safe(v, 0i64, eq);
     string:value = raw str_slice_safe(v, eq + 1i64, v.len);
+    DefSym:d = DefSym{
+        name: raw intern_str(s, raw str_slice_safe(v, 0i64, eq)), target: NO_STR, offset: 0u64, is_text: false,
+        text: raw intern_str(s, string_concat(v, ";")), pos: s.opts.script_files.count
+    };
+    int64:before = s.opts.defsyms.count;
+    while (before > 0i64) decreases before {
+        before = before - 1i64;
+        if (s.opts.defsyms[before].name.i == d.name.i) { discard(raw list_remove(@s.opts.defsyms, before)); }
+    }
     uint64:n = 0u64;
     if (raw parse_number(value, @n)) {
-        drop list_push(@s.opts.defsyms, DefSym{ name: raw intern_str(s, name), target: NO_STR, offset: n });
+        d.offset = n;
+        drop list_push(@s.opts.defsyms, d);
         pass Applied.Yes;
     }
     int64:sign = 0i64 - 1i64;
@@ -285,14 +294,12 @@ func:apply_defsym = Applied(Session->:s, string:v) never fails {
         bool:letter = ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) || c == 95u8 || c == 46u8 || c == 36u8 || c == 64u8;
         if (!letter && (i == 0i64 || c < 48u8 || c > 57u8)) { is_name = false; }
     }
-    if (!is_name) {
-        string:text = string_concat(v, ";");
-        drop list_push(@s.opts.defsym_texts, move(text));
-        pass Applied.Yes;
+    if (is_name) {
+        d.target = raw intern_str(s, target);
+        d.offset = n;
     }
-    drop list_push(@s.opts.defsyms, DefSym{
-        name: raw intern_str(s, name), target: raw intern_str(s, target), offset: n
-    });
+    d.is_text = !is_name;
+    drop list_push(@s.opts.defsyms, d);
     pass Applied.Yes;
 };
 

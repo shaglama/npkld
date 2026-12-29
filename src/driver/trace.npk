@@ -8,6 +8,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/script_syms.npk".*;
 use "../io/diag_json.npk".*;
 
 func:is_traced = bool(Session->:s, StrId:name) never fails {
@@ -66,9 +67,17 @@ pub func:trace_script_symbols = NIL(Session->:s) never fails {
         StrId:name = s.opts.defsyms[i].name;
         if (raw is_traced(s, name)) { drop say("--defsym", ": definition of ", raw str_text(s, name)); }
     }
+    List<int64>:items = raw items_in_order(s);
     for (int64:i in 0i64...s.script.syms.count) {
         StrId:name = s.symbols[s.script.syms[i].sym.i - 1i64].name;
-        if (raw is_traced(s, name)) { drop say("linker script", ": definition of ", raw str_text(s, name)); }
+        if (!(raw is_traced(s, name))) { continue; }
+        bool:by_option = false; // of several assignments, the last one counts
+        for (int64:k in 0i64...items.count) {
+            ScrItem:it = s.script.items[items[k]];
+            if (it.target == i) { by_option = raw str_eq_lit(s, it.file, "--defsym"); }
+        }
+        if (by_option) { drop say("--defsym", ": definition of ", raw str_text(s, name)); }
+        else { drop say("linker script", ": definition of ", raw str_text(s, name)); }
     }
     pass NIL;
 };

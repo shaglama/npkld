@@ -40,7 +40,6 @@ The others have these, and npkld refuses to do without them silently:
 | Missing | What happens |
 |---|---|
 | Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
-| Compressing debug sections of the output | `NPKLD-CLI-003` for `--compress-debug-sections`, which `gcc -gz` passes when linking. Compressed inputs are fine: `gcc -c -gz` works. |
 | `extern "C++"` in version scripts | `NPKLD-SCR-012` |
 | `.ctors` and `.dtors` with contents | `NPKLD-LAY-001`, unless a linker script places them |
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
@@ -149,6 +148,7 @@ None of these changes what a program does. They matter if you compare files byte
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
 - Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.
 - `.symtab` has no hidden symbols that are weak and undefined. A copied object of a library stays weak if it was, as with GNU ld.
+- With `--compress-debug-sections`, the compressed sections have the alignment 8, which the numbers at their beginning need, and `-Map` shows how long the contents are, as with GNU ld. ld.lld gives them the alignment 1, and its map shows what is left of their length. All three leave the same sections as they are, those that wouldn't get shorter.
 - In a program at a fixed address, an instruction like `cmp foo@GOTPCREL(%rip), %rax` gets the address itself, and `foo` needs no slot, as with GNU ld. ld.lld does so only if the instruction has a prefix.
 - The versions of a shared library without a soname begin with the name of its file. ld.lld takes the whole path as it was given with `-o`.
 - The build ID has 16 bytes. Those of the others have 20, as `--build-id=sha1` gives.

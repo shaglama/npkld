@@ -3,8 +3,8 @@
 import struct
 
 from cases_output import properties, property_note
-from harness import (SHF_EXECINSTR, SHF_LINK_ORDER, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_GLOBAL, STB_WEAK, case, expect,
-                     expect_in, expect_not_in)
+from harness import (SHF_COMPRESSED, SHF_EXECINSTR, SHF_LINK_ORDER, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_GLOBAL,
+                     STB_WEAK, case, expect, expect_in, expect_not_in)
 
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 SHT_GROUP, SHF_MERGE, SHF_STRINGS, SHF_GROUP, SHF_RETAIN, SHF_EXCLUDE = 17, 0x10, 0x20, 0x200, 0x200000, 0x80000000
@@ -166,6 +166,29 @@ def dropped_copies_leave_nothing_behind(t):
            [(0, "both"), (8, "a"), (16, "both"), (24, "b")], "what debug information refers to")
     t.ld("p", t.obj("s.s", RET), "j.o", "--eh-frame-hdr")
     expect(struct.unpack_from("<I", t.elf("p").content(".eh_frame_hdr"), 8)[0], 3, "entries of the search table")
+
+
+@case
+def joined_debug_sections_are_compressed(t):
+    """With -r too. What the relocations refer to is a place in what the section unpacks to."""
+    source = ("template <typename T> struct box { T a, b; T sum() const { return a + b; } };\n"
+              "int {0}(int x) {{ box<int> i{{x, 1}}; box<long> l{{x, 2}}; return i.sum() + l.sum(); }}\n")
+    a, b = (t.obj(f"{n}.cc", source.replace("{0}", n).replace("{{", "{").replace("}}", "}"), "-g") for n in "ab")
+    main = t.obj("m.cc", "int a(int); int b(int); int main() { return a(1) + b(2) != 12; }", "-g")
+    plain = t.elf(t.ld("plain.o", a, b, "-r"))
+    names = [name for name in plain.section_names() if name.startswith(".debug_")]
+    program = t.elf(t.link("p", main, "plain.o", cc="g++"))
+    for form in ("zlib", "zstd"):
+        packed = t.elf(t.ld("packed.o", a, b, "-r", f"--compress-debug-sections={form}"))
+        expect(bool(packed.section(".debug_info")["sh_flags"] & SHF_COMPRESSED), True, f"compressed with {form}")
+        expect(packed.relocs(".rela.debug_info"), plain.relocs(".rela.debug_info"), f"relocations with {form}")
+        again = t.unpacked("packed.o")
+        for name in names:
+            expect(again.content(name) == plain.content(name), True, f"{name} from {form}")
+        linked = t.elf(t.link("q", main, "packed.o", cc="g++"))
+        expect(t.run("q").rc, 0, "exit code")
+        for name in names:
+            expect(linked.content(name) == program.content(name), True, f"{name} of the program, from {form}")
 
 
 @case

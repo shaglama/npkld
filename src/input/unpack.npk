@@ -16,9 +16,6 @@ use "../io/inflate.npk".*;
 use "../io/region.npk".*;
 use "../io/zstd.npk".*;
 
-fixed uint32:ELFCOMPRESS_ZLIB = 1u32;
-fixed uint32:ELFCOMPRESS_ZSTD = 2u32;
-
 // What the front of a compressed section says.
 struct:PackedHeader = {
     uint32:method;

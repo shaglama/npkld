@@ -190,8 +190,8 @@ pub func:region_room = int64(Region->:r, int64:n) never fails {
 
 // A table of `n` zeros with pages of its own. Tables of hashes are read all over the place, so a
 // long one asks for huge pages: the processor remembers where only so many pages are.
-pub func:zero_table = uint64[](int64:n) never fails {
-    int64:bytes = raw page_up(n * 8i64);
+pub func:zero_table<T> = T[](int64:n) never fails {
+    int64:bytes = raw page_up(n * #size_of<T>());
     int64:room = is (bytes >= HUGE_PAGE) : bytes + HUGE_PAGE : bytes;
     int64:at = 0i64;
     if (!(raw map_at(0i64, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0i64 - 1i64, @at))) {
@@ -201,14 +201,14 @@ pub func:zero_table = uint64[](int64:n) never fails {
         at = raw huge_up(at);
         drop want_huge_pages(at, bytes);
     }
-    pass #wild_slice<uint64>(#wild_ptr<uint64>(at), n);
+    pass #wild_slice<T>(#wild_ptr<T>(at), n);
 };
 
 // Give back the memory of such a table. Nothing may look into it any more.
-pub func:free_zero_table = NIL(uint64[]:t) never fails {
+pub func:free_zero_table<T> = NIL(T[]:t) never fails {
     if (t.len == 0i64) { pass NIL; }
     wild uint8->:first = (@t[0i64]) =>! wild uint8->;
-    Result<int64>:undone = sys(raw SYS_MUNMAP(), first, raw page_up(t.len * 8i64));
+    Result<int64>:undone = sys(raw SYS_MUNMAP(), first, raw page_up(t.len * #size_of<T>()));
     if (undone.is_error) { }
     pass NIL;
 };
@@ -217,6 +217,15 @@ pub func:free_zero_table = NIL(uint64[]:t) never fails {
 pub func:region_cut = NIL(Region->:r, int64:end_off) never fails {
     if (end_off < 0i64 || end_off > r.used) { !!! OutOfBounds; }
     r.used = end_off;
+    pass NIL;
+};
+
+// The same, and what is appended there later begins as zeros again.
+pub func:region_cut_clean = NIL(Region->:r, int64:end_off) never fails {
+    drop region_cut(r, end_off);
+    uint8[]:rest = #wild_slice<uint8>(#wild_ptr<uint8>(r.base + end_off), (raw page_up(end_off)) - end_off);
+    for (int64:i in 0i64...rest.len) { rest[i] = 0u8; }
+    r.mapped = raw page_up(end_off); // new pages take the place of those behind it
     pass NIL;
 };
 
@@ -376,6 +385,35 @@ pub func:bytes_equal = bool(uint8[]:a, int64:a_off, uint8[]:b, int64:b_off, int6
     drop check_range(b.len, b_off, n);
     if (n == 0i64) { pass true; }
     pass raw words_equal((@a[a_off]) =>! wild uint8->, (@b[b_off]) =>! wild uint8->, n);
+};
+
+// How many of the lowest bytes of `v`, which isn't 0, are 0.
+pub inline func:low_zeros = int64(uint64:v) pure never fails {
+    uint64:x = v;
+    int64:n = 0i64;
+    if ((x & 0FFFFFFFFhexu64) == 0u64) { x = x >> 32u64; n = 4i64; }
+    if ((x & 0FFFFhexu64) == 0u64) { x = x >> 16u64; n = n + 2i64; }
+    pass n + (is ((x & 0FFhexu64) == 0u64) : 1i64 : 0i64);
+};
+
+// How many of the up to `n` bytes at `off` and at `other_off` are the same, before the first
+// that isn't.
+pub inline func:bytes_same = int64(uint8[]:b, int64:off, int64:other_off, int64:n) never fails {
+    drop check_range(b.len, off, n);
+    drop check_range(b.len, other_off, n);
+    if (n == 0i64) { pass 0i64; }
+    wild uint8->:p = (@b[off]) =>! wild uint8->;
+    wild uint8->:q = (@b[other_off]) =>! wild uint8->;
+    wild uint64->:pw = p =>! wild uint64->;
+    wild uint64->:qw = q =>! wild uint64->;
+    int64:words = n / 8i64;
+    for (int64:k in 0i64...words) {
+        if (pw[k] != qw[k]) { pass (k * 8i64) + (raw low_zeros(pw[k] ^ qw[k])); }
+    }
+    for (int64:j in (words * 8i64)...n) {
+        if (p[j] != q[j]) { pass j; }
+    }
+    pass n;
 };
 
 func:hash_mult = uint64() pure never fails {

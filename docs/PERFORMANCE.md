@@ -1,6 +1,6 @@
 # Performance
 
-npkld needs about 5 ms for a small program and less than a second for one with 57 MB. It takes a quarter of GNU ld's time for these, and half of it or more if the inputs are full of debug information. With one thread each, ld.lld is about a third faster than npkld on large links, and with all processors it is twice as fast.
+npkld needs about 5 ms for a small program and less than a second for one with 57 MB. It takes a quarter of GNU ld's time for these, and between a third and three quarters of it if there is a lot of debug information. With one thread each, ld.lld is about a third faster than npkld on large links, and with all processors it is twice as fast.
 
 ## Results
 
@@ -8,15 +8,17 @@ npkld needs about 5 ms for a small program and less than a second for one with 5
 |---|---|---|---|---|
 | `hello`, 16 kB | 5.2 ms, 20 MB | 29.9 ms, 78 MB | 33.3 ms, 77 MB | 20.0 ms, 20 MB |
 | `llvm`, 57 MB | 0.90 s, 428 MB | 0.43 s, 496 MB | 0.62 s, 496 MB | 3.85 s, 402 MB |
-| `debug`, 56 MB | 0.51 s, 252 MB | 0.26 s, 301 MB | 0.32 s, 299 MB | 1.15 s, 137 MB |
-| `debug-zlib`, 56 MB | 0.75 s, 266 MB | 0.30 s, 274 MB | 0.51 s, 274 MB | 1.26 s, 137 MB |
-| `debug-zstd`, 56 MB | 0.79 s, 268 MB | 0.24 s, 275 MB | 0.41 s, 273 MB | 1.12 s, 138 MB |
+| `debug`, 56 MB | 0.49 s, 252 MB | 0.21 s, 300 MB | 0.34 s, 299 MB | 0.97 s, 137 MB |
+| `debug-zlib`, 56 MB | 0.74 s, 267 MB | 0.20 s, 275 MB | 0.47 s, 274 MB | 1.17 s, 137 MB |
+| `debug-zstd`, 56 MB | 0.78 s, 268 MB | 0.21 s, 274 MB | 0.38 s, 273 MB | 1.05 s, 138 MB |
+| `debug-to-zlib`, 27 MB | 1.05 s, 258 MB | 0.32 s, 300 MB | 0.77 s, 295 MB | 2.81 s, 170 MB |
+| `debug-to-zstd`, 21 MB | 0.70 s, 256 MB | 0.28 s, 319 MB | 0.45 s, 288 MB | 1.05 s, 170 MB |
 
 The first column has the size of the output, the others the median time and the peak memory.
 
 - `hello` is a C program that prints a line, linked with the shared glibc.
 - `llvm` is a program with LLVM's optimizer and its x86 code generator, from 223 static libraries. About 1200 of their objects go into it.
-- `debug` is made of 200 C files, compiled with `-g3`. Nearly everything in it is debug information: 60 MB of debug sections, and as much again for their relocations. For `debug-zlib` and `debug-zstd` these sections are compressed in the inputs.
+- `debug` is made of 200 C files, compiled with `-g3`. Nearly everything in it is debug information: 60 MB of debug sections, and as much again for their relocations. For `debug-zlib` and `debug-zstd` these sections are compressed in the inputs, for `debug-to-zlib` and `debug-to-zstd` in the output.
 
 They were measured in December 2026 on a virtual machine with 16 processors of a Xeon Gold 6146 at 3.2 GHz, with Ubuntu, GCC 15.2, ld.lld 20.1.8 and GNU ld 2.46. The arguments are those that `gcc` passes to its linker, `--build-id` included. The linkers took turns, so that whatever else the machine did slowed all of them down alike. All inputs were in the page cache.
 
@@ -62,7 +64,17 @@ One thread does all of it. Several could do the work on contents, relocations an
 
 npkld merges equal strings, applies the relocations of debug sections, and puts another value for code that was dropped, like the others do. It doesn't build an index (`--gdb-index`).
 
-Compressed sections are unpacked as they are read. npkld does this with its own code, at about 250 MB/s for zlib and 210 MB/s for Zstandard. The libraries that ld.lld uses reach 310 and 660 MB/s on one processor. The output isn't compressed.
+Compressed sections are unpacked as they are read. npkld does this with its own code, at about 250 MB/s for zlib and 210 MB/s for Zstandard. The libraries that ld.lld uses reach 310 and 660 MB/s on one processor.
+
+With `--compress-debug-sections` npkld packs the output's debug sections, at about 70 MB/s for zlib and 140 MB/s for Zstandard. There are no levels to choose from. This is how large `debug` becomes:
+
+| | npkld | ld.lld | GNU ld |
+|---|---:|---:|---:|
+| not compressed | 56.0 MB | 56.0 MB | 56.0 MB |
+| `zlib` | 27.0 MB | 27.5 MB | 26.6 MB |
+| `zstd` | 20.7 MB | 21.6 MB | 20.8 MB |
+
+So Zstandard is both faster and smaller. It's also younger: take zlib if the file has to be read by older tools.
 
 ## The build ID
 

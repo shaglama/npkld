@@ -4,7 +4,7 @@ import re
 import struct
 
 from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC,
-                     SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed,
+                     SHF_COMPRESSED, SHF_LINK_ORDER, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed,
                      case, expect, expect_in, expect_not_in)
 
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
@@ -397,6 +397,58 @@ def compressed_debug_sections(t):
         for name in names:
             expect(elf.content(name) == plain.content(name), True, f"{name} from {form}")
         t.prints("p", "")
+
+
+@case
+def debug_sections_are_compressed_on_request(t):
+    """--compress-debug-sections makes the file smaller, and tools read the same from it."""
+    a = t.obj("a.c", """
+        #include <stdio.h>
+        struct pair { int left; double right; };
+        static __attribute__((noinline)) double half(struct pair *p){ return p->right / 2 + p->left; }
+        int main(void){ struct pair p = {1, 2}; printf("%d\\n", (int)half(&p)); return 0; }""", "-g")
+    plain = t.elf(t.link("p", a))
+    names = [name for name in plain.section_names() if name.startswith(".debug_")]
+    for form, number in ("zlib", 1), ("zstd", 2):
+        packed = t.elf(t.link("q", a, f"-Wl,--compress-debug-sections={form}"))
+        t.prints("q", "2")
+        expect(len(packed.data) < len(plain.data), True, f"smaller with {form}")
+        for name in (".debug_info", ".debug_str"):
+            sh = packed.section(name)
+            expect(sh["sh_flags"], plain.section(name)["sh_flags"] | SHF_COMPRESSED, f"flags of {name}")
+            expect(struct.unpack_from("<IIQQ", packed.content(name)), (number, 0, plain.section(name)["sh_size"], 1),
+                   f"the front of {name}")
+        again = t.unpacked("q")
+        for name in names:
+            expect(again.content(name) == plain.content(name), True, f"{name} from {form}")
+        expect_in("a.c:5", t.must(["addr2line", "-e", "q", hex(packed.sym("main")["value"])]).out)
+
+
+@case
+def what_is_compressed(t):
+    """Debug sections that aren't loaded, if they get shorter with their header. Others keep their contents."""
+    a = t.obj("a.s", RET + """
+        .section .debug_small,"",@progbits; .fill 8,4,7
+        .section .debug_loaded,"a",@progbits; .fill 100,4,7
+        .section notes,"",@progbits; .fill 100,4,7
+        .section .debug_big,"",@progbits; .p2align 4; .fill 100,4,7
+        .section .debug_words,"MS",@progbits,1; .rept 40; .asciz "word word and a word"; .asciz "other words \\+"; .endr
+        .section .debug_end,"",@progbits; .fill 100,4,9; .byte 1""")
+    t.file("s.ld", "SECTIONS { . = 0x10000; .text : { *(.text) } .debug_big 0 : { *(.debug_big) } notes 0 : { *(notes) }"
+                   " .debug_loaded : { *(.debug_loaded) } .debug_words 0 : { *(.debug_words) } }")
+    for args in (), ("-T", "s.ld"):
+        plain = t.elf(t.ld("p", a, *args))
+        packed = t.elf(t.ld("q", a, *args, "--compress-debug-sections=zlib"))
+        again = t.unpacked("q")
+        found = {}
+        for sh in packed.shdrs:
+            if "debug" in sh["name"] or sh["name"] == "notes":
+                found[sh["name"]] = bool(sh["sh_flags"] & SHF_COMPRESSED)
+                expect(again.content(sh["name"]), plain.content(sh["name"]), f"{sh['name']} {args}")
+                if found[sh["name"]] and t.linker != "lld":  # it asks for no alignment
+                    expect((sh["sh_addralign"], sh["sh_offset"] % 8), (8, 0), f"alignment of {sh['name']}")
+        expect(found, {".debug_small": False, ".debug_loaded": False, "notes": False, ".debug_big": True,
+                       ".debug_words": True, ".debug_end": True}, f"what is compressed {args}")
 
 
 @case

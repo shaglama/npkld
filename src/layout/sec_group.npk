@@ -169,7 +169,8 @@ pub func:add_out_sec = OutSecId(Session->:s, StrId:name) never fails {
     drop list_push(@s.out_secs, OutSec{
         id: id, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: 0u64,
         vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
-        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: -1i64
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: -1i64,
+        packed: 0u64
     });
     pass id;
 };

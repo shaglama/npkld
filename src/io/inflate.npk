@@ -137,25 +137,25 @@ func:next_symbol = int64(BitSource->:r, uint16[]:t) never fails {
 
 // --- blocks ------------------------------------------------------------------
 
-fixed uint16[29]:LENGTH_BASE = [
+pub fixed uint16[29]:LENGTH_BASE = [
     3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 13u16, 15u16, 17u16, 19u16, 23u16, 27u16,
     31u16, 35u16, 43u16, 51u16, 59u16, 67u16, 83u16, 99u16, 115u16, 131u16, 163u16, 195u16, 227u16, 258u16
 ];
-fixed uint8[29]:LENGTH_BITS = [
+pub fixed uint8[29]:LENGTH_BITS = [
     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 2u8,
     2u8, 3u8, 3u8, 3u8, 3u8, 4u8, 4u8, 4u8, 4u8, 5u8, 5u8, 5u8, 5u8, 0u8
 ];
-fixed uint16[30]:BACK_BASE = [
+pub fixed uint16[30]:BACK_BASE = [
     1u16, 2u16, 3u16, 4u16, 5u16, 7u16, 9u16, 13u16, 17u16, 25u16, 33u16, 49u16, 65u16, 97u16, 129u16,
     193u16, 257u16, 385u16, 513u16, 769u16, 1025u16, 1537u16, 2049u16, 3073u16, 4097u16, 6145u16,
     8193u16, 12289u16, 16385u16, 24577u16
 ];
-fixed uint8[30]:BACK_BITS = [
+pub fixed uint8[30]:BACK_BITS = [
     0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 4u8, 5u8, 5u8, 6u8,
     6u8, 7u8, 7u8, 8u8, 8u8, 9u8, 9u8, 10u8, 10u8, 11u8, 11u8, 12u8, 12u8, 13u8, 13u8
 ];
 // In which order a block gives the lengths of the codes for its lengths.
-fixed uint8[19]:LENGTHS_ORDER = [
+pub fixed uint8[19]:LENGTHS_ORDER = [
     16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8
 ];
 
@@ -338,7 +338,7 @@ fixed uint64:EVEN_WEIGHTS = 00008000600040002hexu64;
 fixed uint64:ODD_WEIGHTS = 00007000500030001hexu64;
 
 // The sum of all bytes, and the sum of all sums on the way there.
-func:adler32 = uint32(uint8[]:b, int64:from, int64:n) never fails {
+pub func:adler32 = uint32(uint8[]:b, int64:from, int64:n) never fails {
     uint64:sum = 1u64;
     uint64:sums = 0u64;
     int64:k = 0i64;

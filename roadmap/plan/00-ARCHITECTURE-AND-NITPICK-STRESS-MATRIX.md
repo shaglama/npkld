@@ -17,7 +17,7 @@
 6. `-lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc`, or for static programs and musl `--start-group -lgcc -lgcc_eh -lc --end-group`.
 7. `crtendS.o` or `crtend.o`, and `crtn.o`.
 
-Users, and the projects of `../npkcee/tests/projects.sh`, add `-E`, `-s`, `-l:FILE`, `-soname`, `-rpath`, `--gc-sections`, `-z relro`, `-z now` and `-z noexecstack`. `npkcee -r` asks for `-r`. `npkcee -gz` asks for `--compress-debug-sections`, which `npkld` refuses (doc 05 §5).
+Users, and the projects of `../npkcee/tests/projects.sh`, add `-E`, `-s`, `-l:FILE`, `-soname`, `-rpath`, `--gc-sections`, `-z relro`, `-z now` and `-z noexecstack`. `npkcee -r` asks for `-r` (doc 03 §7), and `npkcee -gz` for `--compress-debug-sections` (doc 03 §8).
 
 GCC and Clang pass much the same, and builds of other projects pass a lot more. [docs/OPTIONS.md](../../docs/OPTIONS.md) has every option that is taken, and every known one that is refused.
 

@@ -1,0 +1,169 @@
+// Finding repeated bytes in data that is going to be packed.
+//
+// Both formats of compressed sections describe data as a row of repeats: so many bytes as
+// they are, then so many more, which stood so far back. A table knows for the next few bytes
+// the last two places that had the same.
+
+mod:repeats;
+
+use "./region.npk".*;
+
+#[derive(Copy)]
+pub struct:Repeat = {
+    int64:plain;         // so many bytes as they are,
+    int64:length;        // then so many
+    int64:back;          // from so far back
+};
+
+// What is known about the data so far. A slot of the table has two entries, that of the later
+// place in its lower half. Each has the lowest bits of a place, and some of a hash. These tell
+// apart most places that only share the slot, without a look at the bytes there, but that look
+// has the last word: what an entry says may be long over, or about other data.
+pub struct:Finder = {
+    int64:window;        // a repeat comes from less far back than this, PLACE + 1 at most,
+    int64:longest;       // isn't longer than this,
+    int64:few;           // and has at least so many bytes: they lead to the slot
+    bool:in_records;     // the last distance comes before others, as it takes little room to repeat
+    int64:start;         // of the data
+    int64:back1;         // the last two distances, or 0
+    int64:back2;
+    uint64[]:slots;
+};
+
+fixed uint64:SLOT_BITS = 16u64;
+fixed uint64:PLACE = 0FFFFFhexu64;           // of an entry, the rest is of the hash
+fixed uint64:ENTRY = 0FFFFFFFFhexu64;
+fixed uint64:PRIME = (0CF1BBCDChexu64 << 32u64) | 0B7A56463hexu64;
+
+// Three bytes from further back take more room than they do as they are.
+fixed int64:THREE_MOST = 4096i64;
+// So many places are left out at once, as long as nothing is found.
+fixed int64:STRIDE_MOST = 15i64;
+// After a repeat as long as this, none is looked for that begins a byte later.
+fixed int64:ENOUGH = 32i64;
+
+pub func:new_finder = Finder(int64:window, int64:longest, int64:few, bool:in_records) never fails {
+    pass Finder{ window: window, longest: longest, few: few, in_records: in_records, start: 0i64, back1: 0i64,
+                 back2: 0i64, slots: raw zero_table::<uint64>(1i64 << (SLOT_BITS =>! int64)) };
+};
+
+// Other data begins at `start`, and won't repeat anything from before.
+pub func:begin_data = NIL(Finder->:f, int64:start) never fails {
+    f.start = start;
+    f.back1 = 0i64;
+    f.back2 = 0i64;
+    pass NIL;
+};
+
+// Enter place `at`, which has the bytes `x`. Returns the slot as it was, but for each entry the
+// distance to it, or 0 if that has other bytes.
+inline func:enter = uint64(Finder->:f, uint64[]:slots, int64:at, uint64:x) never fails {
+    uint64:hash = (x << ((64i64 - (f.few * 8i64)) =>! uint64)) *% PRIME;
+    int64:slot = (hash >> (64u64 - SLOT_BITS)) =>! int64;
+    uint64:mine = ((hash >> 16u64) & (ENTRY ^ PLACE)) | ((at =>! uint64) & PLACE);
+    uint64:before = slots[slot];
+    slots[slot] = (before << 32u64) | mine;
+    uint64:later = before & ENTRY;
+    uint64:earlier = before >> 32u64;
+    later = is ((later ^ mine) > PLACE) : 0u64 : ((mine -% later) & PLACE);
+    earlier = is ((earlier ^ mine) > PLACE) : 0u64 : ((mine -% earlier) & PLACE);
+    pass later | (earlier << 32u64);
+};
+
+// How many bytes at `at`, the first eight of which are `x`, are the same as so far back.
+inline func:same_as = int64(uint8[]:b, int64:at, int64:back, int64:stop, uint64:x) never fails {
+    uint64:differ = x ^ (raw load_u64(b, at - back));
+    if (differ != 0u64) { pass raw low_zeros(differ); }
+    pass 8i64 + (raw bytes_same(b, at + 8i64 - back, at + 8i64, stop - at - 8i64));
+};
+
+// The better one of the two repeats that enter() has found for `at`, if it has at least `least`
+// bytes. Otherwise its distance is 0.
+inline func:best_of = Repeat(Finder->:f, uint8[]:b, int64:at, int64:stop, uint64:x, uint64:backs, int64:least) never fails {
+    Repeat:r = Repeat{ plain: 0i64, length: least - 1i64, back: 0i64 };
+    uint64:rest = backs;
+    while (rest != 0u64) decreases rest {
+        int64:back = (rest & PLACE) =>! int64;
+        rest = rest >> 32u64;
+        if (back == 0i64 || back >= f.window || back > (at - f.start)) { continue; }
+        int64:n = raw same_as(b, at, back, stop, x);
+        if (n > r.length) { r.length = n; r.back = back; }
+    }
+    pass r;
+};
+
+// Describe the bytes from `plain` on: up to `at` as they are, then `length` from `back`.
+func:add_repeat = NIL(Finder->:f, List<Repeat>->:out, int64:plain, int64:at, int64:length, int64:back) never fails {
+    int64:rest = length;
+    int64:before = at - plain;
+    while (rest > f.longest) decreases rest {
+        int64:part = is (rest > (f.longest + 8i64)) : f.longest : (rest - 8i64);
+        drop list_push(out, Repeat{ plain: before, length: part, back: back });
+        rest = rest - part;
+        before = 0i64;
+    }
+    drop list_push(out, Repeat{ plain: before, length: rest, back: back });
+    pass NIL;
+};
+
+// Describe the bytes from `from` to `stop`, which follow those that were described before.
+// The last entry has the bytes that are left, and no repeat.
+pub func:find_repeats = NIL(Finder->:f, uint8[]:b, int64:from, int64:stop, List<Repeat>->:out) never fails {
+    uint64[]:slots = f.slots;
+    int64:plain = from;              // the first byte that isn't described yet
+    int64:at = from;
+    int64:last_at = stop - 10i64;    // eight bytes are read at once, also from the next place
+    while (at <= last_at) unbounded {
+        uint64:x = raw load_u64(b, at);
+        uint64:backs = raw enter(f, slots, at, x);
+        int64:length = 0i64;
+        int64:back = f.back1;
+        if (f.in_records && back > 0i64 && (raw load_u32(b, at + 1i64 - back)) == (((x >> 8u64) & ENTRY) =>! uint32)) {
+            at = at + 1i64;
+            length = 4i64 + (raw bytes_same(b, at + 4i64 - back, at + 4i64, stop - at - 4i64));
+        } else {
+            Repeat:r = Repeat{ plain: 0i64, length: 0i64, back: 0i64 };
+            if (backs != 0u64) { r = raw best_of(f, b, at, stop, x, backs, f.few); }
+            if (r.back == 0i64 || (r.length == 3i64 && r.back > THREE_MOST)) {
+                int64:more = (at - plain) >> 6i64; // where nothing was found for long, there may be nothing
+                at = at + 1i64 + (is (more < STRIDE_MOST) : more : STRIDE_MOST);
+                continue;
+            }
+            if (r.length < ENOUGH) {
+                uint64:y = raw load_u64(b, at + 1i64);
+                uint64:next_backs = raw enter(f, slots, at + 1i64, y);
+                if (next_backs != 0u64) {
+                    Repeat:next = raw best_of(f, b, at + 1i64, stop, y, next_backs, r.length + 1i64);
+                    if (next.back > 0i64) { r = next; at = at + 1i64; }
+                }
+            }
+            length = r.length;
+            back = r.back;
+            // It may have begun before.
+            while (at > plain && (at - back) > f.start && b[at - 1i64] == b[at - 1i64 - back]) decreases at {
+                at = at - 1i64;
+                length = length + 1i64;
+            }
+            f.back2 = f.back1;
+            f.back1 = back;
+        }
+        drop add_repeat(f, out, plain, at, length, back);
+        at = at + length;
+        plain = at;
+        if (at > last_at) { break; }
+        discard(raw enter(f, slots, at - 2i64, raw load_u64(b, at - 2i64)));
+        // The distance before the last one often follows at once.
+        while (f.in_records && f.back2 > 0i64 && at <= last_at && (raw load_u32(b, at)) == (raw load_u32(b, at - f.back2))) unbounded {
+            back = f.back2;
+            f.back2 = f.back1;
+            f.back1 = back;
+            length = 4i64 + (raw bytes_same(b, at + 4i64 - back, at + 4i64, stop - at - 4i64));
+            drop add_repeat(f, out, at, at, length, back);
+            discard(raw enter(f, slots, at, raw load_u64(b, at)));
+            at = at + length;
+            plain = at;
+        }
+    }
+    drop list_push(out, Repeat{ plain: stop - plain, length: 0i64, back: 0i64 });
+    pass NIL;
+};

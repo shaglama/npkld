@@ -238,6 +238,7 @@ pub struct:OutSec = {
     int64:first_member;  // range in Session.members
     int64:member_count;
     int64:last_pool;     // in Session.pools: the last one made for it, or -1
+    uint64:packed;       // how many bytes it has in the file if it's compressed there, or 0
 };
 
 // A section for the pieces of mergeable ones that go to one output section.

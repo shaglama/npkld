@@ -83,7 +83,7 @@ The records are defined in `src/contracts/ir_link.npk`.
 Long tables, the input files and the output live in *regions* (`src/io/region.npk`). A region is a range of addresses that is reserved at the start and filled with memory as it is used. So a table grows without being copied, and what refers to it stays valid. The regions share out the address space there is: 16 TiB, or what `ulimit -v` allows. Short tables are ordinary lists.
 
 - **Inputs** are mapped into one region, side by side. A place in any input is one number, the offset in `Session.raw_bytes`, and parts of files that nobody looks at cost nothing. Relocations are never copied, but read where they lie (`src/input/reloc_view.npk`). What compressed sections unpack to is put behind the files, and nothing after that has to know.
-- **The output** is made in memory as one image and written in one go, to a file beside its final place that is then renamed. So there is never half an output, and a link that fails leaves the old file alone.
+- **The output** is made in memory as one image and written in one go, to a file beside its final place that is then renamed. So there is never half an output, and a link that fails leaves the old file alone. If debug sections are to be compressed, that happens in the image once their contents are complete, and what stands behind them moves up.
 
 ## Sections
 
@@ -165,7 +165,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## The source files
 
-About 21,000 lines, all in `src/`. Every file begins with a comment that says more.
+About 22,000 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -272,6 +272,7 @@ About 21,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/object_out.npk` | the file for `-r` |
 | `src/emit/object_relocs.npk` | its relocations |
 | `src/emit/object_syms.npk` | its symbol table |
+| `src/emit/pack_debug.npk` | `--compress-debug-sections` |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |
 | `src/emit/memory_usage.npk` | `--print-memory-usage` |
@@ -290,6 +291,10 @@ About 21,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/sort.npk` | sorting by a number |
 | `src/io/inflate.npk` | unpacking zlib |
 | `src/io/zstd.npk` | unpacking Zstandard |
+| `src/io/repeats.npk` | finding repeated bytes, for both ways of packing |
+| `src/io/bit_sink.npk` | writing bits and Huffman codes, for both |
+| `src/io/deflate.npk` | packing as zlib |
+| `src/io/zstd_pack.npk` | packing as Zstandard |
 | `src/io/digest.npk` | BLAKE2b, SHA-256, SHA-1 |
 
 ## How to add something

@@ -25,11 +25,12 @@ A separate reader of ELF, which shares no code with `npkld`. It's given the outp
 | `DynamicTags` | Each tag of doc 03 §2.1, present exactly when it should be, with the value worked out again |
 | `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target |
 | `UnwindTable` | Sorted, one entry for each kept FDE that covers something, each pointing at the record that covers its address |
+| `Compressed` | A section with `SHF_COMPRESSED` isn't loaded, has the alignment 8, begins with a method that is known, an alignment that is a power of two, and a length that isn't less than its own, and unpacks to just that length |
 
 The audit itself is tested (`AT-22`):
 
 - It passes 110 outputs, which are 22 sets of options in five kinds of link, and 12 outputs together with their inputs.
-- It's given 36 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, or a relocation off by 4. The check that is named for the fault must find it.
+- It's given 42 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
 
 It looks at the file only. Whether the kernel and the loader protect what they should is seen by a program that writes to its GOT and to a string, each in a child process, and must get a signal at that address (`AT-16`).
 
@@ -48,9 +49,9 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 | exit 2 | only when the output would be over the limit |
 | exit 3, a signal, no end | failure |
 
-Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself.
+Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. In two of five links, and in two of three joined objects, the debug sections are packed as well.
 
-**Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
+**Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. `npkld` then packs the same contents in both ways, and Python's libraries must unpack them to the same bytes. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
 
 **The loader and the debugger** (`tests/unwind_dlopen.py`). With glibc, with and without `LD_BIND_NOW=1`:
 

@@ -54,7 +54,7 @@ A symbol of a dropped section may still be referred to: by debug and unwind sect
 
 ### 1.5 Compressed sections
 
-`SHF_COMPRESSED` with an `Elf64_Chdr` (type 1 is zlib, 2 is Zstandard), and the older `.zdebug_*`: `ZLIB`, the size as 8 bytes with the highest first, then a zlib stream. The section is unpacked when it's read and is an ordinary one from then on, with the size and alignment that the header names; `.zdebug_info` becomes `.debug_info`. A stream that ends early, has another size, or whose Adler-32 or XXH64 checksum doesn't fit is `NPKLD-ELF-007`. Debug sections that `-s` or `-S` drops aren't unpacked. The output is never compressed.
+`SHF_COMPRESSED` with an `Elf64_Chdr` (type 1 is zlib, 2 is Zstandard), and the older `.zdebug_*`: `ZLIB`, the size as 8 bytes with the highest first, then a zlib stream. The section is unpacked when it's read and is an ordinary one from then on, with the size and alignment that the header names; `.zdebug_info` becomes `.debug_info`. A stream that ends early, has another size, or whose Adler-32 or XXH64 checksum doesn't fit is `NPKLD-ELF-007`. Debug sections that `-s` or `-S` drops aren't unpacked. How the output's are packed is in doc 03 §8.
 
 ## 2. Archives (`src/input/archive.npk`)
 

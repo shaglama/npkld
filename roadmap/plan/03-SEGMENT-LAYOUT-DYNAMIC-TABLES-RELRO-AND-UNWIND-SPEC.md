@@ -239,3 +239,19 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 **`--gc-sections`** has no root unless `-e`, `-u`, `--require-defined`, `ENTRY` or `EXTERN` names one. Without any it's an error (`NPKLD-CLI-007`), as with GNU `ld`. `__start_NAME` keeps the sections called `NAME` although only the last link defines it.
 
 **A linker script** says what's joined, in which order and under which name, what's discarded, and which data and symbols there are. Every section begins at 0: addresses of sections, load addresses, `MEMORY` and `PHDRS` are read and have no effect. `OUTPUT_FORMAT(binary)` is an error. The script for the Linux kernel's modules is the example.
+
+## 8. Compressed debug sections (`src/emit/pack_debug.npk`)
+
+`--compress-debug-sections` packs the sections of the output whose names begin with `.debug_` and that aren't loaded, each for itself. By then they are complete, with their relocations applied.
+
+- A packed section has the flag `SHF_COMPRESSED` and begins with an `Elf64_Chdr`: the method (1 for zlib, 2 for Zstandard), four bytes of zero, then the size and the alignment of what's inside. The section's own alignment is 8, for the sake of these numbers. `ld.lld` gives it 1.
+- One that doesn't get shorter, its header counted, stays as it is.
+- What stands behind a section that got shorter moves up in the file. That's harmless: in a program nothing is loaded from there, and in an object nothing counts by offsets in the file.
+- Everything else about the section goes by what's inside: relocations and symbols of a joined object (as the ELF specification wants it), and the sizes in `-Map`. `ld.lld`'s map has the size of what's left.
+- The same inputs give the same bytes, so there is no level to choose, and nothing depends on the time it takes.
+
+**Finding repeats** (`src/io/repeats.npk`). Both formats say: so many bytes as they are, then so many that stood so far back. A table with 2¹⁶ slots knows for the next few bytes (3 for zlib, 5 for Zstandard) the last two places that had the same. The longer of the two repeats is taken, unless one that begins a byte later is longer still. For Zstandard the last two distances are tried first, because records of the same kind repeat them and it takes hardly any room to say so. Where nothing is found for long, more and more places are left out, up to 15 at once.
+
+**zlib** (RFC 1950 and 1951, `src/io/deflate.npk`). Blocks of 128 KiB, with Huffman codes made for each, or as they are if that's shorter. A repeat reaches back 32 KiB at most, which is the format's limit. The Adler-32 of the contents ends the data.
+
+**Zstandard** (RFC 8878, `src/io/zstd_pack.npk`). One frame, which states its length and has no checksum, like those of the others. Blocks of 128 KiB, as they are if that's shorter. Literals have a Huffman code, in four streams if they are many; the lengths and distances have tables of their own, the predefined ones, or a single value, whichever takes the least room. A repeat reaches back 1 MiB at most.

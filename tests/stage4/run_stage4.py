@@ -738,7 +738,7 @@ for r in json.load(open({str(sample_file)!r})):
 """])
     assert sv.returncode == 0, f"ElfAuditReportV1 schema validation failed: {sv.stderr}"
 
-    # 2. 36 planted-fault outputs — each must be caught by its EXACT named check!
+    # 2. 42 planted-fault outputs — each must be caught by its EXACT named check!
     base_pie = (d / "p_0").read_bytes()
     base_dso = (d / "lib_0.so").read_bytes()
     base_static = (d / "s_0").read_bytes()
@@ -916,8 +916,33 @@ helper:
     mutate_and_check("36_hash_wrong_count", base_words, "SharedDso", [], [], "GnuHash",
                      lambda b: struct.pack_into("<I", b, old + 4, 99))
 
+    # --- 6 faults in compressed sections, 3 for each format ---
+    (d / "debug.c").write_text("".join(f"struct s{i} {{ int first{i}; struct s{i} *next{i}; }} v{i};\n" for i in range(40)))
+    subprocess.run([CC, "-g", "-c", d / "debug.c", "-o", d / "debug.o"], check=True)
+
+    def faults_in_packed(method: str, faults: list):
+        o = d / f"packed_{method}"
+        r = run_cmd([NPKLD, "-static", f"--compress-debug-sections={method}", "-o", str(o), str(d / "tiny.o"), str(d / "debug.o")])
+        assert r.returncode == 0, r.stderr
+        rep = elf_audit.audit_elf(str(o), "StaticExec", [], [])
+        assert rep["checks"][-1]["result"] == "Passed", rep["checks"][-1]
+        ef = elf_audit.ElfFile(o.read_bytes(), str(o))
+        assert ef.section_by_name(".debug_info")["sh_flags"] & elf_audit.SHF_COMPRESSED
+        starts = {"header": shdr_off(ef, ".debug_info"), "contents": ef.section_by_name(".debug_info")["sh_offset"]}
+        for name, part, place, fmt, change in faults:
+            at = starts[part] + place
+            mutate_and_check(name, ef.data, "StaticExec", [], [], "Compressed",
+                             lambda b: struct.pack_into(fmt, b, at, change(struct.unpack_from(fmt, b, at)[0])))
+
+    faults_in_packed("zlib", [("37_packed_other_size", "contents", 8, "<Q", lambda v: v + 1),
+                              ("38_packed_changed_byte", "contents", 24 + 40, "<B", lambda v: v ^ 1),
+                              ("39_packed_cut_off", "header", 32, "<Q", lambda v: v - 1)])
+    faults_in_packed("zstd", [("40_packed_unknown_method", "contents", 0, "<I", lambda v: 3),
+                              ("41_packed_but_loaded", "header", 8, "<Q", lambda v: v | elf_audit.SHF_ALLOC),
+                              ("42_packed_not_smaller", "contents", 8, "<Q", lambda v: 30)])
+
     print("AT-22 pass: 110 outputs across all 5 LinkModes audited & schema-validated + 12 outputs with their inputs "
-          "+ all 36/36 planted faults caught by exact named check")
+          "+ all 42/42 planted faults caught by exact named check")
 
 
 def main():

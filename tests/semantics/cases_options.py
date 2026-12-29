@@ -632,6 +632,10 @@ def ways_to_write_an_option(t):
     expect(len(set(names)), 1, "outputs of six ways to name a library")
     nothing = outputs([], [], ["--compress-debug-sections=none"], ["--compress-debug-sections", "none"])
     expect(len(set(nothing)), 1, "outputs with and without an option that asks for nothing")
+    a = t.obj("b.s", RET + '.section .debug_x,"",@progbits\n.fill 99,4,7')
+    packed = outputs(["--compress-debug-sections=zlib"], [], ["--compress-debug-sections=none", "--compress-debug-sections=zlib"],
+                     *([] if t.linker == "lld" else [["--compress-debug-sections=zlib-gabi"]]))
+    expect(len(set(packed)), 1, "outputs of ways to ask for zlib")
     pages = outputs([], ["-z", "max-page-size=65536"], ["-zmax-page-size=65536"])
     expect(len(set(pages)), 1, "outputs of two ways to write -z")
     t.must([t.ld_path, a, "-output"])

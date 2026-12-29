@@ -5,7 +5,8 @@
 // was joined to.
 //
 // All of them are gone through twice: first to count them and to find out which symbols they
-// need, and again to write them, once these have their numbers.
+// need, and again to write them, once these have their numbers. Those that refer to something
+// that was dropped leave a mark in the contents instead.
 
 mod:object_relocs;
 
@@ -26,6 +27,15 @@ use "./symtab_out.npk".*;
 // The entry of a symbol table that is needed, but has no number yet.
 pub fixed uint32:WANTED = 0FFFFFFFFhexu32;
 
+// What the contents have in the place of a dropped relocation.
+#[derive(Copy)]
+struct:Mark = {
+    int64:out;           // number of the output section
+    uint64:offset;       // in it
+    int64:width;
+    uint64:value;
+};
+
 // What the relocations need. In the lists of entries, 0 means that nothing refers to it.
 pub struct:ObjectRefs = {
     List<uint32>:sections;   // by number of the output section: the entry that stands for it
@@ -33,6 +43,7 @@ pub struct:ObjectRefs = {
     List<uint32>:globals;    // by index in Session.symbols
     List<int64>:counts;      // by number of the output section: how many relocations it has
     List<int64>:places;      // and where the next one of them goes in the image
+    List<Mark>:marks;
     bool:writes;             // it's the second time
 };
 
@@ -46,7 +57,8 @@ pub func:new_object_refs = ObjectRefs(Session->:s) never fails {
     int64:n = s.out_secs.count + 1i64;
     ObjectRefs:o = ObjectRefs{
         sections: raw numbers(n), locals: raw numbers(s.input_syms.len), globals: raw numbers(s.symbols.len),
-        counts: raw list_init::<int64>(n), places: raw list_init::<int64>(n), writes: false
+        counts: raw list_init::<int64>(n), places: raw list_init::<int64>(n), marks: raw list_init::<Mark>(16i64),
+        writes: false
     };
     for (int64:i in 0i64...n) {
         drop list_push(@o.counts, 0i64);
@@ -142,13 +154,21 @@ struct:Stretch = {
 func:drop_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {
     InputReloc:rel = raw reloc_get(s, sec, ri);
     bool:loaded = (sec.sh_flags & SHF_ALLOC) != 0u64;
-    if (rel.r_type == R_X86_64_NONE) { pass true; }
-    if (loaded && !(raw may_miss_its_code(s, sec))) { pass o.writes || (raw bad_reloc(s, sec, ri, REL_DISCARDED, "")); }
-    if (!o.writes) { pass true; }
-    uint64:value = is (loaded) : 0u64 : (raw debug_tombstone(s, sec));
-    uint64:at = s.out_secs[part.out - 1i64].file_off +% rel.r_offset +% part.shift;
-    drop put_short_value(raw region_view(s.img_map), at =>! int64, raw reloc_width(rel.r_type), value);
+    if (o.writes || rel.r_type == R_X86_64_NONE) { pass true; }
+    if (loaded && !(raw may_miss_its_code(s, sec))) { pass raw bad_reloc(s, sec, ri, REL_DISCARDED, ""); }
+    drop list_push(@o.marks, Mark{ out: part.out, offset: rel.r_offset +% part.shift, width: raw reloc_width(rel.r_type),
+                                   value: is (loaded) : 0u64 : (raw debug_tombstone(s, sec)) });
     pass true;
+};
+
+// Write the marks, once the sections have their places in the image.
+pub func:put_marks = NIL(Session->:s, ObjectRefs->:o) never fails {
+    uint8[]:img = raw region_view(s.img_map);
+    for (int64:i in 0i64...o.marks.count) {
+        Mark:m = o.marks[i];
+        drop put_short_value(img, (s.out_secs[m.out - 1i64].file_off +% m.offset) =>! int64, m.width, m.value);
+    }
+    pass NIL;
 };
 
 func:take_reloc = bool(Session->:s, ObjectRefs->:o, InputSec->:sec, int64:ri, Stretch:part) never fails {

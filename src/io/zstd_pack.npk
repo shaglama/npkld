@@ -1,0 +1,578 @@
+// Packing as Zstandard data (RFC 8878), for compressed debug sections of the output. What
+// the data is made of is told in zstd.npk, which unpacks it.
+//
+// The streams of codes are read from their ends, so they are written back to front.
+
+mod:zstd_pack;
+
+use "./bit_sink.npk".*;
+use "./region.npk".*;
+use "./repeats.npk".*;
+use "./zstd.npk".*;
+
+fixed int64:WINDOW = 1048576i64;
+
+// So many bytes behind those that it packs the packer wants to have free, as it may write
+// a block before it knows that this takes too much room.
+pub fixed int64:ZSTD_PACK_ROOM = 524288i64;
+
+// A block, while it's packed.
+struct:Block = {
+    int64:from;
+    int64:n;
+    List<Repeat>:repeats;    // the last one has literals only
+    List<uint32>:symbols;    // of the others: for literals, above 8 bits for the match, above 16 for the distance
+    uint8[]:literals;        // all of them, one behind the other
+    int64:literal_count;
+    Backs:backs;
+};
+
+inline func:end_stream = NIL(uint8[]:out, BitSink->:w) never fails {
+    drop put_bits(w, 1u64, 1u64);           // the last bit that's set shows where it begins
+    w.count = (w.count + 7u64) & (~7u64);
+    drop spill(out, w);
+    pass NIL;
+};
+
+// --- state machines ----------------------------------------------------------
+
+// The most symbols that one of them has, and the most states.
+fixed int64:SYMBOLS_MOST = 53i64;
+fixed int64:STATES_MOST = 512i64;
+
+// A machine that writes symbols. From a state it writes some of the bits of its number, and
+// what is left of that says which one comes next among those of the symbol. States count
+// from the number that there are of them.
+struct:Machine = {
+    uint64:log;
+    uint16[512]:next;        // the states of all symbols, those of each in order
+    int64[53]:first;         // by symbol: where in `next` they begin
+    int64[53]:states;        // and how many there are
+    uint64[53]:more;         // with this on top, a state has in its upper bits how many bits to write
+};
+
+func:new_machine = Machine() never fails {
+    pass Machine{ log: 0u64, next: [], first: [], states: [], more: [] };
+};
+
+// `share` is as in spread_states().
+func:set_machine = NIL(Machine->:m, fixed uint16[]:share, int64:n, uint64:log) never fails {
+    int64:size = 1i64 << (log =>! int64);
+    m.log = log;
+    int64:first = 0i64;
+    int64[53]:slot = [];
+    for (int64:i in 0i64...n) {
+        int64:states = is (share[i] == 0u16) : 1i64 : ((share[i] => int64) - 1i64);
+        m.first[i] = first;
+        m.states[i] = states;
+        slot[i] = first;
+        first = first + states;
+        if (states == 0i64) { continue; }
+        uint64:bits = is (states == 1i64) : log : (log - (raw top_bit((states - 1i64) =>! uint64)));
+        m.more[i] = is (bits == 0u64) : 0u64 : ((bits << 16u64) - ((states =>! uint64) << bits));
+    }
+    uint32[512]:symbols = [];
+    discard(raw spread_states(symbols[0i64...STATES_MOST], 0i64, share, n, log));
+    for (int64:i in 0i64...size) {
+        int64:symbol = symbols[i] => int64;
+        m.next[slot[symbol]] = (size + i) =>! uint16;
+        slot[symbol] = slot[symbol] + 1i64;
+    }
+    pass NIL;
+};
+
+// A state that has the symbol, and is followed by some bits unless it's the only symbol.
+inline func:first_state = uint64(Machine->:m, int64:symbol) never fails {
+    pass m.next[m.first[symbol]] => uint64;
+};
+
+// Write what leads from a state with the symbol to `state`, and go there.
+inline func:step_back = NIL(BitSink->:w, Machine->:m, uint64->:state, int64:symbol) never fails {
+    uint64:now = <-state;
+    uint64:bits = (now + m.more[symbol]) >> 16u64;
+    drop put_bits(w, now & ((1u64 << bits) - 1u64), bits);
+    (<-state) = m.next[((now >> bits) =>! int64) - m.states[symbol] + m.first[symbol]] => uint64;
+    pass NIL;
+};
+
+inline func:put_state = NIL(BitSink->:w, Machine->:m, uint64:state) never fails {
+    drop put_bits(w, state - (1u64 << m.log), m.log);
+    pass NIL;
+};
+
+// Share the states out by how often each of the symbols comes up, `total` times altogether.
+// Each that does gets one at least.
+func:share_out = NIL(uint32[]:counts, int64:n, int64:total, uint64:log, uint16[]:share) never fails {
+    int64[53]:states = [];
+    int64:rest = 1i64 << (log =>! int64);
+    for (int64:i in 0i64...n) {
+        if (counts[i] == 0u32) { continue; }
+        int64:part = ((counts[i] => int64) << (log =>! int64)) / total;
+        states[i] = is (part == 0i64) : 1i64 : part;
+        rest = rest - states[i];
+    }
+    // One more or less counts for most, or for least, where there are few of them for much.
+    while (rest != 0i64) unbounded {
+        int64:pick_it = 0i64 - 1i64;
+        int64:turn = is (rest > 0i64) : 1i64 : (0i64 - 1i64);
+        for (int64:i in 0i64...n) {
+            if (counts[i] == 0u32 || (turn < 0i64 && states[i] == 1i64)) { continue; }
+            if (pick_it < 0i64) { pick_it = i; continue; }
+            int64:one = (counts[i] => int64) * ((2i64 * states[pick_it]) + turn);
+            int64:other = (counts[pick_it] => int64) * ((2i64 * states[i]) + turn);
+            if ((turn > 0i64 && one > other) || (turn < 0i64 && one < other)) { pick_it = i; }
+        }
+        states[pick_it] = states[pick_it] + turn;
+        rest = rest - turn;
+    }
+    for (int64:i in 0i64...n) { share[i] = (states[i] + 1i64) =>! uint16; }
+    pass NIL;
+};
+
+// Write the shares, as read_states() reads them.
+func:put_shares = NIL(uint8[]:out, BitSink->:w, uint16[]:share, uint64:log) never fails {
+    drop put_bits(w, log - 5u64, 4u64);
+    uint64:rest = 1u64 << log;
+    int64:i = 0i64;
+    while (rest > 0u64) unbounded {
+        uint64:v = share[i] => uint64;
+        uint64:bits = (raw top_bit(rest + 1u64)) + 1u64;
+        uint64:half = 1u64 << (bits - 1u64);
+        uint64:short_ones = (2u64 * half) - 2u64 - rest;
+        if (v < short_ones) { drop put_bits(w, v, bits - 1u64); }
+        else { drop put_bits(w, is (v >= half) : v + short_ones : v, bits); }
+        drop spill(out, w);
+        i = i + 1i64;
+        rest = rest - (is (v == 0u64) : 1u64 : v - 1u64);
+        if (v != 1u64) { continue; }
+        int64:more = 0i64;
+        while (share[i + more] == 1u16) unbounded { more = more + 1i64; }
+        i = i + more;
+        while (more >= 3i64) decreases more {
+            drop put_bits(w, 3u64, 2u64);
+            drop spill(out, w);
+            more = more - 3i64;
+        }
+        drop put_bits(w, more =>! uint64, 2u64);
+    }
+    w.count = (w.count + 7u64) & (~7u64);
+    drop spill(out, w);
+    pass NIL;
+};
+
+// 256 times the binary logarithm, about.
+func:log2_of = uint64(uint64:v) pure never fails {
+    uint64:whole = raw top_bit(v);
+    pass (whole << 8u64) + (((v << 8u64) >> whole) - 256u64);
+};
+
+// About how many bits the symbols take, times 256.
+func:cost_of = uint64(uint32[]:counts, int64:n, fixed uint16[]:share, uint64:log) never fails {
+    uint64:sum = 0u64;
+    for (int64:i in 0i64...n) {
+        if (counts[i] == 0u32) { continue; }
+        uint64:states = is (share[i] == 0u16) : 1u64 : ((share[i] => uint64) - 1u64);
+        sum = sum + ((counts[i] => uint64) * ((log << 8u64) - (raw log2_of(states))));
+    }
+    pass sum;
+};
+
+func:clamp = uint64(uint64:v, uint64:least, uint64:most) pure never fails {
+    pass is (v < least) : least : (is (v > most) : most : v);
+};
+
+// Which machine is best for symbols that come up so often: the usual one, a single symbol, or
+// one that's written here. Returns the number for that.
+func:choose_machine = uint64(uint8[]:out, BitSink->:w, Machine->:m, uint32[]:counts, int64:total,
+                             fixed uint16[]:usual, uint64:usual_log, uint64:log_most) never fails {
+    int64:n = counts.len;
+    int64:only = 0i64;
+    for (int64:i in 0i64...n) { if (counts[i] > counts[only]) { only = i; } }
+    uint16[53]:own = [];
+    if ((counts[only] => int64) == total && total > 2i64) {
+        for (int64:i in 0i64...n) { own[i] = is (i == only) : 2u16 : 1u16; }
+        drop set_machine(m, own[0i64...SYMBOLS_MOST], n, 0u64);
+        out[w.at] = only =>! uint8;
+        w.at = w.at + 1i64;
+        pass 1u64;
+    }
+    uint64:log = raw clamp((raw top_bit(total =>! uint64)) - (is (total < 4i64) : 0u64 : 2u64), 6u64, log_most);
+    drop share_out(counts, n, total, log, own[0i64...SYMBOLS_MOST]);
+    int64:at = w.at;
+    drop put_shares(out, w, own[0i64...SYMBOLS_MOST], log);
+    uint64:own_cost = (raw cost_of(counts, n, own[0i64...SYMBOLS_MOST], log)) + (((w.at - at) =>! uint64) * 2048u64);
+    if ((raw cost_of(counts, n, usual, usual_log)) <= own_cost) {
+        w.at = at;
+        drop set_machine(m, usual, n, usual_log);
+        pass 0u64;
+    }
+    drop set_machine(m, own[0i64...SYMBOLS_MOST], n, log);
+    pass 2u64;
+};
+
+// --- literals ----------------------------------------------------------------
+
+fixed int64:CODE_MOST = 11i64;       // how long a Huffman code may be
+
+// Give each byte its code, the longest ones first: the bits, and the length above 16 of them.
+// Returns the length of the longest.
+func:set_codes = int64(uint8[]:lens, uint32[]:codes) never fails {
+    int64:longest = 0i64;
+    for (int64:i in 0i64...256i64) { if ((lens[i] => int64) > longest) { longest = lens[i] => int64; } }
+    int64:at = 0i64;
+    for (int64:less in 0i64...longest) {
+        int64:len = longest - less;
+        for (int64:i in 0i64...256i64) {
+            if ((lens[i] => int64) != len) { continue; }
+            codes[i] = ((at >> less) =>! uint32) | ((len =>! uint32) << 16u32);
+            at = at + (1i64 << less);
+        }
+    }
+    pass longest;
+};
+
+// Write `n` weights of codes with two states that take turns. False if that isn't possible.
+func:put_weights = bool(uint8[]:out, BitSink->:w, uint8[]:weights, int64:n) never fails {
+    if (n < 2i64) { pass false; }
+    uint32[12]:counts = [];
+    for (int64:i in 0i64...n) { counts[weights[i] => int64] = counts[weights[i] => int64] + 1u32; }
+    if ((counts[weights[0i64] => int64] => int64) == n) { pass false; } // no state would have bits
+    uint64:log = is (n < 128i64) : 5u64 : 6u64;
+    uint16[12]:share = [];
+    drop share_out(counts[0i64...12i64], 12i64, n, log, share[0i64...12i64]);
+    drop put_shares(out, w, share[0i64...12i64], log);
+    Machine:m = raw new_machine();
+    drop set_machine(@m, share[0i64...12i64], 12i64, log);
+    uint64[2]:states = [];
+    int64:i = n - 1i64;
+    states[i & 1i64] = raw first_state(@m, weights[i] => int64);
+    i = i - 1i64;
+    states[i & 1i64] = raw first_state(@m, weights[i] => int64);
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        drop step_back(w, @m, @states[i & 1i64], weights[i] => int64);
+        drop spill(out, w);
+    }
+    drop put_state(w, @m, states[1i64]);
+    drop put_state(w, @m, states[0i64]);
+    drop end_stream(out, w);
+    pass true;
+};
+
+// Write the lengths of the codes of all bytes up to `last`, the last one that has any: its
+// own follows from the others. False if that isn't possible.
+func:put_lengths = bool(uint8[]:out, BitSink->:w, uint8[]:lens, int64:longest, int64:last) never fails {
+    uint8[256]:weights = [];
+    for (int64:i in 0i64...last) {
+        weights[i] = is (lens[i] == 0u8) : 0u8 : ((longest + 1i64 - (lens[i] => int64)) =>! uint8);
+    }
+    int64:head = w.at;
+    w.at = head + 1i64;
+    if (raw put_weights(out, w, weights[0i64...256i64], last)) {
+        int64:size = w.at - head - 1i64;
+        if (size < 128i64 && (last > 128i64 || size < ((last + 1i64) / 2i64))) { out[head] = size =>! uint8; pass true; }
+    }
+    if (last > 128i64) { pass false; }
+    // Four bits for each.
+    out[head] = (127i64 + last) =>! uint8;
+    w.at = head + 1i64;
+    for (int64:i in 0i64...((last + 1i64) / 2i64)) {
+        out[w.at] = (weights[2i64 * i] << 4u8) | weights[(2i64 * i) + 1i64];
+        w.at = w.at + 1i64;
+    }
+    pass true;
+};
+
+func:put_stream = NIL(uint8[]:out, BitSink->:w, uint8[]:literals, uint32[]:codes) never fails {
+    int64:k = literals.len;
+    while (k >= 5i64) decreases k {
+        for (int64:i in 1i64...6i64) {
+            uint32:code = codes[literals[k - i] => int64];
+            drop put_bits(w, (code & 0FFFFhexu32) => uint64, (code >> 16u32) => uint64);
+        }
+        drop spill(out, w);
+        k = k - 5i64;
+    }
+    while (k > 0i64) decreases k {
+        k = k - 1i64;
+        uint32:code = codes[literals[k] => int64];
+        drop put_bits(w, (code & 0FFFFhexu32) => uint64, (code >> 16u32) => uint64);
+    }
+    drop spill(out, w);
+    drop end_stream(out, w);
+    pass NIL;
+};
+
+// Write the literals as Huffman codes, in four streams if they are many. False if that takes
+// more room.
+func:put_coded = bool(uint8[]:out, BitSink->:w, uint8[]:literals, uint32[]:counts, int64:last) never fails {
+    int64:n = literals.len;
+    uint8[256]:lens = [];
+    drop code_lengths(counts, 256i64, lens[0i64...256i64], CODE_MOST);
+    uint64:bits = 0u64;
+    for (int64:i in 0i64...(last + 1i64)) { bits = bits + ((counts[i] => uint64) * (lens[i] => uint64)); }
+    if ((((bits >> 3u64) =>! int64) + 16i64) >= n) { pass false; }
+    uint32[256]:codes = [];
+    int64:longest = raw set_codes(lens[0i64...256i64], codes[0i64...256i64]);
+
+    int64:head = w.at;
+    bool:in_one = n < 256i64;
+    uint64:form = is (in_one) : 0u64 : (is (n < 1024i64) : 1u64 : (is (n < 16384i64) : 2u64 : 3u64));
+    uint64:wide = is (n < 1024i64) : 10u64 : (is (n < 16384i64) : 14u64 : 18u64);
+    int64:body = head + ((4i64 + (2i64 * (wide =>! int64)) + 7i64) / 8i64);
+    w.at = body;
+    if (!(raw put_lengths(out, w, lens[0i64...256i64], longest, last))) { pass false; }
+    if (in_one) { drop put_stream(out, w, literals, codes[0i64...256i64]); }
+    else {
+        int64:sizes = w.at;
+        w.at = sizes + 6i64;
+        int64:each = (n + 3i64) / 4i64;
+        for (int64:i in 0i64...4i64) {
+            int64:begun = w.at;
+            drop put_stream(out, w, literals[i * each...(is (i == 3i64) : n : (i + 1i64) * each)], codes[0i64...256i64]);
+            if (i < 3i64) { drop store_u16(out, sizes + (2i64 * i), (w.at - begun) =>! uint16); }
+        }
+    }
+    int64:packed = w.at - body;
+    if (packed >= n) { pass false; }
+    uint64:front = 2u64 | (form << 2u64) | ((n =>! uint64) << 4u64) | ((packed =>! uint64) << (4u64 + wide));
+    for (int64:k in head...body) { out[k] = ((front >> (((k - head) * 8i64) =>! uint64)) & 255u64) =>! uint8; }
+    pass true;
+};
+
+// Write the literals of a block in the way that takes the least room.
+func:put_literals = NIL(uint8[]:out, BitSink->:w, uint8[]:literals) never fails {
+    int64:n = literals.len;
+    uint32[256]:counts = [];
+    for (int64:k in 0i64...n) { counts[literals[k] => int64] = counts[literals[k] => int64] + 1u32; }
+    int64:last = 0i64;
+    for (int64:i in 0i64...256i64) { if (counts[i] > 0u32) { last = i; } }
+    bool:is_one = n > 1i64 && (counts[last] => int64) == n; // one byte, again and again
+    int64:head = w.at;
+    if (!is_one && n >= 32i64) {
+        if (raw put_coded(out, w, literals, counts[0i64...256i64], last)) { pass NIL; }
+        w.at = head;
+        w.bits = 0u64;
+        w.count = 0u64;
+    }
+    uint64:kind = is (is_one) : 1u64 : 0u64;
+    int64:size = is (n < 32i64) : 1i64 : (is (n < 4096i64) : 2i64 : 3i64);
+    uint64:front = kind | (is (size == 1i64) : ((n =>! uint64) << 3u64) :
+                           ((is (size == 2i64) : 4u64 : 12u64) | ((n =>! uint64) << 4u64)));
+    for (int64:k in 0i64...size) { out[head + k] = ((front >> ((k * 8i64) =>! uint64)) & 255u64) =>! uint8; }
+    w.at = head + size;
+    if (is_one) { out[w.at] = last =>! uint8; w.at = w.at + 1i64; pass NIL; }
+    drop bytes_copy(out, w.at, literals, 0i64, n);
+    w.at = w.at + n;
+    pass NIL;
+};
+
+// --- sequences ---------------------------------------------------------------
+
+// Which symbol stands for so many literals (up to 63), and behind these for so many bytes that
+// come again (up to 130). Above, it follows from the highest bit.
+fixed int64:LITERALS_NEAR = 64i64;
+fixed int64:SYMBOL_TABLE = 195i64;
+
+func:fill_symbols = NIL(uint8[]:t) never fails {
+    for (int64:i in 0i64...25i64) {
+        int64:first = LITERALS_BASE[i] => int64;
+        for (int64:k in first...(first + (1i64 << (LITERALS_BITS[i] => int64)))) { t[k] = i =>! uint8; }
+    }
+    for (int64:i in 0i64...32i64) { t[LITERALS_NEAR + 3i64 + i] = i =>! uint8; }
+    for (int64:i in 0i64...11i64) {
+        int64:first = LITERALS_NEAR + (MATCHES_BASE[i] => int64);
+        for (int64:k in first...(first + (1i64 << (MATCHES_BITS[i] => int64)))) { t[k] = (32i64 + i) =>! uint8; }
+    }
+    pass NIL;
+};
+
+inline func:literals_symbol = int64(uint8[]:t, int64:n) never fails {
+    pass is (n < LITERALS_NEAR) : (t[n] => int64) : (19i64 + ((raw top_bit(n =>! uint64)) =>! int64));
+};
+
+inline func:match_symbol = int64(uint8[]:t, int64:n) never fails {
+    pass is (n < 131i64) : (t[LITERALS_NEAR + n] => int64) : (36i64 + ((raw top_bit((n - 3i64) =>! uint64)) =>! int64));
+};
+
+// The number for a distance: 1 to 3 for one of the last three, as distance() has it.
+func:number_of = int64(Backs->:m, int64:back, bool:no_literals) never fails {
+    int64:number = back + 3i64;
+    if (no_literals) {
+        if (back == m.back2) { number = 1i64; }
+        else if (back == m.back3) { number = 2i64; }
+        else if (back == (m.back1 - 1i64)) { number = 3i64; }
+    }
+    else if (back == m.back1) { number = 1i64; }
+    else if (back == m.back2) { number = 2i64; }
+    else if (back == m.back3) { number = 3i64; }
+    discard(raw distance(m, number =>! uint64, no_literals));
+    pass number;
+};
+
+// What the symbols of a sequence have on top: read from the end, the distance comes first.
+inline func:put_tops = NIL(uint8[]:out, BitSink->:w, Repeat:r, int64:literals, int64:match, uint64:back) never fails {
+    if (literals >= 16i64) {
+        drop put_bits(w, (r.plain - (LITERALS_BASE[literals] => int64)) =>! uint64, LITERALS_BITS[literals] => uint64);
+        drop spill(out, w);
+    }
+    if (match >= 32i64) {
+        drop put_bits(w, (r.length - (MATCHES_BASE[match - 32i64] => int64)) =>! uint64, MATCHES_BITS[match - 32i64] => uint64);
+    }
+    drop put_bits(w, (r.back =>! uint64) - (1u64 << back), back);
+    drop spill(out, w);
+    pass NIL;
+};
+
+func:put_sequences = NIL(uint8[]:out, BitSink->:w, Block->:c) never fails {
+    int64:n = c.repeats.count - 1i64;
+    if (n < 128i64) { out[w.at] = n =>! uint8; w.at = w.at + 1i64; }
+    else if (n < 32512i64) {
+        out[w.at] = (128i64 + (n >> 8i64)) =>! uint8;
+        out[w.at + 1i64] = (n & 255i64) =>! uint8;
+        w.at = w.at + 2i64;
+    } else {
+        out[w.at] = 255u8;
+        drop store_u16(out, w.at + 1i64, (n - 32512i64) =>! uint16);
+        w.at = w.at + 3i64;
+    }
+    if (n == 0i64) { pass NIL; }
+
+    uint32[36]:literals = [];
+    uint32[29]:backs = [];
+    uint32[53]:matches = [];
+    for (int64:i in 0i64...n) {
+        uint32:symbols = c.symbols[i];
+        int64:literal = (symbols & 255u32) => int64;
+        int64:match = ((symbols >> 8u32) & 255u32) => int64;
+        int64:back = (symbols >> 16u32) => int64;
+        literals[literal] = literals[literal] + 1u32;
+        matches[match] = matches[match] + 1u32;
+        backs[back] = backs[back] + 1u32;
+    }
+    int64:ways = w.at;
+    w.at = ways + 1i64;
+    Machine:lm = raw new_machine();
+    Machine:bm = raw new_machine();
+    Machine:mm = raw new_machine();
+    uint64:l_way = raw choose_machine(out, w, @lm, literals[0i64...36i64], n, LITERALS_SHARE[0i64...36i64], 6u64, 9u64);
+    uint64:b_way = raw choose_machine(out, w, @bm, backs[0i64...29i64], n, BACKS_SHARE[0i64...29i64], 5u64, 8u64);
+    uint64:m_way = raw choose_machine(out, w, @mm, matches[0i64...53i64], n, MATCHES_SHARE[0i64...53i64], 6u64, 9u64);
+    out[ways] = ((l_way << 6u64) | (b_way << 4u64) | (m_way << 2u64)) =>! uint8;
+
+    uint64:ls = 0u64;
+    uint64:bs = 0u64;
+    uint64:ms = 0u64;
+    int64:i = n;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        uint32:symbols = c.symbols[i];
+        int64:literal = (symbols & 255u32) => int64;
+        int64:match = ((symbols >> 8u32) & 255u32) => int64;
+        int64:back = (symbols >> 16u32) => int64;
+        if (i == (n - 1i64)) {
+            ls = raw first_state(@lm, literal);
+            bs = raw first_state(@bm, back);
+            ms = raw first_state(@mm, match);
+        } else {
+            drop step_back(w, @bm, @bs, back);
+            drop step_back(w, @mm, @ms, match);
+            drop step_back(w, @lm, @ls, literal);
+        }
+        drop put_tops(out, w, c.repeats[i], literal, match, back =>! uint64);
+    }
+    drop put_state(w, @mm, ms);
+    drop put_state(w, @bm, bs);
+    drop put_state(w, @lm, ls);
+    drop end_stream(out, w);
+    pass NIL;
+};
+
+// --- blocks ------------------------------------------------------------------
+
+// Put the literals together, and the numbers for distances in place of these. Find out which
+// symbols the sequences have.
+func:take_apart = NIL(uint8[]:b, Block->:c, uint8[]:t) never fails {
+    int64:at = c.from;
+    c.literal_count = 0i64;
+    drop list_clear(@c.symbols);
+    for (int64:i in 0i64...c.repeats.count) {
+        Repeat:r = c.repeats[i];
+        drop bytes_copy(c.literals, c.literal_count, b, at, r.plain);
+        c.literal_count = c.literal_count + r.plain;
+        at = at + r.plain + r.length;
+        if (r.length == 0i64) { continue; }
+        int64:number = raw number_of(@c.backs, r.back, r.plain == 0i64);
+        c.repeats[i].back = number;
+        drop list_push(@c.symbols, ((raw literals_symbol(t, r.plain)) | ((raw match_symbol(t, r.length)) << 8i64) |
+                                    (((raw top_bit(number =>! uint64)) =>! int64) << 16i64)) =>! uint32);
+    }
+    pass NIL;
+};
+
+func:put_block = NIL(uint8[]:b, Block->:c, uint8[]:t, uint8[]:out, BitSink->:w, bool:last) never fails {
+    int64:head = w.at;
+    int64:body = head + 3i64;
+    w.at = body;
+    Backs:before = c.backs;
+    drop take_apart(b, c, t);
+    drop put_literals(out, w, c.literals[0i64...c.literal_count]);
+    drop put_sequences(out, w, c);
+    int64:size = w.at - body;
+    int64:kind = 2i64;
+    if (size >= c.n) {
+        // Better as it is. Who unpacks it won't see the distances either.
+        kind = 0i64;
+        size = c.n;
+        c.backs = before;
+        drop bytes_copy(out, body, b, c.from, size);
+        w.at = body + size;
+    }
+    int64:front = (is (last) : 1i64 : 0i64) | (kind << 1i64) | (size << 3i64);
+    for (int64:k in 0i64...3i64) { out[head + k] = ((front >> (k * 8i64)) & 255i64) =>! uint8; }
+    pass NIL;
+};
+
+// Write what begins a frame: how far back it goes, unless that's to its start, and how long
+// it is.
+func:put_frame_head = NIL(uint8[]:out, BitSink->:w, int64:n) never fails {
+    drop store_u32(out, w.at, FRAME_MAGIC);
+    bool:is_short = n <= WINDOW;
+    int64:form = is (n < 256i64) : 0i64 : (is (n < 65792i64) : 1i64 : (is (n < 4294967296i64) : 2i64 : 3i64));
+    out[w.at + 4i64] = ((form << 6i64) | (is (is_short) : 32i64 : 0i64)) =>! uint8;
+    w.at = w.at + 5i64;
+    if (!is_short) {
+        out[w.at] = (((raw top_bit(WINDOW =>! uint64)) - 10u64) << 3u64) =>! uint8;
+        w.at = w.at + 1i64;
+    }
+    if (form == 0i64) { out[w.at] = n =>! uint8; w.at = w.at + 1i64; }
+    else if (form == 1i64) { drop store_u16(out, w.at, (n - 256i64) =>! uint16); w.at = w.at + 2i64; }
+    else if (form == 2i64) { drop store_u32(out, w.at, n =>! uint32); w.at = w.at + 4i64; }
+    else { drop store_u64(out, w.at, n =>! uint64); w.at = w.at + 8i64; }
+    pass NIL;
+};
+
+pub func:zstd_finder = Finder() never fails { pass raw new_finder(WINDOW, BLOCK_MAX, 5i64, true); };
+
+// Pack the `n` bytes of `b` at `from` into `out`, which has ZSTD_PACK_ROOM bytes more than
+// that. Returns how many it took, or -1 if they aren't fewer.
+pub func:zstd_pack = int64(Finder->:f, uint8[]:b, int64:from, int64:n, uint8[]:out) never fails {
+    if (n == 0i64) { pass 0i64 - 1i64; }
+    drop begin_data(f, from);
+    uint8[195]:symbols = [];
+    drop fill_symbols(symbols[0i64...SYMBOL_TABLE]);
+    BitSink:w = BitSink{ at: 0i64, bits: 0u64, count: 0u64 };
+    drop put_frame_head(out, @w, n);
+    Block:c = Block{ from: from, n: 0i64, repeats: raw list_init::<Repeat>(8192i64), symbols: raw list_init::<uint32>(8192i64),
+                     literals: raw zero_table::<uint8>(BLOCK_MAX), literal_count: 0i64, backs: raw first_backs() };
+    int64:stop = from + n;
+    while (c.from < stop && w.at < n) decreases stop - c.from {
+        c.n = is ((stop - c.from) > BLOCK_MAX) : BLOCK_MAX : (stop - c.from);
+        drop list_clear(@c.repeats);
+        drop find_repeats(f, b, c.from, c.from + c.n, @c.repeats);
+        drop put_block(b, @c, symbols[0i64...SYMBOL_TABLE], out, @w, (c.from + c.n) == stop);
+        c.from = c.from + c.n;
+    }
+    drop free_zero_table::<uint8>(c.literals);
+    pass is (c.from < stop || w.at >= n) : (0i64 - 1i64) : w.at;
+};

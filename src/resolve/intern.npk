@@ -19,7 +19,7 @@ func:slot_id = int64(uint64:slot) pure never fails {
 func:str_ht_grow = NIL(Session->:s) never fails {
     int64:new_cap = s.str_ht.len * 4i64;
     if (new_cap > 4294967296i64) { !!! HeapOom; } // the half of the hash wouldn't do
-    uint64[]:ht = raw zero_table(new_cap);
+    uint64[]:ht = raw zero_table::<uint64>(new_cap);
     int64:mask = new_cap - 1i64;
     for (int64:i in 0i64...s.str_ht.len) {
         uint64:entry = s.str_ht[i];
@@ -32,7 +32,7 @@ func:str_ht_grow = NIL(Session->:s) never fails {
         }
         ht[slot] = entry;
     }
-    drop free_zero_table(s.str_ht);
+    drop free_zero_table::<uint64>(s.str_ht);
     s.str_ht = ht;
     pass NIL;
 };

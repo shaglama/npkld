@@ -5,13 +5,14 @@
 `hello` is a C program with the shared glibc. `llvm` is a program with LLVM's X86 back
 end and optimizer from its static libraries (llvm-20-dev on Debian and Ubuntu), about
 1200 objects and 57 MB of output; it is left out if they aren't beside $LLVM_BIN.
-`debug` is made of 200 C files, compiled with -g3, and is linked three times: with debug
-sections as they are, compressed with zlib, and with Zstandard. To compile them takes half
-a minute.
+`debug` is made of 200 C files, compiled with -g3, and is linked five times: with debug
+sections as they are, with compressed ones in the inputs (`debug-zlib`, `debug-zstd`), and
+with compressed ones in the output (`debug-to-zlib`, `debug-to-zstd`). To compile them takes
+half a minute.
 
 The linkers take turns, so that whatever else the machine does slows all of them down
-alike. The table has the median of the times and the peak memory. $NPKLD is the npkld to
-measure, by default build/npkld.
+alike. The table has the size of npkld's output, the median of the times and the peak
+memory. $NPKLD is the npkld to measure, by default build/npkld.
 """
 
 import argparse
@@ -113,19 +114,21 @@ def run(command, folder):
 
 def measure(name, args, linkers, rounds, folder):
     results = {label: [] for label in linkers}
+    sizes = {}
     for _ in range(rounds):
         for label, command in linkers.items():
             results[label].append(run([*command, "-o", f"{name}.out", *args], folder))
+            sizes[label] = (folder / f"{name}.out").stat().st_size / 1e6
             # The output has to work, or the time means nothing.
             said = subprocess.run([f"./{name}.out"], cwd=folder, capture_output=True, text=True).stdout
             if said != "it runs\n":
                 sys.exit(f"the program that {label} linked for {name} doesn't work")
-    size = (folder / f"{name}.out").stat().st_size / 1e6
     times = [statistics.median(t for t, _ in runs) for runs in results.values()]
     memory = [statistics.median(m for _, m in runs) for runs in results.values()]
-    print(f"| `{name}`, {size:.3g} MB | " + " | ".join(
+    print(f"| `{name}`, {sizes['npkld']:.3g} MB | " + " | ".join(
         f"{t:.2f} s, {m:.0f} MB" if t >= 0.1 else f"{t * 1000:.1f} ms, {m:.0f} MB"
         for t, m in zip(times, memory)) + " |", flush=True)
+    return sizes
 
 
 def main():
@@ -160,9 +163,16 @@ def main():
             else:
                 print("the link `llvm` is left out: there are no static libraries of LLVM", file=sys.stderr)
         if "debug" in links:
-            for kind, objects in debug_objects(folder).items():
+            kinds = debug_objects(folder)
+            for kind, objects in kinds.items():
                 name = "debug" if kind == "none" else f"debug-{kind}"
                 measure(name, link_arguments(folder, name, HELLO, objects), linkers, options.rounds, folder)
+            for kind in ("zlib", "zstd"):
+                args = link_arguments(folder, f"debug-to-{kind}", HELLO, kinds["none"])
+                sizes = measure(f"debug-to-{kind}", [f"--compress-debug-sections={kind}", *args], linkers,
+                                options.rounds, folder)
+                print(f"with {kind}: " + ", ".join(f"{label} {size:.1f} MB" for label, size in sizes.items()),
+                      file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -9,13 +9,14 @@
 
 mod:zstd;
 
+use "./bit_sink.npk".*;
 use "./region.npk".*;
 
-fixed uint32:FRAME_MAGIC = 0FD2FB528hexu32;
+pub fixed uint32:FRAME_MAGIC = 0FD2FB528hexu32;
 fixed uint32:SKIP_MAGIC = 0184D2A50hexu32;  // to ...5F: a frame of something else
 
 // The most that one block unpacks to, and so the most literals it has.
-fixed int64:BLOCK_MAX = 131072i64;
+pub fixed int64:BLOCK_MAX = 131072i64;
 
 // What unzstd() needs behind the unpacked data: room for these literals, with a gap in
 // front and behind, because short copies are done in whole words.
@@ -29,16 +30,6 @@ struct:BitStream = {
     int64:from;
     int64:stop;
     int64:left;      // how many bits are still to come, when it's read from its end
-};
-
-func:top_bit = uint64(uint64:v) pure never fails {
-    uint64:n = 0u64;
-    uint64:x = v >> 1u64;
-    while (x > 0u64) decreases x {
-        x = x >> 1u64;
-        n = n + 1u64;
-    }
-    pass n;
 };
 
 // The `n` bits (at most 56) from bit `at` on.
@@ -96,28 +87,32 @@ struct:Machines = {
     uint64:backs_log;
     uint64:matches_log;
     uint64:huffman_bits;    // length of the longest code, 0 before the first
-    int64:back1;            // the last three distances
+    Backs:backs;
+};
+
+// The last three distances. A frame begins with 1, 4 and 8.
+#[derive(Copy)]
+pub struct:Backs = {
+    int64:back1;
     int64:back2;
     int64:back3;
 };
 
+pub func:first_backs = Backs() pure never fails { pass Backs{ back1: 1i64, back2: 4i64, back3: 8i64 }; };
+
 fixed uint64:NO_TABLE = 99u64;
 
-// Make the table at `base` for symbols 0 to n - 1. `share` says one more than how many
-// of the states a symbol has; 0 stands for one that's rarer than one state in all,
-// and it gets one at the end. The states add up to 1 << log.
-func:make_states = bool(uint32[]:t, int64:base, uint16[]:share, int64:n, uint64:log) never fails {
+// Say in the table at `base` which state has which of the symbols 0 to n - 1. `share` says
+// one more than how many of the states a symbol has; 0 stands for one that's rarer than one
+// state in all, and it gets one at the end. The states add up to 1 << log. False if they
+// don't.
+pub func:spread_states = bool(uint32[]:t, int64:base, fixed uint16[]:share, int64:n, uint64:log) never fails {
     int64:size = 1i64 << (log =>! int64);
     int64:top = size;
-    uint16[256]:next = [];
     for (int64:i in 0i64...n) {
-        if (share[i] == 0u16) {
-            top = top - 1i64;
-            t[base + top] = i =>! uint32;
-            next[i] = 1u16;
-        } else {
-            next[i] = share[i] - 1u16;
-        }
+        if (share[i] != 0u16) { continue; }
+        top = top - 1i64;
+        t[base + top] = i =>! uint32;
     }
     int64:step = (size >> 1i64) + (size >> 3i64) + 3i64;
     int64:at = 0i64;
@@ -128,7 +123,15 @@ func:make_states = bool(uint32[]:t, int64:base, uint16[]:share, int64:n, uint64:
             while (at >= top) unbounded { at = (at + step) & (size - 1i64); }
         }
     }
-    if (at != 0i64) { pass false; }
+    pass at == 0i64;
+};
+
+// Make the table at `base` for these shares.
+func:make_states = bool(uint32[]:t, int64:base, fixed uint16[]:share, int64:n, uint64:log) never fails {
+    if (!(raw spread_states(t, base, share, n, log))) { pass false; }
+    uint16[256]:next = [];
+    for (int64:i in 0i64...n) { next[i] = is (share[i] == 0u16) : 1u16 : (share[i] - 1u16); }
+    int64:size = 1i64 << (log =>! int64);
     for (int64:i in 0i64...size) {
         uint32:sym = t[base + i];
         uint64:turn = next[sym => int64] => uint64;
@@ -377,34 +380,34 @@ func:read_literals = bool(uint8[]:b, int64:from, int64:stop, int64:room, uint32[
 
 // --- sequences ---------------------------------------------------------------
 
-fixed uint32[36]:LITERALS_BASE = [
+pub fixed uint32[36]:LITERALS_BASE = [
     0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32,
     16u32, 18u32, 20u32, 22u32, 24u32, 28u32, 32u32, 40u32, 48u32, 64u32, 128u32, 256u32, 512u32,
     1024u32, 2048u32, 4096u32, 8192u32, 16384u32, 32768u32, 65536u32
 ];
-fixed uint8[36]:LITERALS_BITS = [
+pub fixed uint8[36]:LITERALS_BITS = [
     0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
     1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8
 ];
 // For the codes from 32 on. Below, the length is the code and 3.
-fixed uint32[21]:MATCHES_BASE = [
+pub fixed uint32[21]:MATCHES_BASE = [
     35u32, 37u32, 39u32, 41u32, 43u32, 47u32, 51u32, 59u32, 67u32, 83u32, 99u32, 131u32, 259u32, 515u32,
     1027u32, 2051u32, 4099u32, 8195u32, 16387u32, 32771u32, 65539u32
 ];
-fixed uint8[21]:MATCHES_BITS = [
+pub fixed uint8[21]:MATCHES_BITS = [
     1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 4u8, 5u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8
 ];
 
 // The tables a block uses when it brings none, in the way of make_states().
-fixed uint16[36]:LITERALS_SHARE = [
+pub fixed uint16[36]:LITERALS_SHARE = [
     5u16, 4u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 3u16, 3u16,
     3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 4u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16
 ];
-fixed uint16[29]:BACKS_SHARE = [
+pub fixed uint16[29]:BACKS_SHARE = [
     2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
     2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16, 0u16
 ];
-fixed uint16[53]:MATCHES_SHARE = [
+pub fixed uint16[53]:MATCHES_SHARE = [
     2u16, 5u16, 4u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
     2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
     2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16
@@ -415,20 +418,12 @@ fixed uint16[53]:MATCHES_SHARE = [
 func:choose_states = int64(uint8[]:b, int64:from, int64:stop, uint32[]:t, int64:base, uint64:mode,
                            uint64:max_log, int64:most, uint64->:log) never fails {
     if (mode == 0u64) {
-        uint16[53]:share = [];
-        int64:n = 36i64;
-        (<-log) = 6u64;
-        if (base == T_BACKS) {
-            n = 29i64;
-            (<-log) = 5u64;
-        } else if (base == T_MATCHES) { n = 53i64; }
-        for (int64:i in 0i64...n) {
-            if (base == T_LITERALS) { share[i] = LITERALS_SHARE[i]; }
-            else if (base == T_BACKS) { share[i] = BACKS_SHARE[i]; }
-            else { share[i] = MATCHES_SHARE[i]; }
-        }
-        if (!(raw make_states(t, base, share[0i64...53i64], n, <-log))) { pass 0i64 - 1i64; }
-        pass 0i64;
+        bool:made = false;
+        (<-log) = is (base == T_BACKS) : 5u64 : 6u64;
+        if (base == T_LITERALS) { made = raw make_states(t, base, LITERALS_SHARE[0i64...36i64], 36i64, <-log); }
+        else if (base == T_BACKS) { made = raw make_states(t, base, BACKS_SHARE[0i64...29i64], 29i64, <-log); }
+        else { made = raw make_states(t, base, MATCHES_SHARE[0i64...53i64], 53i64, <-log); }
+        pass is (made) : 0i64 : (0i64 - 1i64);
     }
     if (mode == 1u64) {
         if (from >= stop || (b[from] => int64) >= most) { pass 0i64 - 1i64; }
@@ -442,7 +437,7 @@ func:choose_states = int64(uint8[]:b, int64:from, int64:stop, uint32[]:t, int64:
 
 // How far back a sequence copies from. The numbers 1 to 3 stand for the last three
 // distances, shifted by one for a sequence without literals. 0 when there is none.
-func:distance = int64(Machines->:m, uint64:number, bool:no_literals) never fails {
+pub func:distance = int64(Backs->:m, uint64:number, bool:no_literals) never fails {
     if (number > 3u64) {
         m.back3 = m.back2;
         m.back2 = m.back1;
@@ -537,7 +532,7 @@ func:unpack_block = int64(uint8[]:b, int64:from, int64:stop, int64:start, int64:
             else { drop bytes_copy_in(b, out, lits.at, plain); }
             lits.at = lits.at + plain;
             out = out + plain;
-            int64:back = raw distance(m, number, plain == 0i64);
+            int64:back = raw distance(@m.backs, number, plain == 0i64);
             if (back <= 0i64 || back > (out - start) || copied > (out_stop - out)) { pass fail_at; }
             drop bytes_copy_words_in(b, out, out - back, copied);
             out = out + copied;
@@ -645,7 +640,7 @@ func:unpack_frame = bool(uint8[]:b, int64:stop, int64:out_stop, int64:room, uint
     at = at + skip + dictionary + length;
 
     Machines:m = Machines{ literals_log: NO_TABLE, backs_log: NO_TABLE, matches_log: NO_TABLE, huffman_bits: 0u64,
-                           back1: 1i64, back2: 4i64, back3: 8i64 };
+                           backs: raw first_backs() };
     int64:start = p.out;
     int64:out = start;
     bool:last = false;

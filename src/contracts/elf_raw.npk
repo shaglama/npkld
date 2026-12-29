@@ -109,6 +109,10 @@ pub func:is_large_data = bool(uint64:sh_flags) pure never fails {
 // Group flags
 pub fixed uint32:GRP_COMDAT = 1u32;
 
+// How a compressed section is packed (ch_type)
+pub fixed uint32:ELFCOMPRESS_ZLIB = 1u32;
+pub fixed uint32:ELFCOMPRESS_ZSTD = 2u32;
+
 // Symbol binding (STB_*)
 pub fixed uint8:STB_LOCAL      = 0u8;
 pub fixed uint8:STB_GLOBAL     = 1u8;

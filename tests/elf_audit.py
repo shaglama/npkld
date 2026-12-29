@@ -2,8 +2,8 @@
 """Independent ELF64 output auditor for npkld (doc 04 section 2, WP-36).
 
 Shares zero code with npkld. Parses an output ELF64 file and optional input
-object files, verifies all 8 checks (Mapping, Sections, Relro, Exports,
-GnuHash, DynamicTags, Relocations, UnwindTable), and emits ElfAuditReportV1 JSON.
+object files, verifies all 9 checks (Mapping, Sections, Relro, Exports, GnuHash,
+DynamicTags, Relocations, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
 """
 
 import argparse
@@ -12,9 +12,15 @@ import json
 import re
 import struct
 import sys
+import zlib
 from pathlib import Path
 
-AUDIT_VERSION = "1.0.0"
+try:
+    from compression import zstd
+except ImportError:
+    zstd = None  # it came with Python 3.14
+
+AUDIT_VERSION = "1.1.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
@@ -1362,6 +1368,41 @@ def check_unwind_table(elf: ElfFile) -> dict:
     return out
 
 
+def why_not_compressed(sh: dict, raw: bytes) -> str:
+    """What is wrong with a compressed section, or "" if nothing is."""
+    if sh["sh_flags"] & SHF_ALLOC or sh["sh_type"] == SHT_NOBITS:
+        return "is loaded, or has no contents"
+    if len(raw) != sh["sh_size"] or len(raw) < 24 or sh["sh_offset"] % 8:
+        return "has no complete header at a multiple of 8"
+    method, reserved, size, align = struct.unpack_from("<IIQQ", raw)
+    if method not in (1, 2) or reserved or align & (align - 1):
+        return f"has a wrong header: method {method}, {reserved}, alignment {align}"
+    if len(raw) >= size:
+        return f"takes {len(raw)} bytes for {size}"
+    if method == 2 and not zstd:
+        return ""
+    stream = zlib.decompressobj() if method == 1 else zstd.ZstdDecompressor()
+    try:
+        plain = stream.decompress(raw[24:])
+    except (zlib.error, zstd.ZstdError if zstd else zlib.error) as exc:
+        return f"can't be unpacked: {exc}"
+    if not stream.eof or stream.unused_data or len(plain) != size:
+        return f"holds {len(plain)} bytes and not {size}, or doesn't end where it should"
+    return ""
+
+
+def check_compressed(elf: ElfFile) -> dict:
+    packed = [sh for sh in elf.shdrs[1:] if sh["sh_flags"] & SHF_COMPRESSED]
+    if not packed:
+        return {"name": "Compressed", "result": "DoesNotApply", "examined": 0}
+    whys = [(sh["name"], why_not_compressed(sh, elf.section_bytes(sh))) for sh in packed]
+    findings = [f"section {name} {why}" for name, why in whys if why]
+    out = {"name": "Compressed", "result": "Failed" if findings else "Passed", "examined": len(packed)}
+    if findings:
+        out["findings"] = findings[:20]
+    return out
+
+
 def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -> dict:
     data = Path(output_path).read_bytes()
     elf = ElfFile(data, output_path)
@@ -1377,6 +1418,7 @@ def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -
         check_dynamic_tags(elf, link_mode, zf),
         check_relocations(elf, inputs, link_mode, zf),
         check_unwind_table(elf),
+        check_compressed(elf),
     ]
 
     return {

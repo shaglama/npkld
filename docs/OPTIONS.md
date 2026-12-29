@@ -10,7 +10,7 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 - [Symbols](#symbols)
 - [Exports and shared libraries](#exports-and-shared-libraries)
 - [Addresses and layout](#addresses-and-layout)
-- [What is left out](#what-is-left-out)
+- [What is left out or compressed](#what-is-left-out-or-compressed)
 - [Errors and warnings](#errors-and-warnings)
 - [Reports](#reports)
 - [Keywords of -z](#keywords-of--z)
@@ -191,7 +191,7 @@ A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this ve
 
 The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segment` are hexadecimal, with or without `0x`. If there is no linker script, these options (except `-Ttext-segment`) bring in a [built-in one](LINKER-SCRIPTS.md#the-built-in-script), in which the other sections follow the ones that were placed.
 
-## What is left out
+## What is left out or compressed
 
 | Option | Effect |
 |---|---|
@@ -201,6 +201,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--no-print-gc-sections` | The default. |
 | `-s`, `--strip-all` | Leave out debug sections and the symbol table. [An object](#joined-objects) keeps its global symbols. |
 | `-S`, `--strip-debug` | Leave out debug sections only. |
+| `--compress-debug-sections=HOW` | Compress the debug sections of the output, each one if it gets shorter: with `zlib` or `zstd`, or with `none`, the default. `gcc -gz` and `gcc -gz=zstd` pass this option. `zlib-gabi` is another name for `zlib`. |
 | `-x`, `--discard-all` | Leave out all local symbols. |
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
 | `--discard-none` | Keep all local symbols. By default those with `.L` in mergeable sections are left out. |
@@ -301,7 +302,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
 | `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-textrel`, `--no-warn-textrel`, `--warn-ifunc-textrel`, `--no-warn-ifunc-textrel` | There are no such warnings. Relocations in read-only sections are errors. |
 | `--stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files` | They are about the insides of other linkers. |
-| `--icf=none`, `--compress-debug-sections=none` | Neither is done. |
+| `--icf=none` | Identical functions are never folded. |
 | `-z text`, `-z combreloc`, `-z nocombreloc` | Read-only sections are never relocated at run time, and `.rela.dyn` is always sorted. |
 | `-z lrodata-after-bss` | Large constants of the medium code model always stand behind all other data. |
 | `-z sectionheader`, `-z nomark-plt`, `-z nomemory-seal`, `-z nounique-symbol`, `-z noindirect-extern-access`, `-z noextern-protected-data` | They turn off, or insist on, what is so anyway. |
@@ -322,7 +323,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--retain-symbols-file=FILE` | Keep only the symbols in a list. |
 | `--sort-section=HOW` | Sort what linker scripts place. Use `SORT` in the script. |
 | `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. |
-| `--compress-debug-sections=HOW` | Compress the output's debug sections with `zlib` or `zstd`. Compressed inputs are fine. |
 | `--icf=HOW` | Fold identical functions. |
 | `--gdb-index` | Make an index for GDB. |
 | `--cref` | List which files use each symbol. `-y NAME` does that for one. |
@@ -332,4 +332,4 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `-z ibt` | Claim that every indirect jump leads to an `ENDBR64`. The stubs of the PLT have none. |
 | `-z keep-text-section-prefix` | Keep `.text.hot` and the like as sections of the output. |
 
-`--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android` and `--pack-dyn-relocs=android+relr` are refused as well: the same inputs always give the same output, MD5 has no use here, and only Android's loader reads its own format.
+`--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: the same inputs always give the same output, MD5 has no use here, only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.

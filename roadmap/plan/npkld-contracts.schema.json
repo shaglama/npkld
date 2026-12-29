@@ -256,7 +256,7 @@
         },
         "checks": {
           "type": "array",
-          "minItems": 8,
+          "minItems": 9,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -276,7 +276,8 @@
                   "GnuHash",
                   "DynamicTags",
                   "Relocations",
-                  "UnwindTable"
+                  "UnwindTable",
+                  "Compressed"
                 ]
               },
               "result": {

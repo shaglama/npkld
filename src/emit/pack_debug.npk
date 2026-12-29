@@ -1,0 +1,94 @@
+// Packed debug sections in the output, for --compress-debug-sections (plan doc 03 section 8).
+//
+// They are packed once everything in them is in its place. What follows a section that got
+// shorter moves up in the file. Nothing depends on where that is: in a program, only what
+// isn't loaded comes behind the debug sections, and in an object all sections may move.
+
+mod:pack_debug;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/deflate.npk".*;
+use "../io/region.npk".*;
+use "../io/repeats.npk".*;
+use "../io/zstd_pack.npk".*;
+use "../resolve/intern.npk".*;
+
+// A packed section begins with the method, the size and the alignment of what it holds, and
+// has an alignment for these numbers itself.
+fixed int64:HEADER = 24i64;
+pub fixed uint64:PACKED_ALIGN = 8u64;
+
+func:wants_packing = bool(Session->:s, OutSec->:os) never fails {
+    pass (os.sh_flags & SHF_ALLOC) == 0u64 && os.sh_type != SHT_NOBITS && raw str_starts_lit(s, os.name, ".debug_");
+};
+
+// Pack the contents of `os` into `room`. Returns how many bytes there are with the header, or 0
+// if they aren't fewer than before.
+func:pack_one = int64(Session->:s, Finder->:f, OutSec->:os, uint8[]:room) never fails {
+    int64:n = os.size =>! int64;
+    if (n <= HEADER) { pass 0i64; }
+    bool:is_zlib = s.opts.packing == Packing.PackingZlib;
+    drop store_u32(room, 0i64, is (is_zlib) : ELFCOMPRESS_ZLIB : ELFCOMPRESS_ZSTD);
+    drop store_u32(room, 4i64, 0u32);
+    drop store_u64(room, 8i64, os.size);
+    drop store_u64(room, 16i64, os.align);
+
+    uint8[]:img = raw region_view(s.img_map);
+    int64:from = os.file_off =>! int64;
+    uint8[]:body = room[HEADER...HEADER + n + ZSTD_PACK_ROOM];
+    int64:packed = is (is_zlib) : (raw deflate(f, img, from, n, body)) : (raw zstd_pack(f, img, from, n, body));
+    pass is (packed < 0i64 || (HEADER + packed) >= n) : 0i64 : (HEADER + packed);
+};
+
+// More than a page of alignment would only take room.
+func:place_for = int64(int64:at, uint64:align) never fails {
+    pass (raw align_up(at =>! uint64, is (align > 4096u64) : 4096u64 : align)) =>! int64;
+};
+
+// Pack the debug sections of the finished image, as far as that makes them shorter.
+pub func:pack_debug_sections = NIL(Session->:s) never fails {
+    if (s.opts.packing == Packing.PackingNone) { pass NIL; }
+    uint64:longest = 0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if (raw wants_packing(s, os) && os.size > longest) { longest = os.size; }
+    }
+    if (longest == 0u64) { pass NIL; }
+    int64:most = HEADER + (longest =>! int64) + ZSTD_PACK_ROOM;
+    Region:mem = raw region_reserve(most);
+    if (!(raw region_grow(@mem, most))) { !!! HeapOom; }
+    uint8[]:room = raw region_view(mem);
+    Finder:f = is (s.opts.packing == Packing.PackingZlib) : (raw deflate_finder()) : (raw zstd_finder());
+
+    uint8[]:img = raw region_view(s.img_map);
+    int64:end_at = 0i64;     // of the last section, once one has become shorter
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) != 0u64 && s.opts.mode != LinkMode.Relocatable) { continue; }
+        int64:from = os.file_off =>! int64;
+        int64:n = is (os.sh_type == SHT_NOBITS) : 0i64 : (os.size =>! int64);
+        bool:is_first = end_at == 0i64;
+        if (is_first) { end_at = from; }
+        int64:packed = is (raw wants_packing(s, os)) : (raw pack_one(s, @f, os, room)) : 0i64;
+        int64:to = raw place_for(end_at, PACKED_ALIGN);
+        // The first one may have to move down a little for its alignment.
+        if (packed > 0i64 && (to + packed) <= (from + n)) {
+            os.packed = packed =>! uint64;
+        } else {
+            if (is_first) { end_at = 0i64; continue; }
+            packed = 0i64;
+            to = raw place_for(end_at, os.align);
+        }
+        if (packed > 0i64) { drop bytes_copy(img, to, room, 0i64, packed); }
+        else { drop bytes_copy_in(img, to, from, n); }
+        for (int64:k in end_at...to) { img[k] = 0u8; }
+        os.file_off = to =>! uint64;
+        end_at = to + (is (packed > 0i64) : packed : n);
+    }
+    if (end_at > 0i64) { drop region_cut_clean(@s.img_map, end_at); }
+    pass NIL;
+};

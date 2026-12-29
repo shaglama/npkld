@@ -33,7 +33,7 @@ STB_LOCAL, STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE = 0, 1, 2, 10
 STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION, STT_FILE, STT_TLS, STT_GNU_IFUNC = 0, 1, 2, 3, 4, 6, 10
 STV_DEFAULT, STV_HIDDEN, STV_PROTECTED = 0, 2, 3
 SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
-SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR, SHF_LINK_ORDER = 1, 2, 4, 0x80
+SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR, SHF_LINK_ORDER, SHF_COMPRESSED = 1, 2, 4, 0x80, 0x800
 PT_LOAD, PT_NOTE, PT_TLS, PT_GNU_PROPERTY, PT_GNU_RELRO = 1, 4, 7, 0x6474E553, 0x6474E552
 PF_X, PF_W, PF_R = 1, 2, 4
 DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH = 1, 14, 15, 29
@@ -252,6 +252,11 @@ class Box:
 
     def elf(self, name):
         return Elf((self.dir / name).read_bytes(), name)
+
+    def unpacked(self, name):
+        """The same file without compression."""
+        self.must(["objcopy", "--decompress-debug-sections", name, name + ".plain"])
+        return self.elf(name + ".plain")
 
     def versioned_names(self, name):
         """The dynamic symbols of an output with their versions, as in open@@V1."""

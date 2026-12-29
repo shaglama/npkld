@@ -144,7 +144,7 @@ pub func:fill_pools = NIL(Session->:s) never fails {
     while (cap < (s.pieces.len * 2i64)) decreases (s.pieces.len * 2i64) - cap { cap = cap * 2i64; }
     if (cap > 4294967296i64) { !!! HeapOom; }
     // Hash table of the kept pieces: their keys, shifted by 32, and their numbers plus 1.
-    uint64[]:table = raw zero_table(cap);
+    uint64[]:table = raw zero_table::<uint64>(cap);
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[si];
         if (sec.body != SecBody.Pieces || sec.discarded || sec.pool.i <= 0i64) { continue; }
@@ -176,7 +176,7 @@ pub func:fill_pools = NIL(Session->:s) never fails {
         }
         s.input_secs[sec.pool.i - 1i64].sh_size = size;
     }
-    drop free_zero_table(table);
+    drop free_zero_table::<uint64>(table);
     pass NIL;
 };
 

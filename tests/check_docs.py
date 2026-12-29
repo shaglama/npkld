@@ -263,7 +263,7 @@ VALUES = {
     "version-script": "versions.map", "dynamic-list": "names.list", "export-dynamic-symbol-list": "names.list",
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
-    "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d",
+    "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd",
     "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
@@ -289,7 +289,7 @@ def check_options(links):
         for name in sorted(described - code):
             fault(where, f"{name} is described{place}, but cli.npk doesn't treat it so")
     for name, times in collections.Counter(option.name for option in options).items():
-        if times > 1 and name not in ("icf", "compress-debug-sections"):
+        if times > 1 and name != "icf":
             fault(where, f"{name} is described {times} times")
     in_page = " ".join(spans(page))
     for value in sorted(values):

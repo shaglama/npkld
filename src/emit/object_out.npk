@@ -19,6 +19,7 @@ use "../resolve/intern.npk".*;
 use "./build_id.npk".*;
 use "./object_relocs.npk".*;
 use "./object_syms.npk".*;
+use "./pack_debug.npk".*;
 use "./str_table.npk".*;
 use "./writer.npk".*;
 
@@ -175,6 +176,8 @@ pub func:emit_object = bool(Session->:s) never fails {
     if (!(raw put_plain_contents(s))) { pass false; }
     drop copy_records(s, raw region_view(s.img_map));
     drop put_groups(s, @groups);
+    drop put_marks(s, @refs);
+    drop pack_debug_sections(s);
     drop place_relocs(s, @refs);
 
     StrTable:sym_names = raw str_table_new(s);

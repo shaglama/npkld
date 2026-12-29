@@ -11,7 +11,7 @@
 - **Stage 4 (`WP-30`..`WP-36`)**: All 42 relocation types, the changed instructions, build ID, map, the writer, and the audit.
 - **Stage 5 (`WP-38`, `WP-39`)**: The large comparisons, damaged input and the rungs.
 
-**Version 0.1.0** has static, PIE, position-dependent, shared and flat outputs, joined objects, archives of all kinds but BSD's, linker scripts, symbol versions, immediate and lazy binding, all four TLS models and TLS descriptors, the small, medium and large code models, compressed inputs, and packed relocations. All six rungs pass.
+**Version 0.1.0** has static, PIE, position-dependent, shared and flat outputs, joined objects, archives of all kinds but BSD's, linker scripts, symbol versions, immediate and lazy binding, all four TLS models and TLS descriptors, the small, medium and large code models, packed relocations, and compressed debug sections, read and written. All six rungs pass.
 
 ## 2. Work Package Table (`WP-00`..`WP-39`)
 
@@ -54,8 +54,8 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-32` | `Stage 4 / Track D` | `src/reloc/apply_x64.npk`, `src/reloc/addresses.npk` | `PORT-09, PORT-10, WP-30, WP-31 -> PORT-11` | The 42 accepted types, the refused ones by name, debug sections (`AT-19`, `AT-20`) |
 | `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, SHA-1 or SHA-256 (`AT-21`) |
 | `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
-| `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_relocs.npk`, `src/emit/object_syms.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`) |
-| `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 36 planted faults (`AT-22`) |
+| `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_relocs.npk`, `src/emit/object_syms.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
+| `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 42 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
 | `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28`, `AT-29`) |
 | `WP-39` | `Stage 5` | `tests/trophies/` | `PORT-12 -> NONE` | The six rungs of doc 04 §4 (`AT-26`) |
@@ -87,7 +87,7 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-19` | Each row of doc 02 §4: the instruction bytes, then value and address of the variable in 8 threads, with alignments of 1, 16 and 64 | The table; the program checks itself |
 | `AT-20` | The absolute types with 8, 16 and 32 bits at both limits and one past each, the relative ones past a limit; all that count from the GOT; each refused and each reserved number; the changed loads and the reasons not to change one | Bytes by hand |
 | `AT-21` | Doc 04 §3, "the same bytes again" | `b2sum`, `sha1sum`, `sha256sum` |
-| `AT-22` | The audit on 110 outputs of all kinds, on 12 with their inputs, and its 36 planted faults | Doc 04 §2 |
+| `AT-22` | The audit on 110 outputs of all kinds, on 12 with their inputs, and its 42 planted faults | Doc 04 §2 |
 | `AT-23` | Rung 1's self-link: N1 and N2 are the same bytes, and N1 passes the thin path | Itself |
 | `AT-24` | 5,000 links as doc 04 §3 says | The generator, and `ld.lld` |
 | `AT-25` | 100,000 damaged inputs as doc 04 §3 says | The rules there |
@@ -110,7 +110,6 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 
 | What | Who would use it |
 | :--- | :--- |
-| `--compress-debug-sections=zlib\|zstd` for outputs. Compressed inputs are read. | `npkcee -gz`, distributions |
 | Link-time optimization | builds with `-flto` |
 | `--icf`, `--gdb-index`, `--cref`, `--emit-relocs`, `--start-lib`, `-b binary` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
 | Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |

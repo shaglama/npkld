@@ -1,0 +1,124 @@
+// Writing bits, and choosing Huffman codes for them: what both formats of packed data share.
+
+mod:bit_sink;
+
+use "./region.npk".*;
+use "./sort.npk".*;
+
+// Bits are put into bytes from the lowest one up.
+pub struct:BitSink = {
+    int64:at;            // the next byte to write
+    uint64:bits;         // those that aren't written yet
+    uint64:count;        // and how many there are
+};
+
+pub inline func:put_bits = NIL(BitSink->:w, uint64:v, uint64:n) never fails {
+    w.bits = w.bits | (v << w.count);
+    w.count = w.count + n;
+    pass NIL;
+};
+
+// Write the whole bytes among them. Until the next time, up to 56 bits may be put. Eight
+// bytes from there on have to be free.
+pub inline func:spill = NIL(uint8[]:out, BitSink->:w) never fails {
+    drop store_u64(out, w.at, w.bits);
+    uint64:bytes = w.count >> 3u64;
+    w.at = w.at + (bytes =>! int64);
+    w.bits = w.bits >> (bytes * 8u64);
+    w.count = w.count & 7u64;
+    pass NIL;
+};
+
+// The number of the highest bit that's set, 0 also for 0.
+pub func:top_bit = uint64(uint64:v) pure never fails {
+    uint64:n = 0u64;
+    uint64:x = v;
+    if (x >= 0100000000hexu64) { n = 32u64; x = x >> 32u64; }
+    if (x >= 010000hexu64) { n = n + 16u64; x = x >> 16u64; }
+    if (x >= 0100hexu64) { n = n + 8u64; x = x >> 8u64; }
+    if (x >= 010hexu64) { n = n + 4u64; x = x >> 4u64; }
+    if (x >= 4u64) { n = n + 2u64; x = x >> 2u64; }
+    pass n + (x >> 1u64);
+};
+
+// --- lengths of codes --------------------------------------------------------
+
+fixed int64:MOST_SYMBOLS = 288i64;
+
+// Shorten what is longer than `most`: `many` says how many codes have each length. A code of
+// that length more takes the room of others, until all fit again.
+func:shorten_codes = NIL(int64[]:many, int64:most) never fails {
+    int64:used = 0i64;       // in units of the longest code
+    for (int64:len in 1i64...(most + 1i64)) { used = used + (many[len] << (most - len)); }
+    while (used > (1i64 << most)) decreases used {
+        // One of the longest codes goes, and makes a pair with the next shorter one there is.
+        many[most] = many[most] - 1i64;
+        int64:len = most - 1i64;
+        while (many[len] == 0i64) decreases len { len = len - 1i64; }
+        many[len] = many[len] - 1i64;
+        many[len + 1i64] = many[len + 1i64] + 2i64;
+        used = used - 1i64;
+    }
+    pass NIL;
+};
+
+// Choose how long the code of each of the first `n` symbols is, by how often it comes up: 0
+// for one that never does. None is longer than `most`, and they leave no room unused. There
+// are at least two codes, as not all readers take less.
+pub func:code_lengths = NIL(uint32[]:counts, int64:n, uint8[]:lens, int64:most) never fails {
+    List<SortItem>:rare = raw list_init::<SortItem>(n + 2i64); // rarest first
+    for (int64:i in 0i64...n) {
+        lens[i] = 0u8;
+        if (counts[i] > 0u32) { drop list_push(@rare, SortItem{ key: counts[i] => uint64, val: i }); }
+    }
+    if (rare.count < 2i64) {
+        int64:only = is (rare.count == 0i64) : 0i64 : rare[0i64].val;
+        lens[only] = 1u8;
+        lens[is (only == 0i64) : 1i64 : 0i64] = 1u8;
+        pass NIL;
+    }
+    drop sort_items(@rare);
+
+    // Join the two rarest into one, again and again. What was joined comes up ever more
+    // often, so the symbols and these are two rows in order, and the next is in front of one.
+    int64:leaves = rare.count;
+    int64:nodes = (leaves * 2i64) - 1i64;
+    uint64[576]:count = [];
+    int64[576]:above = [];
+    for (int64:i in 0i64...leaves) { count[i] = rare[i].key; }
+    int64:leaf = 0i64;
+    int64:pair = leaves;
+    for (int64:made in leaves...nodes) {
+        for (int64:k in 0i64...2i64) {
+            bool:is_leaf = leaf < leaves && (pair >= made || count[leaf] <= count[pair]);
+            int64:next = is (is_leaf) : leaf : pair;
+            if (is_leaf) { leaf = leaf + 1i64; } else { pair = pair + 1i64; }
+            count[made] = count[made] + count[next];
+            above[next] = made;
+        }
+    }
+
+    // The length of a code is how many pairs its symbol is in.
+    int64[64]:many = [];
+    int64[576]:depth = [];
+    int64:i = nodes - 1i64;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
+        depth[i] = depth[above[i]] + 1i64;
+        if (i < leaves) {
+            int64:len = is (depth[i] < most) : depth[i] : most;
+            many[len] = many[len] + 1i64;
+        }
+    }
+    drop shorten_codes(many[0i64...64i64], most);
+    int64:next_leaf = 0i64;
+    int64:len = most;
+    while (len > 0i64) decreases len {
+        for (int64:k in 0i64...many[len]) {
+            lens[rare[next_leaf].val] = len =>! uint8;
+            next_leaf = next_leaf + 1i64;
+        }
+        len = len - 1i64;
+    }
+    pass NIL;
+};

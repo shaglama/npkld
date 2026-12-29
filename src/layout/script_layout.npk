@@ -236,7 +236,8 @@ func:absent_section = OutSec(StrId:name) never fails {
     pass OutSec{
         id: NO_OUT_SEC, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: SHF_ALLOC,
         vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
-        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: NONE
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: NONE,
+        packed: 0u64
     };
 };
 

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""AT-29: compressed sections (doc 04 section 3).
+"""AT-29: compressed sections, in the inputs and in the output (doc 04 section 3).
 
     python3 tests/unpack.py [--objects N] [--damaged N] [--workers N]
 
 Every object has 60 sections of random contents, each compressed by zlib or Zstandard at
 another level, with another strategy and in other pieces. The output has to hold what
-went in. Then the packed data is damaged: npkld has to refuse it with NPKLD-ELF-007, or
-to accept it where the data has no checksum that could tell, and nothing else.
+went in, and also what comes out of the output with --compress-debug-sections, once for
+each format. Then the packed data is damaged: npkld has to refuse it with NPKLD-ELF-007,
+or to accept it where the data has no checksum that could tell, and nothing else.
 """
 
 import argparse
@@ -57,23 +58,36 @@ def make_object(sections):
     return bytes(body) + b"".join(headers)
 
 
-def contents_of(path):
-    """The contents of every section, by name."""
+def sections_of(path):
+    """The flags, the place, the alignment and the contents of every section, by name."""
     data = pathlib.Path(path).read_bytes()
     table = struct.unpack_from("<Q", data, 40)[0]
     count, names = struct.unpack_from("<HH", data, 60)
     rows = [struct.unpack_from("<IIQQQQIIQQ", data, table + 64 * i) for i in range(count)]
     start = rows[names][4]
     found = {}
-    for name, kind, _, _, offset, size, *_ in rows:
+    for name, kind, flags, _, offset, size, _, _, align, _ in rows:
         text = data[start + name:data.index(b"\0", start + name)].decode()
-        found[text] = b"" if kind == 8 else data[offset:offset + size]
+        found[text] = flags, offset, align, b"" if kind == 8 else data[offset:offset + size]
     return found
+
+
+def random_size(rng):
+    """How long a section is: often just about where the formats change something."""
+    if rng.random() < 0.004:
+        return rng.randrange(1000000, 3000000)  # more than npkld looks back
+    return rng.choice((0, 1, 2, 5, 40, 100, 200, 300, 4000, 70000, 131072, 131073, 262144, 300000, rng.randrange(400000)))
 
 
 def sample(rng, size):
     """Contents that make a compressor use all it has."""
-    kind = rng.randrange(8)
+    if size > 400000:  # pieces of what came before, from anywhere
+        out = bytearray(rng.randbytes(200000))
+        while len(out) < size:
+            start = rng.randrange(len(out))
+            out += out[start:start + rng.randrange(5, 70000)] + rng.randbytes(rng.randrange(4))
+        return bytes(out[:size])
+    kind = rng.randrange(10)
     if kind == 0:
         return rng.randbytes(size)
     if kind == 1:
@@ -94,6 +108,20 @@ def sample(rng, size):
                         for _ in range(size // 7 + 1))[:size]
     if kind == 6:  # few symbols are frequent: long codes for the others
         return bytes(min(255, int(rng.expovariate(0.15))) for _ in range(size))
+    if kind == 7:  # nothing new but one byte between pieces of what came before
+        pieces = rng.randbytes(20000)
+        out = bytearray(pieces)
+        while len(out) < size:
+            start = rng.randrange(19000)
+            out += b"\0" + pieces[start:start + rng.randrange(6, 60)]
+        return bytes(out[:size])
+    if kind == 8:  # as many repeats as possible: words from two lists in turn, so from two distances
+        out = bytearray(rng.randbytes(255 * 8))
+        for back in (255 * 8, 254 * 8):
+            out += out[-back:200 - back]
+        lists = [[bytes([first]) + rng.randbytes(3) for first in rng.sample(range(256), n)] for n in (255, 254)]
+        out += b"".join(lists[0][i % 255] + lists[1][i % 254] for i in range(size // 8 + 1))
+        return bytes(out[:size])
     block = rng.randbytes(min(size, 40000) or 1)  # copies from far back
     return ((block + bytes(rng.randrange(60000)) + block) * (size // len(block) + 1))[:size]
 
@@ -140,31 +168,67 @@ def pack(rng, data):
     return how, struct.pack("<IIQQ", method, 0, len(data), 1) + out
 
 
-def link(source, output, sections):
-    source.write_bytes(make_object([(".text", SHF_ALLOC | SHF_EXECINSTR, b"\xc3")] + sections))
-    return subprocess.run([NPKLD, "-e", "0", "-o", output, source], capture_output=True, text=True, timeout=60)
+def write_object(path, sections):
+    path.write_bytes(make_object([(".text", SHF_ALLOC | SHF_EXECINSTR, b"\xc3")] + sections))
+
+
+def link(source, output, *options):
+    return subprocess.run([NPKLD, "-e", "0", *options, "-o", output, source], capture_output=True, text=True, timeout=60)
+
+
+def what_is_wrong(section, data, method):
+    """What's wrong with a section of the output that has to hold `data`, or None. `method` is
+    the number of the format that debug sections are compressed in, or 0."""
+    flags, offset, align, found = section
+    if not flags & SHF_COMPRESSED:
+        if found != data:
+            return "other contents"
+        easy = method and len(zlib.compress(data, 1)) < 0.9 * len(data) - 100
+        return "could be shorter" if easy else None
+    kind, zero, size, own_align = struct.unpack_from("<IIQQ", found)
+    if (kind, zero, size, own_align, align, offset % 8) != (method, 0, len(data), 1, 8, 0):
+        return f"wrong header: {kind}, {zero}, {size}, {own_align}; aligned to {align}, at {offset}"
+    if len(found) >= len(data):
+        return "not shorter than before"
+    try:
+        if kind == 1:
+            unpacker = zlib.decompressobj()
+            unpacked = unpacker.decompress(found[24:]) + unpacker.flush()
+            whole = unpacker.eof and not unpacker.unused_data
+        else:
+            unpacker = zstd.ZstdDecompressor()
+            unpacked = unpacker.decompress(found[24:])
+            whole = unpacker.eof and not unpacker.unused_data
+    except (zlib.error, zstd.ZstdError if zstd else zlib.error) as error:
+        return f"can't be unpacked: {error}"
+    return None if whole and unpacked == data else "other contents once it's unpacked"
 
 
 def whole_object(task):
-    """Link one object with intact sections. Returns what's wrong."""
+    """Link one object with intact sections in all ways. Returns what's wrong."""
     seed, folder = task
     rng = random.Random(seed)
     wanted, sections = {}, []
     for i in range(SECTIONS):
-        size = rng.choice((0, 1, 2, 5, 40, 300, 4000, 70000, 131072, 131073, 300000, rng.randrange(400000)))
-        data = sample(rng, size)
+        data = sample(rng, random_size(rng))
         how, packed = pack(rng, data)
         wanted[f".debug_{i}"] = how, data
         sections.append((f".debug_{i}", SHF_COMPRESSED, packed))
     source, output = pathlib.Path(folder, f"whole{seed}.o"), pathlib.Path(folder, f"whole{seed}")
-    r = link(source, output, sections)
-    if r.returncode != 0:
-        return [f"object {seed}: exit code {r.returncode}: {r.stderr.strip()[:300]}"]
-    found = contents_of(output)
-    wrong = [f"object {seed}, {name}, {len(data)} bytes, {how}: other contents"
-             for name, (how, data) in wanted.items() if found.get(name) != data]
+    write_object(source, sections)
+    wrong = []
+    for method, form in enumerate(("none", "zlib", "zstd") if zstd else ("none", "zlib")):
+        r = link(source, output, f"--compress-debug-sections={form}")
+        if r.returncode != 0:
+            wrong.append(f"object {seed} to {form}: exit code {r.returncode}: {r.stderr.strip()[:300]}")
+            continue
+        found = sections_of(output)
+        for name, (how, data) in wanted.items():
+            fault = what_is_wrong(found[name], data, method) if name in found else "it's missing"
+            if fault:
+                wrong.append(f"object {seed} to {form}, {name}, {len(data)} bytes, from {how}: {fault}")
+        output.unlink()
     source.unlink()
-    output.unlink()
     return wrong
 
 
@@ -198,7 +262,8 @@ def damaged_objects(task):
     for i in range(DAMAGED_PER_TASK):
         data = sample(rng, rng.choice((0, 1, 40, 300, 4000, 20000)))
         how, packed = pack(rng, data)
-        r = link(source, output, [(".debug_x", SHF_COMPRESSED, damage(rng, packed, len(data)))])
+        write_object(source, [(".debug_x", SHF_COMPRESSED, damage(rng, packed, len(data)))])
+        r = link(source, output)
         if r.returncode == 0:
             seen["accepted"] += 1
         elif r.returncode == 1 and "NPKLD-ELF-007" in r.stderr:
@@ -227,7 +292,8 @@ def main():
     if wrong:
         print(f"AT-29 FAIL: {len(wrong)} wrong, the first of them:", *wrong[:10], sep="\n  ")
         sys.exit(1)
-    print(f"AT-29 pass: {args.objects * SECTIONS} sections unpacked; of {tasks * DAMAGED_PER_TASK} damaged ones "
+    print(f"AT-29 pass: {args.objects * SECTIONS} sections unpacked, and packed again in "
+          f"{2 if zstd else 1} formats; of {tasks * DAMAGED_PER_TASK} damaged ones "
           f"{seen['refused']} refused, {seen['accepted']} accepted")
 
 

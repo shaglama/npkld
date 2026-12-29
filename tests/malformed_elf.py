@@ -13,8 +13,9 @@ Every damaged input runs with bounded time and output size:
   - exit 2 is allowed ONLY when the output is over the limit, 256 MiB
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
-Every tenth one is also joined with -r, by the same rules. The object that comes out must then
-link or fail as the input itself did.
+Two of five are linked with compressed debug sections, one in each format. Every tenth one is
+also joined with -r, by the same rules and in two of three cases with compression. The object
+that comes out must then link or fail as the input itself did.
 """
 
 import argparse
@@ -36,6 +37,7 @@ CC = os.path.join(LLVM_BIN, "clang")
 KEPT = ROOT / "build/malformed"
 AUDIT_MEMORY = 2 << 30
 BINARIES = (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>")
+PACKED = [["--compress-debug-sections=zlib"], ["--compress-debug-sections=zstd"]]
 
 
 # Something of everything that an object can ask of a linker.
@@ -108,12 +110,13 @@ _start:
     subprocess.run([CC, "-c", str(cdir / "ok.s"), "-o", str(cdir / "ok.o")], check=True)
     ok_obj = (cdir / "ok.o").read_bytes()
 
-    # The same with debug information, compressed in both ways. No name of a directory
-    # may get into it, or the damaged inputs would be others each time.
+    # Debug information, compressed in both ways. No name of a directory may get into it,
+    # or the damaged inputs would be others each time.
+    (cdir / "rich.c").write_text(RICH_OBJECT)
     packed_objs = []
     for method in ("zlib", "zstd"):
-        subprocess.run([CC, "-c", "-g", f"-gz={method}", "-fdebug-compilation-dir=.", "ok.s", "-o", f"{method}.o"],
-                       cwd=cdir, check=True)
+        subprocess.run([CC, "-c", "-g", f"-gz={method}", "-O1", "-fdebug-compilation-dir=.", "rich.c",
+                        "-o", f"{method}.o"], cwd=cdir, check=True)
         packed_objs.append((cdir / f"{method}.o").read_bytes())
 
     # Valid archive seed
@@ -203,7 +206,6 @@ _start:
     self_scr.write_text(f"INPUT ( {self_scr} )\n")
     directed.append(("script_self_cycle", None, [str(self_scr)]))
 
-    (cdir / "rich.c").write_text(RICH_OBJECT)
     subprocess.run([CC, "-c", "-O1", "-fPIC", "-fcommon", "rich.c", "-o", "rich.o"], cwd=cdir, check=True)
     rich_obj = (cdir / "rich.o").read_bytes()
     scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
@@ -213,7 +215,7 @@ _start:
 
 
 def damaged(seeds: list, number: int) -> tuple:
-    """The damaged input of this number, and whether it's linked with -static."""
+    """The damaged input of this number, and the options that it's linked with."""
     rng = random.Random(0xA7250000 + number)
     base = bytearray(rng.choice(seeds))
     op = rng.randint(0, 5)
@@ -247,7 +249,8 @@ def damaged(seeds: list, number: int) -> tuple:
         cut2 = rng.randrange(len(other) + 1)
         base = bytearray(base[:cut1] + other[cut2:])
     # -static doesn't look into shared libraries.
-    return bytes(base), rng.random() < 0.5
+    options = ["-static"] if rng.random() < 0.5 else []
+    return bytes(base), options + ([[], [], [], *PACKED])[number % 5]
 
 
 def npkld(corpus: str, *args) -> subprocess.CompletedProcess:
@@ -265,7 +268,7 @@ def bad_exit(r: subprocess.CompletedProcess) -> str:
     return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
 
 
-def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path: pathlib.Path) -> str:
+def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path: pathlib.Path) -> str:
     """What is wrong with how npkld took this input, or "" if nothing is."""
     why = bad_exit(r)
     if why or r.returncode != 0 or data[:7] not in BINARIES:
@@ -275,7 +278,7 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path:
     resource.setrlimit(resource.RLIMIT_AS, (AUDIT_MEMORY, limits[1]))
     try:
         dynamic = elf_audit.ElfFile(out_path.read_bytes(), "").section_by_name(".dynamic")
-        rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", ["-static"] * static, [])
+        rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", options, [])
     except Exception as exc:
         return f"exit 0 unreadable ELF: {type(exc).__name__} {exc}"
     finally:
@@ -286,14 +289,14 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path:
     return f"exit 0 failed audit: {bad}" if bad else ""
 
 
-def verdict_on_join(corpus: str, data: bytes, static: list, in_path: pathlib.Path, alone: int) -> str:
+def verdict_on_join(corpus: str, data: bytes, packed: list, options: list, in_path: pathlib.Path, alone: int) -> str:
     """What is wrong with how -r takes this input, which ended with the exit code `alone` before."""
     joined = in_path.with_name("joined.o")
-    r = npkld(corpus, "-r", "-u", "_start", "-o", joined, in_path)
+    r = npkld(corpus, "-r", "-u", "_start", *packed, "-o", joined, in_path)
     why = bad_exit(r)
     if why or r.returncode != 0 or data[:7] not in BINARIES:
         return why and f"-r: {why}"
-    r = npkld(corpus, *static, "-o", in_path.with_name("from_joined"), joined)
+    r = npkld(corpus, *options, "-o", in_path.with_name("from_joined"), joined)
     return "" if r.returncode == alone else f"exit {r.returncode} after -r, {alone} without: {r.stderr[:160]!r}"
 
 
@@ -309,20 +312,21 @@ def run_worker(args_tuple):
     linked = 0
     failures = []
     for number in range(first, first + count):
-        data, static = damaged(seeds, number)
+        data, options = damaged(seeds, number)
         in_path.write_bytes(data)
         try:
-            r = npkld(corpus, *["-static"] * static, "-o", out_path, in_path)
-            why = verdict(r, data, static, out_path)
+            r = npkld(corpus, *options, "-o", out_path, in_path)
+            why = verdict(r, data, options, out_path)
             if not why and number % 10 == 0:
-                why = verdict_on_join(corpus, data, ["-static"] * static, in_path, r.returncode)
+                packed = ([[], *PACKED])[number // 10 % 3]
+                why = verdict_on_join(corpus, data, packed, options, in_path, r.returncode)
             linked += r.returncode == 0
         except subprocess.TimeoutExpired:
             why = "TIMEOUT"
         if why:
             KEPT.mkdir(parents=True, exist_ok=True)
             (KEPT / str(number)).write_bytes(data)
-            failures.append(f"number {number}{', -static' * static}: {why}")
+            failures.append(f"number {number} {' '.join(options)}: {why}")
             if len(failures) >= 5:
                 break
     return linked, failures

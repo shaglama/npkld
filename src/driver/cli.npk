@@ -331,6 +331,16 @@ func:apply_unresolved = Applied(Session->:s, string:v) never fails {
     pass Applied.Yes;
 };
 
+func:apply_compression = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "none")) { s.opts.packing = Packing.PackingNone; pass Applied.Yes; }
+    if (raw str_eq(v, "zlib") || raw str_eq(v, "zlib-gabi")) { s.opts.packing = Packing.PackingZlib; pass Applied.Yes; }
+    if (raw str_eq(v, "zstd")) { s.opts.packing = Packing.PackingZstd; pass Applied.Yes; }
+    if (raw str_eq(v, "zlib-gnu")) { // sections named .zdebug_*, from before there was a standard
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--compress-debug-sections=", v));
+    }
+    pass raw refuse(s, CLI_OPTION, string_concat("--compress-debug-sections=", v));
+};
+
 func:apply_packing = Applied(Session->:s, string:v) never fails {
     // Android's own packing is for its loader only.
     if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
@@ -459,9 +469,10 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         s.opts.split_stack_more = more =>! uint32;
         pass Applied.Yes;
     }
-    if (raw one_of("icf compress-debug-sections", name)) {
+    if (raw str_eq(name, "compress-debug-sections")) { pass raw apply_compression(s, v); }
+    if (raw str_eq(name, "icf")) {
         if (raw str_eq(v, "none")) { pass Applied.Yes; }
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--", string_concat(name, string_concat("=", v))));
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--icf=", v));
     }
     if (raw str_eq(name, "oformat")) {
         s.opts.oformat_binary = raw str_eq(v, "binary");

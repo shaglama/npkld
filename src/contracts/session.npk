@@ -120,6 +120,10 @@ pub enum:UndefCheck = {
     UndefIgnore;
 };
 
+// How debug sections are compressed in the output.
+#[derive(Copy)]
+pub enum:Packing = { PackingNone; PackingZlib; PackingZstd; };
+
 // Which local symbols go into .symtab.
 #[derive(Copy)]
 pub enum:LocalSyms = {
@@ -155,6 +159,7 @@ pub struct:Options = {
     bool:strip_all;             // -s / --strip-all
     bool:strip_debug;           // -S / --strip-debug
     LocalSyms:locals;          // -x, -X, --discard-none
+    Packing:packing;            // --compress-debug-sections
     bool:gc_sections;           // --gc-sections
     bool:print_gc;              // --print-gc-sections
     bool:start_stop_gc;         // -z start-stop-gc
@@ -394,6 +399,7 @@ pub func:options_default = Options() never fails {
         strip_all: false,
         strip_debug: false,
         locals: LocalSyms.LocalsDefault,
+        packing: Packing.PackingNone,
         gc_sections: false,
         print_gc: false,
         start_stop_gc: false,
@@ -499,7 +505,7 @@ pub func:session_init = Session() never fails {
         str_map: raw region_reserve(room / 16i64),
         text_map: texts,
         strings: strs,
-        str_ht: raw zero_table(16384i64),
+        str_ht: raw zero_table::<uint64>(16384i64),
         in_map: inputs,
         raw_bytes: raw region_view(inputs),
         img_map: raw region_reserve(room / 4i64),

@@ -25,6 +25,7 @@ use "../reloc/apply_x64.npk".*;
 use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
 use "./map_file.npk".*;
+use "./pack_debug.npk".*;
 use "./str_table.npk".*;
 use "./symtab_out.npk".*;
 
@@ -169,10 +170,12 @@ pub func:table_header = SecHeader(uint32:name, uint32:sh_type, uint64:off, uint6
 
 // Enter the header of an output section, whose name goes to `names`.
 pub func:out_sec_header = SecHeader(Session->:s, StrTable->:names, OutSec->:os) never fails {
+    bool:packed = os.packed > 0u64;
     pass SecHeader{
-        name: raw str_table_add(s, names, os.name), sh_type: os.sh_type, flags: os.sh_flags,
-        addr: os.vaddr, off: os.file_off, size: os.size, link: os.sh_link, info: os.sh_info,
-        align: os.align, entsize: os.entsize
+        name: raw str_table_add(s, names, os.name), sh_type: os.sh_type,
+        flags: os.sh_flags | (is (packed) : SHF_COMPRESSED : 0u64), addr: os.vaddr, off: os.file_off,
+        size: is (packed) : os.packed : os.size, link: os.sh_link, info: os.sh_info,
+        align: is (packed) : PACKED_ALIGN : os.align, entsize: os.entsize
     };
 };
 
@@ -330,6 +333,7 @@ pub func:write_output = bool(Session->:s, int64:mode) never fails {
 pub func:emit_output = bool(Session->:s) never fails {
     if (!(raw put_contents(s))) { pass false; }
     if (s.opts.mode != LinkMode.FlatBinary) {
+        drop pack_debug_sections(s);
         int64:sections = raw append_tables(s);
         uint8[]:img = raw region_view(s.img_map);
         drop put_file_header(img, raw file_header(s, sections));

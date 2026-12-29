@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AT-21: Reproducibility, --build-id=fast/sha1/0xHEX, and -Map verification (doc 04 §3)."""
+"""AT-21: Reproducibility, --build-id=fast/sha1/sha256/0xHEX, and -Map verification (doc 04 §3)."""
 
 import hashlib
 import os
@@ -28,6 +28,10 @@ def run_cmd(cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
+# The size of the ID and the command that works out the same one.
+DIGESTS = {"fast": (16, ["b2sum", "-l", "128"]), "sha1": (20, ["sha1sum"]), "sha256": (32, ["sha256sum"])}
+
+
 def verify_build_id(path: pathlib.Path, kind: str, expected_hex=None):
     data = bytearray(path.read_bytes())
     ef = elf_audit.ElfFile(bytes(data), str(path))
@@ -36,32 +40,15 @@ def verify_build_id(path: pathlib.Path, kind: str, expected_hex=None):
     off = sh["sh_offset"]
     namesz, descsz, ntype = struct.unpack_from("<III", data, off)
     assert namesz == 4 and ntype == 3 and data[off + 12:off + 16] == b"GNU\x00"
-    got_dig = bytes(data[off + 16:off + 16 + descsz])
-
-    if kind == "fast":
-        assert descsz == 16 and sh["sh_size"] == 32
-        data[off + 16:off + 32] = b"\x00" * 16
-        with tempfile.NamedTemporaryFile(delete=False) as tf:
-            tf.write(data)
-            tf_path = tf.name
-        try:
-            out = subprocess.check_output(["sha256sum", tf_path], text=True).split()[0]
-            assert got_dig.hex() == out[:32], f"fast build-id {got_dig.hex()} != sha256sum {out[:32]}"
-        finally:
-            os.unlink(tf_path)
-    elif kind == "sha1":
-        assert descsz == 20 and sh["sh_size"] == 36
-        data[off + 16:off + 36] = b"\x00" * 20
-        with tempfile.NamedTemporaryFile(delete=False) as tf:
-            tf.write(data)
-            tf_path = tf.name
-        try:
-            out = subprocess.check_output(["sha1sum", tf_path], text=True).split()[0]
-            assert got_dig.hex() == out, f"sha1 build-id {got_dig.hex()} != sha1sum {out}"
-        finally:
-            os.unlink(tf_path)
-    elif kind == "hex":
-        assert got_dig.hex() == expected_hex.lower(), f"hex build-id {got_dig.hex()} != {expected_hex}"
+    got = bytes(data[off + 16:off + 16 + descsz]).hex()
+    if kind == "hex":
+        assert got == expected_hex.lower(), f"--build-id=0x{expected_hex} gave {got}"
+        return
+    size, command = DIGESTS[kind]
+    assert descsz == size and sh["sh_size"] == 16 + size, f"--build-id={kind} has {descsz} bytes"
+    data[off + 16:off + 16 + size] = bytes(size)
+    want = subprocess.run(command, input=bytes(data), capture_output=True, check=True).stdout.split()[0].decode()
+    assert got == want, f"--build-id={kind} gave {got}, {command[0]} {want}"
 
 
 def main():
@@ -95,6 +82,7 @@ int main(void) {
         for bid_flag, bid_kind, hex_val in [
             ("--build-id=fast", "fast", None),
             ("--build-id=sha1", "sha1", None),
+            ("--build-id=sha256", "sha256", None),
             ("--build-id=0xdeadbeef01234567", "hex", "deadbeef01234567"),
             ("--build-id=none", "none", None),
         ]:
@@ -141,7 +129,7 @@ int main(void) {
         r_uuid = run_cmd([NPKLD, "--build-id=uuid", "-o", str(dir_a / "bad"), str(dir_a / "prog.o")])
         assert r_uuid.returncode == 2 and "NPKLD-CLI-" in r_uuid.stderr
 
-    print("AT-21 pass: bit-identical across dirs/env/renamed inputs; sha256sum/sha1sum/hex build-id & -Map verified; uuid refused")
+    print("AT-21 pass: bit-identical across dirs/env/renamed inputs; build-id as b2sum/sha1sum/sha256sum give it & -Map verified; uuid refused")
 
 
 if __name__ == "__main__":

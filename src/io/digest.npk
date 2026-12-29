@@ -1,0 +1,284 @@
+// The digests that a build ID can be made of: BLAKE2b (RFC 7693, without a key), SHA-256 and SHA-1
+// (FIPS 180-4). Each takes the bytes in one piece and writes the digest into the slice it is given.
+
+mod:digest;
+
+use "./region.npk".*;
+
+func:rotr64 = uint64(uint64:x, uint64:n) pure never fails {
+    pass (x >> n) | (x << (64u64 - n));
+};
+
+func:rotr32 = uint32(uint32:x, uint32:n) pure never fails {
+    pass (x >> n) | (x << (32u32 - n));
+};
+
+func:rotl32 = uint32(uint32:x, uint32:n) pure never fails {
+    pass (x << n) | (x >> (32u32 - n));
+};
+
+func:load_be32 = uint32(uint8[]:buf, int64:off) never fails {
+    uint32:v = raw load_u32(buf, off);
+    pass (v << 24u32) | ((v & 0FF00hexu32) << 8u32) | ((v >> 8u32) & 0FF00hexu32) | (v >> 24u32);
+};
+
+func:store_be32 = NIL(uint8[]:buf, int64:off, uint32:v) never fails {
+    drop store_u32(buf, off, (v << 24u32) | ((v & 0FF00hexu32) << 8u32) |
+                             ((v >> 8u32) & 0FF00hexu32) | (v >> 24u32));
+    pass NIL;
+};
+
+// Fractions of the square roots of the first eight primes, 64 bits each. SHA-256 starts with the
+// upper halves, BLAKE2b with both.
+fixed uint32[8]:ROOTS_HIGH = [
+    06A09E667hexu32, 0BB67AE85hexu32, 03C6EF372hexu32, 0A54FF53Ahexu32,
+    0510E527Fhexu32, 09B05688Chexu32, 01F83D9ABhexu32, 05BE0CD19hexu32
+];
+fixed uint32[8]:ROOTS_LOW = [
+    0F3BCC908hexu32, 084CAA73Bhexu32, 0FE94F82Bhexu32, 05F1D36F1hexu32,
+    0ADE682D1hexu32, 02B3E6C1Fhexu32, 0FB41BD6Bhexu32, 0137E2179hexu32
+];
+
+func:root = uint64(int64:i) never fails {
+    pass ((ROOTS_HIGH[i] => uint64) << 32u64) | (ROOTS_LOW[i] => uint64);
+};
+
+// ---- BLAKE2b ----
+
+// Which word of the block goes where, for each of the ten rounds. The last two rounds are the first
+// two again.
+fixed uint8[160]:BLAKE2B_ORDER = [
+    0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,
+    14u8, 10u8, 4u8, 8u8, 9u8, 15u8, 13u8, 6u8, 1u8, 12u8, 0u8, 2u8, 11u8, 7u8, 5u8, 3u8,
+    11u8, 8u8, 12u8, 0u8, 5u8, 2u8, 15u8, 13u8, 10u8, 14u8, 3u8, 6u8, 7u8, 1u8, 9u8, 4u8,
+    7u8, 9u8, 3u8, 1u8, 13u8, 12u8, 11u8, 14u8, 2u8, 6u8, 5u8, 10u8, 4u8, 0u8, 15u8, 8u8,
+    9u8, 0u8, 5u8, 7u8, 2u8, 4u8, 10u8, 15u8, 14u8, 1u8, 11u8, 12u8, 6u8, 8u8, 3u8, 13u8,
+    2u8, 12u8, 6u8, 10u8, 0u8, 11u8, 8u8, 3u8, 4u8, 13u8, 7u8, 5u8, 15u8, 14u8, 1u8, 9u8,
+    12u8, 5u8, 1u8, 15u8, 14u8, 13u8, 4u8, 10u8, 0u8, 7u8, 6u8, 3u8, 9u8, 2u8, 8u8, 11u8,
+    13u8, 11u8, 7u8, 14u8, 12u8, 1u8, 3u8, 9u8, 5u8, 0u8, 15u8, 4u8, 8u8, 6u8, 2u8, 10u8,
+    6u8, 15u8, 14u8, 9u8, 11u8, 3u8, 0u8, 8u8, 12u8, 2u8, 13u8, 7u8, 1u8, 4u8, 10u8, 5u8,
+    10u8, 2u8, 8u8, 4u8, 7u8, 6u8, 1u8, 5u8, 15u8, 11u8, 9u8, 14u8, 3u8, 12u8, 13u8, 0u8
+];
+
+// A column or a diagonal of the state, which has four rows of four words.
+#[derive(Copy)]
+struct:Lane = {
+    uint64:a;
+    uint64:b;
+    uint64:c;
+    uint64:d;
+};
+
+func:lane = Lane(uint64:a, uint64:b, uint64:c, uint64:d) pure never fails {
+    pass Lane{ a: a, b: b, c: c, d: d };
+};
+
+// Mix two words of the block into a lane.
+func:mix = Lane(Lane:v, uint64:x, uint64:y) pure never fails {
+    uint64:a = v.a +% v.b +% x;
+    uint64:d = raw rotr64(v.d ^ a, 32u64);
+    uint64:c = v.c +% d;
+    uint64:b = raw rotr64(v.b ^ c, 24u64);
+    a = a +% b +% y;
+    d = raw rotr64(d ^ a, 16u64);
+    c = c +% d;
+    b = raw rotr64(b ^ c, 63u64);
+    pass Lane{ a: a, b: b, c: c, d: d };
+};
+
+// Take in 128 bytes at `off`. `count` is the number of bytes up to their end, `last` marks the last
+// block.
+func:blake2b_block = NIL(uint64[]:h, uint8[]:data, int64:off, int64:count, bool:last) never fails {
+    uint64[16]:m = [];
+    for (int64:i in 0i64...16i64) { m[i] = raw load_u64(data, off + (i * 8i64)); }
+    uint64:final = is (last) : 0FFFFFFFFhexu64 : 0u64;
+    final = final | (final << 32u64);
+    Lane:p = raw lane(h[0i64], h[4i64], raw root(0i64), (raw root(4i64)) ^ (count =>! uint64));
+    Lane:q = raw lane(h[1i64], h[5i64], raw root(1i64), raw root(5i64));
+    Lane:r = raw lane(h[2i64], h[6i64], raw root(2i64), (raw root(6i64)) ^ final);
+    Lane:t = raw lane(h[3i64], h[7i64], raw root(3i64), raw root(7i64));
+    for (int64:round in 0i64...12i64) {
+        fixed uint8[]:o = BLAKE2B_ORDER[(round % 10i64) * 16i64...((round % 10i64) * 16i64) + 16i64];
+        // The columns, and then the diagonals.
+        p = raw mix(p, m[o[0i64] => int64], m[o[1i64] => int64]);
+        q = raw mix(q, m[o[2i64] => int64], m[o[3i64] => int64]);
+        r = raw mix(r, m[o[4i64] => int64], m[o[5i64] => int64]);
+        t = raw mix(t, m[o[6i64] => int64], m[o[7i64] => int64]);
+        Lane:e = raw mix(raw lane(p.a, q.b, r.c, t.d), m[o[8i64] => int64], m[o[9i64] => int64]);
+        Lane:f = raw mix(raw lane(q.a, r.b, t.c, p.d), m[o[10i64] => int64], m[o[11i64] => int64]);
+        Lane:g = raw mix(raw lane(r.a, t.b, p.c, q.d), m[o[12i64] => int64], m[o[13i64] => int64]);
+        Lane:k = raw mix(raw lane(t.a, p.b, q.c, r.d), m[o[14i64] => int64], m[o[15i64] => int64]);
+        p = raw lane(e.a, k.b, g.c, f.d);
+        q = raw lane(f.a, e.b, k.c, g.d);
+        r = raw lane(g.a, f.b, e.c, k.d);
+        t = raw lane(k.a, g.b, f.c, e.d);
+    }
+    h[0i64] = h[0i64] ^ p.a ^ p.c;
+    h[1i64] = h[1i64] ^ q.a ^ q.c;
+    h[2i64] = h[2i64] ^ r.a ^ r.c;
+    h[3i64] = h[3i64] ^ t.a ^ t.c;
+    h[4i64] = h[4i64] ^ p.b ^ p.d;
+    h[5i64] = h[5i64] ^ q.b ^ q.d;
+    h[6i64] = h[6i64] ^ r.b ^ r.d;
+    h[7i64] = h[7i64] ^ t.b ^ t.d;
+    pass NIL;
+};
+
+// BLAKE2b of `data` with a digest of 16 bytes: what `b2sum -l 128` prints. The size is part of what
+// is hashed, so these aren't the first 16 bytes of a longer digest.
+pub func:blake2b_128 = NIL(uint8[]:data, uint8[]:out) never fails {
+    uint64[8]:h = [];
+    for (int64:i in 0i64...8i64) { h[i] = raw root(i); }
+    h[0i64] = h[0i64] ^ 01010010hexu64; // one lane, no key, 16 bytes of digest
+    int64:pos = 0i64;
+    // The last block is taken in another way, also when it is full.
+    while (data.len - pos > 128i64) decreases data.len - pos {
+        drop blake2b_block(h[0i64...8i64], data, pos, pos + 128i64, false);
+        pos = pos + 128i64;
+    }
+    uint8[128]:tail = [];
+    drop bytes_copy(tail[0i64...128i64], 0i64, data, pos, data.len - pos);
+    drop blake2b_block(h[0i64...8i64], tail[0i64...128i64], 0i64, data.len, true);
+    drop store_u64(out, 0i64, h[0i64]);
+    drop store_u64(out, 8i64, h[1i64]);
+    pass NIL;
+};
+
+// ---- SHA-256 ----
+
+fixed uint32[64]:SHA256_K = [
+    0428A2F98hexu32, 071374491hexu32, 0B5C0FBCFhexu32, 0E9B5DBA5hexu32,
+    03956C25Bhexu32, 059F111F1hexu32, 0923F82A4hexu32, 0AB1C5ED5hexu32,
+    0D807AA98hexu32, 012835B01hexu32, 0243185BEhexu32, 0550C7DC3hexu32,
+    072BE5D74hexu32, 080DEB1FEhexu32, 09BDC06A7hexu32, 0C19BF174hexu32,
+    0E49B69C1hexu32, 0EFBE4786hexu32, 00FC19DC6hexu32, 0240CA1CChexu32,
+    02DE92C6Fhexu32, 04A7484AAhexu32, 05CB0A9DChexu32, 076F988DAhexu32,
+    0983E5152hexu32, 0A831C66Dhexu32, 0B00327C8hexu32, 0BF597FC7hexu32,
+    0C6E00BF3hexu32, 0D5A79147hexu32, 006CA6351hexu32, 014292967hexu32,
+    027B70A85hexu32, 02E1B2138hexu32, 04D2C6DFChexu32, 053380D13hexu32,
+    0650A7354hexu32, 0766A0ABBhexu32, 081C2C92Ehexu32, 092722C85hexu32,
+    0A2BFE8A1hexu32, 0A81A664Bhexu32, 0C24B8B70hexu32, 0C76C51A3hexu32,
+    0D192E819hexu32, 0D6990624hexu32, 0F40E3585hexu32, 0106AA070hexu32,
+    019A4C116hexu32, 01E376C08hexu32, 02748774Chexu32, 034B0BCB5hexu32,
+    0391C0CB3hexu32, 04ED8AA4Ahexu32, 05B9CCA4Fhexu32, 0682E6FF3hexu32,
+    0748F82EEhexu32, 078A5636Fhexu32, 084C87814hexu32, 08CC70208hexu32,
+    090BEFFFAhexu32, 0A4506CEBhexu32, 0BEF9A3F7hexu32, 0C67178F2hexu32
+];
+
+// The last block or two of SHA-256 and SHA-1: the bytes after `full`, 0x80, zeros, and the length of
+// the message in bits, big-endian. Returns how many bytes of `tail` that takes.
+func:pad_tail = int64(uint8[]:data, int64:full, uint8[]:tail) never fails {
+    int64:rem = data.len - full;
+    int64:tail_len = is (rem < 56i64) : 64i64 : 128i64;
+    for (int64:i in 0i64...tail_len) { tail[i] = 0u8; }
+    drop bytes_copy(tail, 0i64, data, full, rem);
+    tail[rem] = 080hexu8;
+    uint64:bits = (data.len =>! uint64) * 8u64;
+    drop store_be32(tail, tail_len - 8i64, (bits >> 32u64) =>! uint32);
+    drop store_be32(tail, tail_len - 4i64, (bits & 0FFFFFFFFhexu64) =>! uint32);
+    pass tail_len;
+};
+
+func:sha256_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
+    uint32[64]:w = [];
+    for (int64:i in 0i64...16i64) { w[i] = raw load_be32(blk, off + (i * 4i64)); }
+    for (int64:i in 16i64...64i64) {
+        uint32:w15 = w[i - 15i64];
+        uint32:w2 = w[i - 2i64];
+        uint32:s0 = (raw rotr32(w15, 7u32)) ^ (raw rotr32(w15, 18u32)) ^ (w15 >> 3u32);
+        uint32:s1 = (raw rotr32(w2, 17u32)) ^ (raw rotr32(w2, 19u32)) ^ (w2 >> 10u32);
+        w[i] = w[i - 16i64] +% s0 +% w[i - 7i64] +% s1;
+    }
+    uint32:a = h[0i64]; uint32:b = h[1i64]; uint32:c = h[2i64]; uint32:d = h[3i64];
+    uint32:e = h[4i64]; uint32:f = h[5i64]; uint32:g = h[6i64]; uint32:hh = h[7i64];
+    for (int64:i in 0i64...64i64) {
+        uint32:S1 = (raw rotr32(e, 6u32)) ^ (raw rotr32(e, 11u32)) ^ (raw rotr32(e, 25u32));
+        uint32:ch = g ^ (e & (f ^ g));
+        uint32:t1 = hh +% S1 +% ch +% SHA256_K[i] +% w[i];
+        uint32:S0 = (raw rotr32(a, 2u32)) ^ (raw rotr32(a, 13u32)) ^ (raw rotr32(a, 22u32));
+        uint32:maj = (a & b) | (c & (a | b));
+        uint32:t2 = S0 +% maj;
+        hh = g; g = f; f = e; e = d +% t1;
+        d = c; c = b; b = a; a = t1 +% t2;
+    }
+    h[0i64] = h[0i64] +% a; h[1i64] = h[1i64] +% b;
+    h[2i64] = h[2i64] +% c; h[3i64] = h[3i64] +% d;
+    h[4i64] = h[4i64] +% e; h[5i64] = h[5i64] +% f;
+    h[6i64] = h[6i64] +% g; h[7i64] = h[7i64] +% hh;
+    pass NIL;
+};
+
+// SHA-256 of `data`: 32 bytes.
+pub func:sha256_of = NIL(uint8[]:data, uint8[]:out) never fails {
+    uint32[8]:h = [];
+    for (int64:i in 0i64...8i64) { h[i] = ROOTS_HIGH[i]; }
+    int64:full = (data.len / 64i64) * 64i64;
+    int64:pos = 0i64;
+    while (pos < full) decreases full - pos {
+        drop sha256_block(h[0i64...8i64], data, pos);
+        pos = pos + 64i64;
+    }
+    uint8[128]:tail = [];
+    int64:tail_len = raw pad_tail(data, full, tail[0i64...128i64]);
+    int64:tp = 0i64;
+    while (tp < tail_len) decreases tail_len - tp {
+        drop sha256_block(h[0i64...8i64], tail[0i64...128i64], tp);
+        tp = tp + 64i64;
+    }
+    for (int64:i in 0i64...8i64) { drop store_be32(out, i * 4i64, h[i]); }
+    pass NIL;
+};
+
+// ---- SHA-1 ----
+
+func:sha1_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
+    uint32[80]:w = [];
+    for (int64:i in 0i64...16i64) { w[i] = raw load_be32(blk, off + (i * 4i64)); }
+    for (int64:i in 16i64...80i64) {
+        w[i] = raw rotl32(w[i - 3i64] ^ w[i - 8i64] ^ w[i - 14i64] ^ w[i - 16i64], 1u32);
+    }
+    uint32:a = h[0i64]; uint32:b = h[1i64]; uint32:c = h[2i64];
+    uint32:d = h[3i64]; uint32:e = h[4i64];
+    // Four times twenty steps, which differ in how they mix b, c and d, and in a constant.
+    for (int64:i in 0i64...20i64) {
+        uint32:t = (raw rotl32(a, 5u32)) +% (d ^ (b & (c ^ d))) +% e +% 05A827999hexu32 +% w[i];
+        e = d; d = c; c = raw rotl32(b, 30u32); b = a; a = t;
+    }
+    for (int64:i in 20i64...40i64) {
+        uint32:t = (raw rotl32(a, 5u32)) +% (b ^ c ^ d) +% e +% 06ED9EBA1hexu32 +% w[i];
+        e = d; d = c; c = raw rotl32(b, 30u32); b = a; a = t;
+    }
+    for (int64:i in 40i64...60i64) {
+        uint32:t = (raw rotl32(a, 5u32)) +% ((b & c) | (d & (b | c))) +% e +% 08F1BBCDChexu32 +% w[i];
+        e = d; d = c; c = raw rotl32(b, 30u32); b = a; a = t;
+    }
+    for (int64:i in 60i64...80i64) {
+        uint32:t = (raw rotl32(a, 5u32)) +% (b ^ c ^ d) +% e +% 0CA62C1D6hexu32 +% w[i];
+        e = d; d = c; c = raw rotl32(b, 30u32); b = a; a = t;
+    }
+    h[0i64] = h[0i64] +% a; h[1i64] = h[1i64] +% b;
+    h[2i64] = h[2i64] +% c; h[3i64] = h[3i64] +% d;
+    h[4i64] = h[4i64] +% e;
+    pass NIL;
+};
+
+// SHA-1 of `data`: 20 bytes.
+pub func:sha1_of = NIL(uint8[]:data, uint8[]:out) never fails {
+    uint32[5]:h = [067452301hexu32, 0EFCDAB89hexu32, 098BADCFEhexu32,
+                   010325476hexu32, 0C3D2E1F0hexu32];
+    int64:full = (data.len / 64i64) * 64i64;
+    int64:pos = 0i64;
+    while (pos < full) decreases full - pos {
+        drop sha1_block(h[0i64...5i64], data, pos);
+        pos = pos + 64i64;
+    }
+    uint8[128]:tail = [];
+    int64:tail_len = raw pad_tail(data, full, tail[0i64...128i64]);
+    int64:tp = 0i64;
+    while (tp < tail_len) decreases tail_len - tp {
+        drop sha1_block(h[0i64...5i64], tail[0i64...128i64], tp);
+        tp = tp + 64i64;
+    }
+    for (int64:i in 0i64...5i64) { drop store_be32(out, i * 4i64, h[i]); }
+    pass NIL;
+};

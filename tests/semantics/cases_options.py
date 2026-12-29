@@ -263,7 +263,8 @@ def build_ids(t):
     """--build-id in its forms: a number of a fixed size that depends on the contents."""
     a, b = t.obj("a.s", RET), t.obj("b.s", RET + " nop\n")
     note = lambda obj, *args: t.elf(t.ld("p", obj, *args)).content(".note.gnu.build-id")[16:]
-    for how, size in (("--build-id=sha1", 20), ("--build-id=0x1234abcd", 4), ("--build-id", None)):
+    own = [("--build-id", 16), ("--build-id=fast", 16), ("--build-id=sha256", 32)] if t.linker == "npkld" else [("--build-id", None)]
+    for how, size in [("--build-id=sha1", 20), ("--build-id=0x1234abcd", 4), *own]:
         first = note(a, how)
         if size:
             expect(len(first), size, f"size with {how}")

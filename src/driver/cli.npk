@@ -189,8 +189,9 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
 
 func:apply_build_id = Applied(Session->:s, string:v) never fails {
     if (raw str_eq(v, "none")) { s.opts.build_id = BuildIdKind.BuildIdNone; pass Applied.Yes; }
-    if (raw str_eq(v, "fast") || raw str_eq(v, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
+    if (raw str_eq(v, "fast")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
     if (raw str_eq(v, "sha1")) { s.opts.build_id = BuildIdKind.BuildIdSha1; pass Applied.Yes; }
+    if (raw str_eq(v, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdSha256; pass Applied.Yes; }
     if (raw str_eq(v, "uuid")) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, "--build-id=uuid: the same inputs must give the same output");
     }

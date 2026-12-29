@@ -44,9 +44,10 @@ pub struct:Diag = {
 #[derive(Copy)]
 pub enum:BuildIdKind = {
     BuildIdNone;
-    BuildIdFast;
+    BuildIdFast;   // BLAKE2b, 16 bytes
     BuildIdSha1;
-    BuildIdHex;
+    BuildIdSha256;
+    BuildIdHex;    // the number that the option gives
 };
 
 #[derive(Copy)]

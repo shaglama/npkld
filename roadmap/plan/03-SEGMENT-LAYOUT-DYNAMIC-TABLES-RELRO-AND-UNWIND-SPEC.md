@@ -123,6 +123,7 @@ Relocations in sections that aren't loaded are applied without any dynamic part.
 
 ## 6. Build ID, map and names
 
-- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is the first 16 bytes of SHA-256 over the file with those 16 bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, so the two differ. `sha1` has 20 bytes, SHA-1 of the same. `none`, `0xHEX` and `uuid` (refused, since it can't be repeated) are the others.
+- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is BLAKE2b with a digest of 16 bytes (RFC 7693, no key) over the file with those 16 bytes as zero, which `b2sum -l 128` works out as well. `sha1` has 20 bytes and `sha256` 32, over the file with their own bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, and its `sha1` is a digest of digests, so the IDs of the two differ. `none`, `0xHEX` and `uuid` (refused, since it can't be repeated) are the others.
+- Why BLAKE2b: `fast` is what `--build-id` alone means, which many compilers pass always, and the file is hashed whole. SHA-256 took more than a fifth of a large link (0.23 s for 57 MB), BLAKE2b takes a third of that and is no weaker.
 - The same inputs give the same file. Nothing from the clock, the environment, memory addresses, or the names of temporary files goes in. The path of an input isn't in the output, except `DT_NEEDED` for a library given by its path. `-Map` has paths as they were written.
 - The proof of that is doc 04 §3: two directories, two environments, and the inputs copied elsewhere.

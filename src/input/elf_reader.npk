@@ -151,6 +151,16 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         uint8[]:raw_b = s.raw_bytes;
         uint32:sh_name = raw load_u32(raw_b, hdr);
         uint32:sh_type = raw load_u32(raw_b, hdr + 4i64);
+        if (si == 0i64 || sh_type == SHT_NULL) {
+            // This one isn't in use, and nothing else in it means anything.
+            InputSec:unused = raw no_input_sec();
+            unused.id = SecId{ i: s.input_secs.len + 1i64 };
+            unused.file = fs.fid;
+            unused.shndx = si;
+            unused.discarded = true;
+            s.input_secs = raw table_push::<InputSec>(@s.sec_map, unused);
+            continue;
+        }
         uint64:sh_flags = raw load_u64(raw_b, hdr + 8i64);
         uint64:sh_offset = raw load_u64(raw_b, hdr + 24i64);
         uint64:sh_size = raw load_u64(raw_b, hdr + 32i64);
@@ -158,7 +168,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
 
         // Nothing asks for the name of a relocation section, and there are many.
         StrId:sname = NO_STR;
-        if (si > 0i64 && sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
+        if (sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
         // Tables of stack frames can't be joined by putting them behind each other, and
         // .eh_frame has all that they say.
         bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe");
@@ -172,7 +182,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
                 pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)");
             }
         }
-        if (si > 0i64 && sh_type != SHT_NOBITS && sh_type != SHT_NULL && sh_size > 0u64) {
+        if (sh_type != SHT_NOBITS && sh_size > 0u64) {
             relay cur_check(cur, sh_offset, sh_size);
         }
         if (!fs.is_dso) {
@@ -221,7 +231,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         sec.sh_info = raw load_u32(raw_b, hdr + 44i64);
         sec.sh_addralign = align;
         sec.sh_entsize = raw load_u64(raw_b, hdr + 56i64);
-        sec.discarded = si == 0i64 || fs.is_dso || unwanted;
+        sec.discarded = fs.is_dso || unwanted;
         s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
     }
     pass true;

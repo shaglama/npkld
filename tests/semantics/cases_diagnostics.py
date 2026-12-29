@@ -238,6 +238,16 @@ def library_without_section_headers(t):
     refuses(t, "NPKLD-ELF-005", use, t.file("libb.so", bytes(data)), "-e", "main")
 
 
+@case(differs={"bfd": "refuses the file"})
+def section_header_not_in_use(t):
+    """A section header of type SHT_NULL isn't in use, so nothing else in it counts."""
+    a = t.obj("a.c", 'int main(void) { return 7; } int x[4] __attribute__((section("junk"))) = {1};')
+    for field, value in ((SIZE, 1 << 40), (OFFSET, 1 << 63), (ALIGN, 3), (TYPE, 0)):
+        a = damage(t, a, "junk", field, value)
+    # Nothing refers to what was in it.
+    expect(t.run(t.link("p", a)).rc, 7, "exit code")
+
+
 GROUP = """
 .section .text.f,"axG",@progbits,f,comdat
 .weak f

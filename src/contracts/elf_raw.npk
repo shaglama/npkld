@@ -36,6 +36,7 @@ pub fixed uint64:ELF64_DYN_SIZE  = 16u64;
 // Special section indices
 pub fixed uint32:SHN_UNDEF     = 0u32;
 pub fixed uint32:SHN_LORESERVE = 0FF00hexu32;
+pub fixed uint32:SHN_X86_64_LCOMMON = 0FF02hexu32; // a common symbol among the large data
 pub fixed uint32:SHN_ABS       = 0FFF1hexu32;
 pub fixed uint32:SHN_COMMON    = 0FFF2hexu32;
 pub fixed uint32:SHN_XINDEX    = 0FFFFhexu32;
@@ -83,7 +84,14 @@ pub fixed uint64:SHF_GROUP       = 0200hexu64;
 pub fixed uint64:SHF_TLS         = 0400hexu64;
 pub fixed uint64:SHF_COMPRESSED  = 0800hexu64;
 pub fixed uint64:SHF_GNU_RETAIN  = 0200000hexu64;
+pub fixed uint64:SHF_X86_64_LARGE = 010000000hexu64; // may be more than 2 GiB from code
 pub fixed uint64:SHF_EXCLUDE     = 080000000hexu64;
+
+// True for the data of the medium and the large code model, which stands behind all
+// other sections (doc 03 section 1).
+pub func:is_large_data = bool(uint64:sh_flags) pure never fails {
+    pass (sh_flags & (SHF_X86_64_LARGE | SHF_EXECINSTR | SHF_TLS)) == SHF_X86_64_LARGE;
+};
 
 // Group flags
 pub fixed uint32:GRP_COMDAT = 1u32;
@@ -216,7 +224,7 @@ pub fixed uint32:NT_GNU_PROPERTY_TYPE_0 = 5u32;
 pub fixed uint32:NT_FDO_PACKAGING_METADATA = 0CAFE1A7Ehexu32;
 pub fixed uint32:FDO_NAME               = 0004F4446hexu32; // "FDO\0"
 
-// x86-64 relocations 0..42 (doc 02 section 2.1: 27 accepted, 14 refused, 2 reserved)
+// x86-64 relocations 0..51 (doc 02 section 2.1: 42 accepted, 8 refused, 2 reserved)
 pub fixed uint32:R_X86_64_NONE            = 0u32;
 pub fixed uint32:R_X86_64_64              = 1u32;
 pub fixed uint32:R_X86_64_PC32            = 2u32;
@@ -258,54 +266,113 @@ pub fixed uint32:R_X86_64_IRELATIVE       = 37u32;
 pub fixed uint32:R_X86_64_RELATIVE64      = 38u32;
 pub fixed uint32:R_X86_64_GOTPCRELX       = 41u32;
 pub fixed uint32:R_X86_64_REX_GOTPCRELX   = 42u32;
+// GOTPCRELX, GOTTPOFF and GOTPC32_TLSDESC again, for the longer prefixes of APX: the
+// instruction starts 4, 5 or 6 bytes in front of the field instead of 3.
+pub fixed uint32:R_X86_64_CODE_4_GOTPCRELX       = 43u32;
+pub fixed uint32:R_X86_64_CODE_4_GOTTPOFF        = 44u32;
+pub fixed uint32:R_X86_64_CODE_4_GOTPC32_TLSDESC = 45u32;
+pub fixed uint32:R_X86_64_CODE_5_GOTPCRELX       = 46u32;
+pub fixed uint32:R_X86_64_CODE_5_GOTTPOFF        = 47u32;
+pub fixed uint32:R_X86_64_CODE_5_GOTPC32_TLSDESC = 48u32;
+pub fixed uint32:R_X86_64_CODE_6_GOTPCRELX       = 49u32;
+pub fixed uint32:R_X86_64_CODE_6_GOTTPOFF        = 50u32;
+pub fixed uint32:R_X86_64_CODE_6_GOTPC32_TLSDESC = 51u32;
 
 #[derive(Copy)]
 pub enum:RelocAccept = { Accepted; Refused; Reserved; };
 
-// Classification of every relocation number per doc 02 section 2.1.
+// What objects may contain (doc 02 section 2.1). The refused types are those that only
+// the loader applies, and unknown ones.
 pub func:reloc_classify = RelocAccept(uint32:t) pure never fails {
     if (t == 39u32 || t == 40u32) { pass RelocAccept.Reserved; }
-    if (t == R_X86_64_NONE || t == R_X86_64_64 || t == R_X86_64_PC32 ||
-        t == R_X86_64_PLT32 || t == R_X86_64_GOTPCREL || t == R_X86_64_32 ||
-        t == R_X86_64_32S || t == R_X86_64_16 || t == R_X86_64_PC16 ||
-        t == R_X86_64_8 || t == R_X86_64_PC8 || t == R_X86_64_DTPOFF64 ||
-        t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_DTPOFF32 ||
-        t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32 || t == R_X86_64_PC64 ||
-        t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
-        t == R_X86_64_SIZE32 || t == R_X86_64_SIZE64 ||
-        t == R_X86_64_GOTPC32_TLSDESC || t == R_X86_64_TLSDESC_CALL ||
-        t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX) {
-        pass RelocAccept.Accepted;
+    if (t > R_X86_64_CODE_6_GOTPC32_TLSDESC ||
+        t == R_X86_64_COPY || t == R_X86_64_GLOB_DAT || t == R_X86_64_JUMP_SLOT ||
+        t == R_X86_64_RELATIVE || t == R_X86_64_RELATIVE64 || t == R_X86_64_IRELATIVE ||
+        t == R_X86_64_DTPMOD64 || t == R_X86_64_TLSDESC) {
+        pass RelocAccept.Refused;
     }
-    pass RelocAccept.Refused;
+    pass RelocAccept.Accepted;
+};
+
+// The type that asks for the same, whatever the prefix of the instruction.
+pub func:reloc_base = uint32(uint32:t) pure never fails {
+    if (t <= R_X86_64_REX_GOTPCRELX || t > R_X86_64_CODE_6_GOTPC32_TLSDESC) { pass t; }
+    pick ((t - R_X86_64_CODE_4_GOTPCRELX) % 3u32) {
+        (0u32) { pass R_X86_64_GOTPCRELX; },
+        (1u32) { pass R_X86_64_GOTTPOFF; },
+        (*)    { pass R_X86_64_GOTPC32_TLSDESC; }
+    }
+};
+
+// What each type changes and means: how many bytes the field has, and
+fixed uint8:FROM_PLACE = 16u8;  // the value is a distance from the field,
+fixed uint8:FROM_GOT   = 32u8;  // or one from the start of the GOT;
+fixed uint8:GOT_SLOT   = 64u8;  // it's about the slot that holds the symbol's address,
+fixed uint8:FOR_TLS    = 128u8; // or about a thread-local variable.
+
+fixed uint8[52]:RELOC_TRAITS = [
+    0u8,                                  // NONE
+    8u8,                                  // 64
+    4u8 | FROM_PLACE,                     // PC32
+    4u8 | FROM_GOT | GOT_SLOT,            // GOT32
+    4u8 | FROM_PLACE,                     // PLT32
+    0u8, 0u8, 0u8, 0u8,                   // COPY, GLOB_DAT, JUMP_SLOT, RELATIVE: refused
+    4u8 | FROM_PLACE | GOT_SLOT,          // GOTPCREL
+    4u8, 4u8,                             // 32, 32S
+    2u8, 2u8 | FROM_PLACE,                // 16, PC16
+    1u8, 1u8 | FROM_PLACE,                // 8, PC8
+    0u8,                                  // DTPMOD64: refused
+    8u8 | FOR_TLS, 8u8 | FOR_TLS,         // DTPOFF64, TPOFF64
+    4u8 | FROM_PLACE | FOR_TLS,           // TLSGD
+    4u8 | FROM_PLACE | FOR_TLS,           // TLSLD
+    4u8 | FOR_TLS,                        // DTPOFF32
+    4u8 | FROM_PLACE | FOR_TLS,           // GOTTPOFF
+    4u8 | FOR_TLS,                        // TPOFF32
+    8u8 | FROM_PLACE,                     // PC64
+    8u8 | FROM_GOT,                       // GOTOFF64
+    4u8 | FROM_PLACE,                     // GOTPC32
+    8u8 | FROM_GOT | GOT_SLOT,            // GOT64
+    8u8 | FROM_PLACE | GOT_SLOT,          // GOTPCREL64
+    8u8 | FROM_PLACE,                     // GOTPC64
+    8u8 | FROM_GOT | GOT_SLOT,            // GOTPLT64
+    8u8 | FROM_GOT,                       // PLTOFF64
+    4u8, 8u8,                             // SIZE32, SIZE64
+    4u8 | FROM_PLACE | FOR_TLS,           // GOTPC32_TLSDESC
+    2u8 | FOR_TLS,                        // TLSDESC_CALL marks a call through a register
+    0u8, 0u8, 0u8,                        // TLSDESC, IRELATIVE, RELATIVE64: refused
+    0u8, 0u8,                             // 39 and 40: reserved
+    4u8 | FROM_PLACE | GOT_SLOT,          // GOTPCRELX
+    4u8 | FROM_PLACE | GOT_SLOT,          // REX_GOTPCRELX
+    4u8 | FROM_PLACE | GOT_SLOT, 4u8 | FROM_PLACE | FOR_TLS, 4u8 | FROM_PLACE | FOR_TLS, // CODE_4_...
+    4u8 | FROM_PLACE | GOT_SLOT, 4u8 | FROM_PLACE | FOR_TLS, 4u8 | FROM_PLACE | FOR_TLS, // CODE_5_...
+    4u8 | FROM_PLACE | GOT_SLOT, 4u8 | FROM_PLACE | FOR_TLS, 4u8 | FROM_PLACE | FOR_TLS  // CODE_6_...
+];
+
+func:reloc_traits = uint8(uint32:t) pure never fails {
+    if (t > R_X86_64_CODE_6_GOTPC32_TLSDESC) { pass 0u8; }
+    pass RELOC_TRAITS[t => int64];
 };
 
 pub func:reloc_width = int64(uint32:t) pure never fails {
-    if (t == R_X86_64_NONE) { pass 0i64; }
-    if (t == R_X86_64_8 || t == R_X86_64_PC8) { pass 1i64; }
-    if (t == R_X86_64_16 || t == R_X86_64_PC16) { pass 2i64; }
-    if (t == R_X86_64_TLSDESC_CALL) { pass 2i64; } // it marks a call through a register
-    if (t == R_X86_64_64 || t == R_X86_64_DTPOFF64 || t == R_X86_64_PC64 ||
-        t == R_X86_64_GOTOFF64 || t == R_X86_64_GOTPC64 || t == R_X86_64_SIZE64) {
-        pass 8i64;
-    }
-    pass 4i64;
+    pass ((raw reloc_traits(t)) & 15u8) => int64;
 };
 
 pub func:reloc_is_tls = bool(uint32:t) pure never fails {
-    pass t == R_X86_64_TLSGD || t == R_X86_64_TLSLD ||
-         t == R_X86_64_DTPOFF32 || t == R_X86_64_DTPOFF64 ||
-         t == R_X86_64_GOTTPOFF || t == R_X86_64_TPOFF32 ||
-         t == R_X86_64_GOTPC32_TLSDESC || t == R_X86_64_TLSDESC_CALL;
+    pass ((raw reloc_traits(t)) & FOR_TLS) != 0u8;
+};
+
+// True for a distance from the start of the GOT.
+pub func:reloc_is_from_got = bool(uint32:t) pure never fails {
+    pass ((raw reloc_traits(t)) & FROM_GOT) != 0u8;
+};
+
+// True for the place of the GOT slot that holds the symbol's address.
+pub func:reloc_is_got_slot = bool(uint32:t) pure never fails {
+    pass ((raw reloc_traits(t)) & GOT_SLOT) != 0u8;
 };
 
 pub func:reloc_is_pcrel = bool(uint32:t) pure never fails {
-    pass t == R_X86_64_PC32 || t == R_X86_64_PLT32 || t == R_X86_64_GOTPCREL ||
-         t == R_X86_64_PC16 || t == R_X86_64_PC8 || t == R_X86_64_PC64 ||
-         t == R_X86_64_GOTPC32 || t == R_X86_64_GOTPC64 ||
-         t == R_X86_64_GOTPCRELX || t == R_X86_64_REX_GOTPCRELX ||
-         t == R_X86_64_TLSGD || t == R_X86_64_TLSLD || t == R_X86_64_GOTTPOFF ||
-         t == R_X86_64_GOTPC32_TLSDESC;
+    pass ((raw reloc_traits(t)) & FROM_PLACE) != 0u8;
 };
 
 pub func:reloc_name = string(uint32:t) pure never fails {
@@ -352,5 +419,14 @@ pub func:reloc_name = string(uint32:t) pure never fails {
     if (t == 40u32) { pass "R_X86_64_RESERVED_40"; }
     if (t == 41u32) { pass "R_X86_64_GOTPCRELX"; }
     if (t == 42u32) { pass "R_X86_64_REX_GOTPCRELX"; }
+    if (t == 43u32) { pass "R_X86_64_CODE_4_GOTPCRELX"; }
+    if (t == 44u32) { pass "R_X86_64_CODE_4_GOTTPOFF"; }
+    if (t == 45u32) { pass "R_X86_64_CODE_4_GOTPC32_TLSDESC"; }
+    if (t == 46u32) { pass "R_X86_64_CODE_5_GOTPCRELX"; }
+    if (t == 47u32) { pass "R_X86_64_CODE_5_GOTTPOFF"; }
+    if (t == 48u32) { pass "R_X86_64_CODE_5_GOTPC32_TLSDESC"; }
+    if (t == 49u32) { pass "R_X86_64_CODE_6_GOTPCRELX"; }
+    if (t == 50u32) { pass "R_X86_64_CODE_6_GOTTPOFF"; }
+    if (t == 51u32) { pass "R_X86_64_CODE_6_GOTPC32_TLSDESC"; }
     pass "R_X86_64_UNKNOWN";
 };

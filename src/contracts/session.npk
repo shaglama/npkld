@@ -445,6 +445,7 @@ pub func:options_default = Options() never fails {
 pub func:slot_plan_empty = SlotPlan() pure never fails {
     pass SlotPlan{
         allow_got_relax: false,
+        allow_far_relax: false,
         uses_got_base: false,
         tls_ld_slot: NO_GOT_SLOT,
         tls_base: NO_SYM,
@@ -457,10 +458,6 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
         relr_count: 0i64,
         rela_plt_count: 0i64,
         rela_iplt_count: 0i64,
-        copy_bss_size: 0i64,
-        copy_relro_size: 0i64,
-        copy_bss_align: 1u64,
-        copy_relro_align: 1u64,
         relacount: 0i64
     };
 };

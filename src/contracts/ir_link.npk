@@ -177,7 +177,7 @@ pub struct:Symbol = {
     bool:needs_copy;
     bool:canonical_plt;  // function address taken in PDE -> st_shndx=0, st_value=PLT
     uint64:copy_offset;  // offset among the copies
-    bool:copy_in_relro;  // with the read-only ones
+    SecId:copy_sec;      // which stand in this section
     uint64:final_vaddr;  // computed after layout
 };
 
@@ -294,6 +294,7 @@ pub struct:DynReloc = {
 #[derive(Copy)]
 pub struct:SlotPlan = {
     bool:allow_got_relax;
+    bool:allow_far_relax;  // even if the target is among the large data
     bool:uses_got_base;    // something counts from the start of the GOT
     GotSlotId:tls_ld_slot; // the module's own TLS pair, or NO_GOT_SLOT
     SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM
@@ -306,10 +307,6 @@ pub struct:SlotPlan = {
     int64:relr_count;    // of words, not of entries
     int64:rela_plt_count;
     int64:rela_iplt_count;
-    int64:copy_bss_size;
-    int64:copy_relro_size;
-    uint64:copy_bss_align;
-    uint64:copy_relro_align;
     int64:relacount;     // count of leading R_X86_64_RELATIVE entries in .rela.dyn
 };
 

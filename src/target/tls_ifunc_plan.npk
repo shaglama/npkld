@@ -16,96 +16,121 @@ use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/reloc_view.npk".*;
 
-// Verify the fixed bytes of a GD instruction pair starting 4 bytes before TLSGD r_offset:
-//   PLT form (16B):   66 48 8D 3D <disp32> 66 66 48 E8 <disp32>   (call reloc at +8)
-//   no-PLT form (16B): 66 48 8D 3D <disp32> 66 48 FF 15 <disp32>   (call reloc at +8)
-pub func:check_tlsgd_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off, bool->:is_noplt) never fails {
-    (<-is_noplt) = false;
-    if (r_off < 4u64 || (r_off + 12u64) > sec.sh_size) { pass false; }
-    InputFile:f = s.files[sec.file.i - 1i64];
-    int64:p = f.data_off + (sec.sh_offset =>! int64) + ((r_off - 4u64) =>! int64);
-    if (s.raw_bytes[p] != 066hexu8 || s.raw_bytes[p + 1i64] != 048hexu8 ||
-        s.raw_bytes[p + 2i64] != 08Dhexu8 || s.raw_bytes[p + 3i64] != 03Dhexu8) {
-        pass false;
-    }
-    // Check PLT form: 66 66 48 E8
-    if (s.raw_bytes[p + 8i64] == 066hexu8 && s.raw_bytes[p + 9i64] == 066hexu8 &&
-        s.raw_bytes[p + 10i64] == 048hexu8 && s.raw_bytes[p + 11i64] == 0E8hexu8) {
-        (<-is_noplt) = false;
-        pass true;
-    }
-    // Check -fno-plt form: 66 48 FF 15
-    if (s.raw_bytes[p + 8i64] == 066hexu8 && s.raw_bytes[p + 9i64] == 048hexu8 &&
-        s.raw_bytes[p + 10i64] == 0FFhexu8 && s.raw_bytes[p + 11i64] == 015hexu8) {
-        (<-is_noplt) = true;
-        pass true;
-    }
-    pass false;
-};
+fixed uint8[3]:LEA_RDI      = [048hexu8, 08Dhexu8, 03Dhexu8];           // lea x(%rip), %rdi
+fixed uint8[4]:CALL_GD      = [066hexu8, 066hexu8, 048hexu8, 0E8hexu8]; // data16 data16 rex.W call
+fixed uint8[4]:CALL_GD_SLOT = [066hexu8, 048hexu8, 0FFhexu8, 015hexu8]; // data16 rex.W call *x(%rip)
+fixed uint8[1]:CALL_LD      = [0E8hexu8];
+fixed uint8[2]:CALL_LD_SLOT = [0FFhexu8, 015hexu8];
+fixed uint8[2]:CALL_RAX     = [0FFhexu8, 010hexu8];                     // call *(%rax)
+fixed uint8[2]:MOVABS_RAX   = [048hexu8, 0B8hexu8];
+fixed uint8[5]:CALL_RBX     = [048hexu8, 001hexu8, 0D8hexu8, 0FFhexu8, 0D0hexu8]; // add %rbx, %rax; call *%rax
+fixed uint8[5]:CALL_R15     = [04Chexu8, 001hexu8, 0F8hexu8, 0FFhexu8, 0D0hexu8]; // add %r15, %rax; call *%rax
 
-// Verify the fixed bytes of an LD instruction pair starting 3 bytes before TLSLD r_offset:
-//   PLT form (12B):    48 8D 3D <disp32> E8 <disp32>      (call reloc at +5)
-//   no-PLT form (13B): 48 8D 3D <disp32> FF 15 <disp32>   (call reloc at +6)
-//   Also accept `66 48 8D 3D` or `48 8D 3D ... 66 E8`? Doc 02 section 4 specifies exact 12B & 13B forms.
-pub func:check_tlsld_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off, bool->:is_noplt) never fails {
-    (<-is_noplt) = false;
-    if (r_off < 3u64 || (r_off + 9u64) > sec.sh_size) { pass false; }
-    InputFile:f = s.files[sec.file.i - 1i64];
-    int64:p = f.data_off + (sec.sh_offset =>! int64) + ((r_off - 3u64) =>! int64);
-    if (s.raw_bytes[p] != 048hexu8 || s.raw_bytes[p + 1i64] != 08Dhexu8 || s.raw_bytes[p + 2i64] != 03Dhexu8) {
-        pass false;
+// Whether the bytes of a section from `at` on are those of `want`.
+func:has_bytes = bool(Session->:s, InputSec->:sec, uint64:at, fixed uint8[]:want) never fails {
+    uint64:n = want.len =>! uint64;
+    if (at > sec.sh_size || n > (sec.sh_size - at)) { pass false; }
+    int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (at =>! int64);
+    for (int64:i in 0i64...want.len) {
+        if (s.raw_bytes[p + i] != want[i]) { pass false; }
     }
-    // 12-byte PLT form: E8 <disp32>
-    if (s.raw_bytes[p + 7i64] == 0E8hexu8) {
-        (<-is_noplt) = false;
-        pass true;
-    }
-    // 13-byte -fno-plt form: FF 15 <disp32>
-    if ((r_off + 10u64) <= sec.sh_size &&
-        s.raw_bytes[p + 7i64] == 0FFhexu8 && s.raw_bytes[p + 8i64] == 015hexu8) {
-        (<-is_noplt) = true;
-        pass true;
-    }
-    pass false;
-};
-
-// Verify IE instruction bytes 3 bytes before GOTTPOFF r_offset:
-//   mov: 48/4C 8B /r (mod=00, rm=101)
-//   add: 48/4C 03 /r (mod=00, rm=101)
-pub func:check_gottpoff_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off) never fails {
-    if (r_off < 3u64 || (r_off + 4u64) > sec.sh_size) { pass false; }
-    InputFile:f = s.files[sec.file.i - 1i64];
-    int64:p = f.data_off + (sec.sh_offset =>! int64) + ((r_off - 3u64) =>! int64);
-    uint8:rex = s.raw_bytes[p];
-    uint8:op  = s.raw_bytes[p + 1i64];
-    uint8:mrm = s.raw_bytes[p + 2i64];
-    if (rex != 048hexu8 && rex != 04Chexu8) { pass false; }
-    if (op != 08Bhexu8 && op != 003hexu8) { pass false; }
-    if ((mrm & 0C7hexu8) != 05hexu8) { pass false; }
     pass true;
 };
 
-// Verify the two instructions of a TLS descriptor's use, which compilers may put apart:
-//   lea: 48/4C 8D /r (mod=00, rm=101)   3 bytes before GOTPC32_TLSDESC
-//   call *(%rax): FF 10                 at TLSDESC_CALL
-pub func:check_tlsdesc_bytes = bool(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
-    int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (r_off =>! int64);
-    if (rt == R_X86_64_TLSDESC_CALL) {
-        pass (r_off + 2u64) <= sec.sh_size && s.raw_bytes[p] == 0FFhexu8 && s.raw_bytes[p + 1i64] == 010hexu8;
+// The offset of the relocation for the call that belongs to a TLSGD or TLSLD
+// relocation, or 0 if the instructions around it aren't those of doc 02 section 4:
+//   general   66 48 8D 3D <x@tlsgd>   66 66 48 E8 <call>, or 66 48 FF 15 <call>
+//   local     48 8D 3D <x@tlsld>      E8 <call>, or FF 15 <call>
+//   large     48 8D 3D <either>       48 B8 <8-byte offset>, 48 01 D8 or 4C 01 F8, FF D0
+func:tls_call_at = uint64(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
+    if (r_off < 3u64) { pass 0u64; }
+    fixed uint8[]:lea = LEA_RDI[0i64...3i64];
+    if (!(raw has_bytes(s, sec, r_off - 3u64, lea))) { pass 0u64; }
+    uint64:next = r_off + 4u64;
+    if (raw is_large_call(s, sec, next)) { pass next + 2u64; }
+    if (rt == R_X86_64_TLSLD) {
+        fixed uint8[]:direct = CALL_LD[0i64...1i64];
+        fixed uint8[]:slot = CALL_LD_SLOT[0i64...2i64];
+        if (raw has_bytes(s, sec, next, direct)) { pass next + 1u64; }
+        if (raw has_bytes(s, sec, next, slot)) { pass next + 2u64; }
+        pass 0u64;
     }
-    if (r_off < 3u64 || (r_off + 4u64) > sec.sh_size) { pass false; }
-    pass (s.raw_bytes[p - 3i64] & 0FBhexu8) == 048hexu8 && s.raw_bytes[p - 2i64] == 08Dhexu8 &&
-         (s.raw_bytes[p - 1i64] & 0C7hexu8) == 05hexu8;
+    fixed uint8[]:prefix = CALL_GD[0i64...1i64];
+    fixed uint8[]:direct = CALL_GD[0i64...4i64];
+    fixed uint8[]:slot = CALL_GD_SLOT[0i64...4i64];
+    if (r_off < 4u64 || !(raw has_bytes(s, sec, r_off - 4u64, prefix))) { pass 0u64; }
+    if ((raw has_bytes(s, sec, next, direct)) || (raw has_bytes(s, sec, next, slot))) { pass next + 4u64; }
+    pass 0u64;
+};
+
+// The call of the large code model, 15 bytes with the function's distance from the GOT.
+func:is_large_call = bool(Session->:s, InputSec->:sec, uint64:at) never fails {
+    fixed uint8[]:load = MOVABS_RAX[0i64...2i64];
+    fixed uint8[]:by_rbx = CALL_RBX[0i64...5i64];
+    fixed uint8[]:by_r15 = CALL_R15[0i64...5i64];
+    pass (raw has_bytes(s, sec, at, load)) &&
+         ((raw has_bytes(s, sec, at + 10u64, by_rbx)) || (raw has_bytes(s, sec, at + 10u64, by_r15)));
+};
+
+// Whether the two bytes at `at` are the prefix REX2 of a 64-bit instruction with one of the
+// old opcodes: D5, then the bits M0 R4 X4 B4 W R3 X3 B3.
+pub func:is_wide_rex2 = bool(uint8[]:bytes, int64:at) never fails {
+    pass bytes[at] == 0D5hexu8 && (bytes[at + 1i64] & 088hexu8) == 008hexu8;
+};
+
+// Whether the instruction with a field at `r_off` has a prefix that goes with the
+// relocation's type, and gives its target as a distance (ModR/M with mod=00, rm=101).
+func:has_prefix = bool(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
+    uint64:before = is (rt == R_X86_64_CODE_6_GOTTPOFF) : 6u64 : (is (rt > R_X86_64_REX_GOTPCRELX) : 4u64 : 3u64);
+    if (r_off < before || (r_off + 4u64) > sec.sh_size) { pass false; }
+    int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (r_off =>! int64);
+    if ((s.raw_bytes[p - 1i64] & 0C7hexu8) != 05hexu8) { pass false; }
+    if (rt == R_X86_64_CODE_4_GOTTPOFF || rt == R_X86_64_CODE_4_GOTPC32_TLSDESC) {
+        pass raw is_wide_rex2(s.raw_bytes, p - 4i64);
+    }
+    // EVEX with the fourth map of opcodes.
+    if (rt == R_X86_64_CODE_6_GOTTPOFF) {
+        pass s.raw_bytes[p - 6i64] == 062hexu8 && (s.raw_bytes[p - 5i64] & 007hexu8) == 004hexu8;
+    }
+    pass rt <= R_X86_64_REX_GOTPCRELX && (s.raw_bytes[p - 3i64] & 0FBhexu8) == 048hexu8;
+};
+
+// The opcode of the instruction with a field at `r_off`, once has_prefix has said yes.
+func:opcode_at = uint8(Session->:s, InputSec->:sec, uint64:r_off) never fails {
+    pass s.raw_bytes[s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (r_off =>! int64) - 2i64];
+};
+
+// Verify the load of a variable's offset, or its addition to a register:
+//   mov: 48/4C 8B /r, or REX2 8B /r
+//   add: 48/4C 03 /r, or REX2 03 /r, or EVEX 03 /r, or EVEX 01 /r with a third operand
+func:check_gottpoff_bytes = bool(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
+    if (!(raw has_prefix(s, sec, rt, r_off))) { pass false; }
+    uint8:op = raw opcode_at(s, sec, r_off);
+    if (op == 003hexu8) { pass true; }
+    if (rt != R_X86_64_CODE_6_GOTTPOFF) { pass op == 08Bhexu8; }
+    int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (r_off =>! int64);
+    pass op == 001hexu8 && (s.raw_bytes[p - 3i64] & 010hexu8) != 0u8;
+};
+
+// Verify the two instructions of a TLS descriptor's use, which compilers may put apart:
+//   lea: 48/4C 8D /r, or REX2 8D /r     with GOTPC32_TLSDESC
+//   call *(%rax): FF 10                 at TLSDESC_CALL
+func:check_tlsdesc_bytes = bool(Session->:s, InputSec->:sec, uint32:rt, uint64:r_off) never fails {
+    if (rt == R_X86_64_TLSDESC_CALL) {
+        fixed uint8[]:want = CALL_RAX[0i64...2i64];
+        pass raw has_bytes(s, sec, r_off, want);
+    }
+    pass (raw has_prefix(s, sec, rt, r_off)) && (raw opcode_at(s, sec, r_off)) == 08Dhexu8;
 };
 
 // Check that the next relocation is the paired __tls_get_addr call at `want_off` and consume it.
-pub func:consume_tls_call = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec, uint64:want_off) never fails {
+func:consume_tls_call = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec, uint64:want_off) never fails {
     if ((rel_idx_in_sec + 1i64) >= sec.reloc_count) { pass false; }
     InputReloc:nxt = raw reloc_get(s, sec, rel_idx_in_sec + 1i64);
     if (nxt.r_offset != want_off) { pass false; }
     if (nxt.r_type != R_X86_64_PLT32 && nxt.r_type != R_X86_64_PC32 &&
         nxt.r_type != R_X86_64_GOTPCRELX && nxt.r_type != R_X86_64_REX_GOTPCRELX &&
-        nxt.r_type != R_X86_64_GOTPCREL) {
+        nxt.r_type != R_X86_64_GOTPCREL && nxt.r_type != R_X86_64_PLTOFF64) {
         pass false;
     }
     InputFile:f = s.files[sec.file.i - 1i64];
@@ -121,12 +146,13 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
                                TlsRelaxKind->:out_relax) never fails {
     (<-out_relax) = TlsRelaxKind.TlsNone;
     InputReloc:rel = raw reloc_get(s, sec, rel_idx_in_sec);
-    uint32:rt = rel.r_type;
+    uint32:rt = raw reloc_base(rel.r_type);
     bool:is_exec = raw link_mode_is_exec(s.opts.mode);
 
-    if (rt == R_X86_64_TPOFF32) {
+    if (rt == R_X86_64_TPOFF32 || rt == R_X86_64_TPOFF64) {
         if (!is_exec) {
-            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, "R_X86_64_TPOFF32; recompile with -fPIC", raw reloc_place(s, sec, rel_idx_in_sec)));
+            string:what = string_concat(raw reloc_name(rt), "; recompile with -fPIC");
+            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, what, raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         pass true;
@@ -144,13 +170,13 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
             (<-out_relax) = TlsRelaxKind.TlsNone;
             pass true;
         }
-        bool:noplt = false;
-        if (!(raw check_tlsgd_bytes(s, sec, rel.r_offset, @noplt))) {
+        uint64:call_off = raw tls_call_at(s, sec, rt, rel.r_offset);
+        if (call_off == 0u64) {
             discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSGD instruction sequence", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
-        if (!(raw consume_tls_call(s, sec, rel_idx_in_sec, rel.r_offset + 8u64))) {
-            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSGD missing paired __tls_get_addr call at +8", raw reloc_place(s, sec, rel_idx_in_sec)));
+        if (!(raw consume_tls_call(s, sec, rel_idx_in_sec, call_off))) {
+            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSGD missing paired __tls_get_addr call", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         if (sym_is_preemptible) { (<-out_relax) = TlsRelaxKind.GdToIe; }
@@ -163,12 +189,11 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
             (<-out_relax) = TlsRelaxKind.TlsNone;
             pass true;
         }
-        bool:noplt = false;
-        if (!(raw check_tlsld_bytes(s, sec, rel.r_offset, @noplt))) {
+        uint64:call_off = raw tls_call_at(s, sec, rt, rel.r_offset);
+        if (call_off == 0u64) {
             discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSLD instruction sequence", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
-        uint64:call_off = is (noplt) : (rel.r_offset + 6u64) : (rel.r_offset + 5u64);
         if (!(raw consume_tls_call(s, sec, rel_idx_in_sec, call_off))) {
             discard(raw diag_record(s, TLS_BAD_SEQ, "TLSLD missing paired __tls_get_addr call", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
@@ -179,7 +204,7 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
 
     if (rt == R_X86_64_GOTTPOFF) {
         if (is_exec && !sym_is_preemptible) {
-            if (!(raw check_gottpoff_bytes(s, sec, rel.r_offset))) {
+            if (!(raw check_gottpoff_bytes(s, sec, rel.r_type, rel.r_offset))) {
                 discard(raw diag_record(s, TLS_BAD_SEQ, "invalid GOTTPOFF instruction sequence for IE->LE", raw reloc_place(s, sec, rel_idx_in_sec)));
                 pass false;
             }
@@ -195,7 +220,7 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
 
     if (rt == R_X86_64_GOTPC32_TLSDESC || rt == R_X86_64_TLSDESC_CALL) {
         if (!is_exec) { pass true; } // the loader fills in the descriptor
-        if (!(raw check_tlsdesc_bytes(s, sec, rt, rel.r_offset))) {
+        if (!(raw check_tlsdesc_bytes(s, sec, rel.r_type, rel.r_offset))) {
             discard(raw diag_record(s, TLS_BAD_SEQ, "invalid instruction for a TLS descriptor", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }

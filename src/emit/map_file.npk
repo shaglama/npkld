@@ -48,7 +48,7 @@ func:shown_section = SecId(Session->:s, SecId:id) never fails {
 };
 
 func:global_section = SecId(Session->:s, Symbol->:g) never fails {
-    if (g.needs_copy) { pass raw made_id(s, is (g.copy_in_relro) : Made.CopyRelro : Made.CopyBss); }
+    if (g.needs_copy) { pass g.copy_sec; }
     if (g.def == DefKind.None || g.def == DefKind.SharedDef) { pass NO_SEC; }
     pass raw shown_section(s, g.def_sec);
 };

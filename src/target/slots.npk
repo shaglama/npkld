@@ -75,37 +75,32 @@ func:copy_object = NIL(Session->:s, SymId:sid) never fails {
     Symbol:g = s.symbols[sid.i - 1i64];
     if (g.needs_copy) { pass NIL; }
     InputFile:lib = s.files[g.def_file.i - 1i64];
-    bool:in_relro = (g.def_value >= lib.relro_lo && g.def_value < lib.relro_hi);
+    Made:home = is (g.def_value >= lib.relro_lo && g.def_value < lib.relro_hi) : Made.CopyRelro : Made.CopyBss;
     uint64:sec_align = 1u64;
     if (g.def_sec.i > 0i64) {
         InputSec->:sec = @s.input_secs[g.def_sec.i - 1i64];
         sec_align = sec.sh_addralign;
-        if ((sec.sh_flags & SHF_WRITE) == 0u64) { in_relro = true; }
+        if ((sec.sh_flags & SHF_WRITE) == 0u64) { home = Made.CopyRelro; }
+        if (raw is_large_data(sec.sh_flags)) { home = Made.CopyLarge; }
     }
     uint64:al = raw copy_align(sec_align, g.def_value);
-    uint64:off = 0u64;
-    if (in_relro) {
-        off = raw align_up(s.slot_plan.copy_relro_size =>! uint64, al);
-        s.slot_plan.copy_relro_size = (off + g.def_size) =>! int64;
-        if (al > s.slot_plan.copy_relro_align) { s.slot_plan.copy_relro_align = al; }
-    } else {
-        off = raw align_up(s.slot_plan.copy_bss_size =>! uint64, al);
-        s.slot_plan.copy_bss_size = (off + g.def_size) =>! int64;
-        if (al > s.slot_plan.copy_bss_align) { s.slot_plan.copy_bss_align = al; }
-    }
-    drop add_table_reloc(s, is (in_relro) : Made.CopyRelro : Made.CopyBss, off, R_X86_64_COPY, sid);
+    SecId:to = raw made_id(s, home);
+    uint64:off = raw align_up(s.input_secs[to.i - 1i64].sh_size, al);
+    drop set_made_size(s, home, off + g.def_size);
+    if (al > s.input_secs[to.i - 1i64].sh_addralign) { s.input_secs[to.i - 1i64].sh_addralign = al; }
+    drop add_table_reloc(s, home, off, R_X86_64_COPY, sid);
 
-    drop take_copy(s, sid, off, in_relro);
+    drop take_copy(s, sid, off, to);
     for (int64:k in lib.first_sym...(lib.first_sym + lib.sym_count)) {
         InputSym:isym = s.input_syms[k];
         if (isym.value == g.def_value && isym.shndx != SHN_UNDEF && isym.bind != STB_LOCAL &&
             (raw is_same_object(s, isym.global_sym, @g))) {
-            drop take_copy(s, isym.global_sym, off, in_relro);
+            drop take_copy(s, isym.global_sym, off, to);
         }
     }
     for (int64:k in 0i64...s.versioned.count) {
         SymId:other = s.versioned[k].sym;
-        if (raw is_same_object(s, other, @g)) { drop take_copy(s, other, off, in_relro); }
+        if (raw is_same_object(s, other, @g)) { drop take_copy(s, other, off, to); }
     }
     pass NIL;
 };
@@ -118,11 +113,11 @@ func:is_same_object = bool(Session->:s, SymId:other, Symbol->:g) never fails {
          o.def_value == g.def_value && o.def_type != STT_TLS;
 };
 
-func:take_copy = NIL(Session->:s, SymId:sid, uint64:off, bool:in_relro) never fails {
+func:take_copy = NIL(Session->:s, SymId:sid, uint64:off, SecId:to) never fails {
     Symbol->:g = @s.symbols[sid.i - 1i64];
     g.needs_copy = true;
     g.copy_offset = off;
-    g.copy_in_relro = in_relro;
+    g.copy_sec = to;
     g.is_exported = true;
     g.in_dynsym = true;
     g.preemptible = false;

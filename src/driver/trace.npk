@@ -43,7 +43,7 @@ pub func:trace_symbols = NIL(Session->:s) never fails {
             string:what = ": definition of ";
             if (sym.shndx == SHN_UNDEF) { what = ": reference to "; }
             else if (f.kind == InputFileKind.SharedFile) { what = ": shared definition of "; }
-            else if (sym.shndx == SHN_COMMON) { what = ": common definition of "; }
+            else if (sym.shndx == SHN_COMMON || sym.shndx == SHN_X86_64_LCOMMON) { what = ": common definition of "; }
             drop say(raw file_name_text(s, f.id), what, raw full_name(s, sym));
         }
     }

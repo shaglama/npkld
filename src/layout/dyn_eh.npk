@@ -354,13 +354,6 @@ func:plan_needed = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-func:set_copy_section = NIL(Session->:s, Made:which, int64:size, uint64:align) never fails {
-    drop set_made_size(s, which, size =>! uint64);
-    SecId:id = raw made_id(s, which);
-    s.input_secs[id.i - 1i64].sh_addralign = align;
-    pass NIL;
-};
-
 func:refers_to_got = bool(Session->:s) never fails {
     if (s.slot_plan.uses_got_base) { pass true; }
     SymId:sid = raw sym_find(s, raw intern_str(s, "_GLOBAL_OFFSET_TABLE_"));
@@ -368,7 +361,7 @@ func:refers_to_got = bool(Session->:s) never fails {
     pass s.symbols[sid.i - 1i64].is_synth;
 };
 
-// What the scan has decided on: slots, stubs, copies and relocations.
+// What the scan has decided on: slots, stubs and relocations.
 func:size_slots = NIL(Session->:s) never fails {
     SlotPlan:sp = s.slot_plan;
     uint64:plts = sp.plt_count =>! uint64;
@@ -385,8 +378,6 @@ func:size_slots = NIL(Session->:s) never fails {
     if (plts > 0u64 || (raw refers_to_got(s))) {
         drop set_made_size(s, Made.GotPlt, 24u64 + (plts * 8u64));
     }
-    drop set_copy_section(s, Made.CopyRelro, sp.copy_relro_size, sp.copy_relro_align);
-    drop set_copy_section(s, Made.CopyBss, sp.copy_bss_size, sp.copy_bss_align);
     pass NIL;
 };
 

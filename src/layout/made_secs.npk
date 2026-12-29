@@ -41,7 +41,8 @@ pub enum:Made = {
     Got;
     GotPlt;
     CopyRelro;           // copies of library objects that are read-only after start
-    CopyBss;             // and of the others
+    CopyBss;             // of the others
+    CopyLarge;           // and of those among the large data
 };
 
 func:add_made = NIL(Session->:s, string:name, uint32:sh_type, uint64:flags,
@@ -89,6 +90,7 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".got.plt",           SHT_PROGBITS,    w,    8u64,  8u64);
     drop add_made(s, ".bss.rel.ro",        SHT_NOBITS,      w,    1u64,  0u64);
     drop add_made(s, ".bss",               SHT_NOBITS,      w,    1u64,  0u64);
+    drop add_made(s, ".lbss",              SHT_NOBITS,      w | SHF_X86_64_LARGE, 1u64, 0u64);
     pass NIL;
 };
 

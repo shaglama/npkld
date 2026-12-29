@@ -134,6 +134,12 @@ func:section_at = InputSec(Session->:s, FileScan->:fs, int64:shndx) never fails 
     pass s.input_secs[fs.first_sec + shndx];
 };
 
+// GCC doesn't mark all of the medium code model's data, and linkers go by the name.
+func:is_large_name = bool(string:name) pure never fails {
+    if (name.len < 5i64 || name.ptr[1i64] != 108u8) { pass false; } // 'l'
+    pass (raw in_family(name, ".ldata")) || (raw in_family(name, ".lrodata")) || (raw in_family(name, ".lbss"));
+};
+
 // Read every section header. The table was checked against the file's length.
 func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
     BinCursor:cur = fs.cur;
@@ -186,6 +192,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         }
         // What isn't loaded has no copy for each thread.
         if ((sh_flags & SHF_ALLOC) == 0u64) { sh_flags = sh_flags & (~SHF_TLS); }
+        else if (raw is_large_name(raw str_text(s, sname))) { sh_flags = sh_flags | SHF_X86_64_LARGE; }
         if (sh_type == SHT_SYMTAB) { fs.symtab = si; }
         else if (sh_type == SHT_SYMTAB_SHNDX) { fs.symtab_shndx = si; }
         else if (sh_type == SHT_DYNSYM) { fs.dynsym = si; }
@@ -388,10 +395,10 @@ func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uin
                           uint64:size, uint32->:shndx, SecId->:sec) never fails {
     uint32:nx = <-shndx;
     if (nx == SHN_UNDEF || nx == SHN_ABS) { pass true; }
-    if (nx == SHN_COMMON) {
+    if (nx == SHN_COMMON || nx == SHN_X86_64_LCOMMON) {
         if (size > IMAGE_MAX || value > SEC_ALIGN_MAX ||
             (value > 0u64 && !(raw is_pow2_u64(value)))) {
-            pass raw refuse(s, fs, ELF_BAD_SYMBOL, "invalid SHN_COMMON size or alignment");
+            pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol with an invalid size or alignment");
         }
         pass true;
     }

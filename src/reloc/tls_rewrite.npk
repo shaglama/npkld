@@ -4,17 +4,24 @@
 //   GD->IE (16B): 64 48 8B 04 25 00000000 | 48 03 05 <distance to the GOT slot>
 //   LD->LE (12B): 66 66 66 64 48 8B 04 25 00000000
 //   LD->LE (13B): 66 66 66 66 64 48 8B 04 25 00000000
+// The large code model has 22 bytes for each of them:
+//   GD->LE      : 64 48 8B 04 25 00000000 | 48 81 C0 <offset> | 66 0F 1F 44 00 00
+//   GD->IE      : 64 48 8B 04 25 00000000 | 48 03 05 <distance> | 66 0F 1F 44 00 00
+//   LD->LE      : 66 66 66 66 2E 0F 1F 84 00 00000000 | 64 48 8B 04 25 00000000
+// And the others:
 //   IE->LE mov  : 48/4C 8B /r  -> 48/49 C7 C0+r <offset>
 //   IE->LE add  : 48/4C 03 /r  -> 48/49 81 C0+r <offset>
 //   Desc->LE    : 48/4C 8D /r  -> 48/49 C7 C0+r <offset>
 //   Desc->IE    : 48/4C 8D /r  -> 48/4C 8B /r <distance to the GOT slot>
 //                 FF 10        -> 66 90, for the call of either
+// APX has the last ones with other prefixes: REX2 for any of them, EVEX for `add`.
 //
 // The scan has checked the bytes of every sequence. `dst` is where the field of
 // the first relocation is in the image.
 
 mod:tls_rewrite;
 
+use "../contracts/elf_raw.npk".*;
 use "../io/cursor.npk".*;
 
 // mov %fs:0, %rax
@@ -25,28 +32,53 @@ func:put_load_tp = NIL(uint8[]:img, int64:at) never fails {
     pass NIL;
 };
 
-// `offset` is the variable's distance from the thread pointer.
-pub func:rewrite_gd_to_le = NIL(uint8[]:img, int64:dst, uint32:offset) never fails {
-    drop put_load_tp(img, dst - 4i64);
-    drop patch_u8(img, dst + 5i64, 048hexu8); // add $offset, %rax
-    drop patch_u8(img, dst + 6i64, 081hexu8);
-    drop patch_u8(img, dst + 7i64, 0C0hexu8);
-    drop patch_u32(img, dst + 8i64, offset);
+// In the large code model a `movabs` follows, everywhere else a call and its prefixes.
+func:is_large = bool(uint8[]:img, int64:dst) never fails {
+    pass img[dst + 4i64] == 048hexu8;
+};
+
+// The general form becomes two instructions, a load of the thread pointer and one
+// that adds to it. Its first is one byte longer unless it's the large one, which has
+// room left behind them.
+func:put_general = NIL(uint8[]:img, int64:dst, uint8:op, uint8:mrm, uint32:field) never fails {
+    int64:at = dst - 4i64;
+    if (raw is_large(img, dst)) {
+        at = dst - 3i64;
+        drop patch_u32(img, dst + 13i64, 0441F0F66hexu32); // nopw 0(%rax,%rax,1)
+        drop patch_u16(img, dst + 17i64, 0u16);
+    }
+    drop put_load_tp(img, at);
+    drop patch_u8(img, at + 9i64, 048hexu8);
+    drop patch_u8(img, at + 10i64, op);
+    drop patch_u8(img, at + 11i64, mrm);
+    drop patch_u32(img, at + 12i64, field);
     pass NIL;
 };
 
-// `disp` is the distance from the end of the sequence, 12 bytes after the first
-// field, to the slot that holds the offset.
+// `offset` is the variable's distance from the thread pointer.
+pub func:rewrite_gd_to_le = NIL(uint8[]:img, int64:dst, uint32:offset) never fails {
+    pass raw put_general(img, dst, 081hexu8, 0C0hexu8, offset); // add $offset, %rax
+};
+
+// How far behind the old field rewrite_gd_to_ie writes the new one.
+pub func:ie_field_after = uint64(uint8[]:img, int64:dst) never fails {
+    pass is (raw is_large(img, dst)) : 9u64 : 8u64;
+};
+
+// `disp` is the distance from the end of the new field to the slot that holds the offset.
 pub func:rewrite_gd_to_ie = NIL(uint8[]:img, int64:dst, uint32:disp) never fails {
-    drop put_load_tp(img, dst - 4i64);
-    drop patch_u8(img, dst + 5i64, 048hexu8); // add disp(%rip), %rax
-    drop patch_u8(img, dst + 6i64, 003hexu8);
-    drop patch_u8(img, dst + 7i64, 005hexu8);
-    drop patch_u32(img, dst + 8i64, disp);
-    pass NIL;
+    pass raw put_general(img, dst, 003hexu8, 005hexu8, disp); // add disp(%rip), %rax
 };
 
 pub func:rewrite_ld_to_le = NIL(uint8[]:img, int64:dst) never fails {
+    if (raw is_large(img, dst)) {
+        drop patch_u32(img, dst - 3i64, 066666666hexu32); // nopw %cs:0(%rax,%rax,1)
+        drop patch_u32(img, dst + 1i64, 0841F0F2Ehexu32);
+        drop patch_u8(img, dst + 5i64, 0u8);
+        drop patch_u32(img, dst + 6i64, 0u32);
+        drop put_load_tp(img, dst + 10i64);
+        pass NIL;
+    }
     // An indirect call is one byte longer than a direct one.
     int64:pad = is (img[dst + 4i64] == 0FFhexu8) : 4i64 : 3i64;
     for (int64:i in 0i64...pad) { drop patch_u8(img, dst - 3i64 + i, 066hexu8); }
@@ -54,15 +86,25 @@ pub func:rewrite_ld_to_le = NIL(uint8[]:img, int64:dst) never fails {
     pass NIL;
 };
 
-// The register moves from the reg field to the r/m field, and its fourth bit
-// from REX.R to REX.B. An `add` stays one; a load and a descriptor's `lea` become
-// a `mov` of the offset itself.
-pub func:rewrite_ie_to_le = NIL(uint8[]:img, int64:dst, uint32:offset) never fails {
-    uint8:rex = img[dst - 3i64];
+// The register moves from the reg field to the r/m field, and its other bits from R to B
+// in the prefix. An `add` stays one; a load and a descriptor's `lea` become a `mov` of the
+// offset itself. `rt` is the type of the relocation, which tells the prefix.
+pub func:rewrite_ie_to_le = NIL(uint8[]:img, int64:dst, uint32:offset, uint32:rt) never fails {
     uint8:op = img[dst - 2i64];
     uint8:reg = (img[dst - 1i64] >> 3u8) & 7u8;
-    drop patch_u8(img, dst - 3i64, is ((rex & 4u8) != 0u8) : 049hexu8 : 048hexu8);
-    drop patch_u8(img, dst - 2i64, is (op == 003hexu8) : 081hexu8 : 0C7hexu8);
+    if (rt == R_X86_64_CODE_6_GOTTPOFF) {
+        // R3 X3 B3 R4 B4 and the map, all of the first four inverted.
+        uint8:bits = img[dst - 5i64];
+        uint8:b3 = (bits & 080hexu8) >> 2u8;
+        uint8:b4 = ((bits & 010hexu8) ^ 010hexu8) >> 1u8;
+        drop patch_u8(img, dst - 5i64, (bits & 047hexu8) | 090hexu8 | b3 | b4);
+    } else if (rt > R_X86_64_REX_GOTPCRELX) {
+        // M0 R4 X4 B4 W R3 X3 B3
+        drop patch_u8(img, dst - 3i64, 008hexu8 | ((img[dst - 3i64] & 044hexu8) >> 2u8));
+    } else {
+        drop patch_u8(img, dst - 3i64, is ((img[dst - 3i64] & 4u8) != 0u8) : 049hexu8 : 048hexu8);
+    }
+    drop patch_u8(img, dst - 2i64, is (op == 003hexu8 || op == 001hexu8) : 081hexu8 : 0C7hexu8);
     drop patch_u8(img, dst - 1i64, 0C0hexu8 | reg);
     drop patch_u32(img, dst, offset);
     pass NIL;

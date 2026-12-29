@@ -42,7 +42,8 @@ struct:Target = {
     bool:dynamic;        // only the loader knows its address
     bool:undefined;
     bool:absolute;       // a number, which doesn't move with the image
-    bool:scripted;       // a linker script gives it its value
+    bool:scripted;       // the linker or its script gives it its value
+    bool:far;            // may be anywhere, even behind the large data
     bool:ifunc;          // an IFUNC of this image
     bool:dropped;        // in a section the output doesn't have
     bool:tls_section;    // the section symbol of a thread-local section
@@ -53,24 +54,31 @@ func:target_of = Target(Session->:s, InputSym->:isym) never fails {
         Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
         bool:shared = (g.def == DefKind.SharedDef);
         bool:dropped = false;
-        if (g.def_sec.i > 0i64 && !shared) { dropped = s.input_secs[g.def_sec.i - 1i64].discarded; }
+        bool:far = g.is_synth;
+        if (g.def_sec.i > 0i64 && !shared) {
+            InputSec->:home = @s.input_secs[g.def_sec.i - 1i64];
+            dropped = home.discarded;
+            far = raw is_large_data(home.sh_flags);
+        }
         pass Target{
             sym: isym.global_sym, typ: g.def_type, dynamic: g.preemptible || shared,
-            undefined: g.def == DefKind.None, absolute: g.def_shndx == SHN_ABS && !shared, scripted: g.is_synth,
+            undefined: g.def == DefKind.None, absolute: g.def_shndx == SHN_ABS && !shared, scripted: g.is_synth, far: far,
             ifunc: raw sym_is_local_ifunc(g), dropped: dropped, tls_section: false
         };
     }
     bool:gone = false;
     bool:tls = false;
+    bool:large = false;
     if (isym.sec.i > 0i64) {
         InputSec->:sec = @s.input_secs[isym.sec.i - 1i64];
         gone = sec.discarded;
+        large = raw is_large_data(sec.sh_flags);
         tls = (isym.typ == STT_SECTION && (sec.sh_flags & SHF_TLS) != 0u64);
     }
     pass Target{
         sym: NO_SYM, typ: isym.typ, dynamic: false, undefined: false,
         // Symbol 0, which stands for no symbol, is the number 0.
-        absolute: isym.shndx == SHN_ABS || isym.shndx == SHN_UNDEF, scripted: false,
+        absolute: isym.shndx == SHN_ABS || isym.shndx == SHN_UNDEF, scripted: false, far: large,
         ifunc: isym.typ == STT_GNU_IFUNC, dropped: gone, tls_section: tls
     };
 };
@@ -152,8 +160,12 @@ func:can_relax_got = bool(Session->:s, InputSec->:sec, InputReloc:rel) never fai
     int64:p = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (rel.r_offset =>! int64);
     uint8:op = s.raw_bytes[p - 2i64];
     uint8:mrm = s.raw_bytes[p - 1i64];
-    if (op == 0FFhexu8) { pass mrm == 015hexu8 || mrm == 025hexu8; }
+    if (op == 0FFhexu8) { pass (mrm == 015hexu8 || mrm == 025hexu8) && rel.r_type <= R_X86_64_REX_GOTPCRELX; }
     if (op != 08Bhexu8 || (mrm & 0C7hexu8) != 05hexu8) { pass false; }
+    if (rel.r_type > R_X86_64_REX_GOTPCRELX) {
+        pass rel.r_type == R_X86_64_CODE_4_GOTPCRELX && rel.r_offset >= 4u64 &&
+             (raw is_wide_rex2(s.raw_bytes, p - 4i64));
+    }
     // A mov without REX.W keeps 32 bits of the address: enough only for a static program.
     if (rel.r_type == R_X86_64_GOTPCRELX && s.opts.mode != LinkMode.StaticExec) {
         pass rel.r_offset >= 3u64 && (s.raw_bytes[p - 3i64] & 0F8hexu8) == 048hexu8;
@@ -165,7 +177,7 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
     TlsRelaxKind:relax = TlsRelaxKind.TlsNone;
     if (!(raw plan_tls_reloc(s, sec, ri, t.dynamic, @relax))) { pass false; }
     drop reloc_set_tls_relax(s, sec, ri, relax);
-    uint32:rt = rel.r_type;
+    uint32:rt = raw reloc_base(rel.r_type);
     if (rt == R_X86_64_TLSLD) {
         if (relax == TlsRelaxKind.TlsNone) { drop need_tls_ld_pair(s); }
         pass true;
@@ -252,11 +264,11 @@ func:scan_distance = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputRe
 
 func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fails {
     InputReloc:rel = raw reloc_get(s, sec, ri);
-    uint32:rt = rel.r_type;
-    if (rt == R_X86_64_NONE || (raw reloc_consumed(s, sec, ri))) { pass true; }
-    RelocAccept:accept = raw reloc_classify(rt);
+    if (rel.r_type == R_X86_64_NONE || (raw reloc_consumed(s, sec, ri))) { pass true; }
+    RelocAccept:accept = raw reloc_classify(rel.r_type);
     if (accept == RelocAccept.Reserved) { pass raw bad_reloc(s, sec, ri, REL_RESERVED, ""); }
     if (accept == RelocAccept.Refused) { pass raw bad_reloc(s, sec, ri, REL_UNSUPPORTED, ""); }
+    uint32:rt = raw reloc_base(rel.r_type);
     uint64:width = (raw reloc_width(rt)) =>! uint64;
     if (rel.r_offset > sec.sh_size || width > (sec.sh_size - rel.r_offset)) {
         pass raw bad_reloc(s, sec, ri, REL_BAD_OFFSET, "");
@@ -285,7 +297,7 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
         if (!fits) { pass raw bad_reloc(s, sec, ri, SYM_TLS_MISMATCH, ""); }
     }
     if (is_tls) { pass raw scan_tls(s, m, sec, ri, rel, t); }
-    if (rt == R_X86_64_GOTOFF64 || rt == R_X86_64_GOTPC32 || rt == R_X86_64_GOTPC64) {
+    if (rt == R_X86_64_GOTPC32 || rt == R_X86_64_GOTPC64 || (raw reloc_is_from_got(rt))) {
         s.slot_plan.uses_got_base = true;
     }
 
@@ -293,15 +305,16 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
         rt == R_X86_64_GOTOFF64) {
         pass raw scan_distance(s, m, sec, ri, rel, t);
     }
-    if (rt == R_X86_64_PLT32) {
+    if (rt == R_X86_64_PLT32 || rt == R_X86_64_PLTOFF64) {
         // A call may always go through a stub.
         if (t.dynamic) { drop need(s, t.sym, NEED_PLT); pass true; }
         pass raw scan_distance(s, m, sec, ri, rel, t);
     }
     if (rt == R_X86_64_64) { pass raw scan_word(s, m, sec, ri, rel, t); }
-    if (rt == R_X86_64_GOTPCREL || rt == R_X86_64_GOTPCRELX || rt == R_X86_64_REX_GOTPCRELX) {
-        if (rt != R_X86_64_GOTPCREL && !t.dynamic && !t.undefined && !t.absolute && !t.ifunc &&
-            (raw can_relax_got(s, sec, rel))) {
+    if (raw reloc_is_got_slot(rt)) {
+        if ((rt == R_X86_64_GOTPCRELX || rt == R_X86_64_REX_GOTPCRELX) &&
+            !t.dynamic && !t.undefined && !t.absolute && !t.ifunc &&
+            (s.slot_plan.allow_far_relax || !t.far) && (raw can_relax_got(s, sec, rel))) {
             drop reloc_set_got_relaxed(s, sec, ri);
             pass true;
         }
@@ -318,23 +331,31 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     pass true; // GOTPC32 and GOTPC64 are distances inside the image
 };
 
-// An upper bound for the size of the image, for doc 02 section 2.3. Headers,
-// tables, slots and stubs are far below the 1 MiB it starts with.
-func:image_bound = uint64(Session->:s) never fails {
-    uint64:n = 1048576u64;
+// Whether loads from the GOT may become distances (doc 02 section 2.3). What stands
+// near the code has to stay below 2 GiB, and so has all of the image if they are to
+// reach the large data behind it. Headers, tables, slots and stubs aren't counted, but
+// allowed for with 1 MiB. Should they need more, npkld links again (reloc/gotpcrelx.npk).
+func:allow_relaxing = NIL(Session->:s) never fails {
+    uint64:near = 1048576u64;
+    uint64:large = 0u64;
     for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
-        if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
-            n = n +% sec.sh_size +% sec.sh_addralign;
-        }
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        if (raw is_large_data(sec.sh_flags)) { large = large +% sec.sh_size +% sec.sh_addralign; }
+        else { near = near +% sec.sh_size +% sec.sh_addralign; }
     }
     for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];
-        if (g.def == DefKind.SharedDef && g.def_type == STT_OBJECT) {
-            n = n +% g.def_size +% g.def_align;
-        }
+        if (g.def != DefKind.SharedDef || g.def_type != STT_OBJECT) { continue; }
+        bool:far = g.def_sec.i > 0i64 && (raw is_large_data(s.input_secs[g.def_sec.i - 1i64].sh_flags));
+        if (far) { large = large +% g.def_size +% g.def_align; }
+        else { near = near +% g.def_size +% g.def_align; }
     }
-    pass n;
+    uint64:reach = (raw x86_64_target()).relax_max_img;
+    // With a script nobody knows before layout.
+    s.slot_plan.allow_got_relax = !s.opts.no_relax && (s.script.given || near < reach);
+    s.slot_plan.allow_far_relax = (near +% large) < reach;
+    pass NIL;
 };
 
 // Scan relocations first, first + 1, ... of a section, as far as they lie in
@@ -360,8 +381,7 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
 };
 
 pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
-    s.slot_plan.allow_got_relax = !s.opts.no_relax &&
-                                  (s.script.given || (raw image_bound(s)) < (raw x86_64_target()).relax_max_img);
+    drop allow_relaxing(s);
     bool:ok = true;
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[si];

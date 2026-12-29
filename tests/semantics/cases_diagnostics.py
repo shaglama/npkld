@@ -564,19 +564,20 @@ def scripts_nested_too_deep(t):
 # --- relocations --------------------------------------------------------------
 
 
-@case(differs={"lld": "supports it", "bfd": "supports it"})
-def unsupported_relocation(t):
-    """Large-model relocations are refused by name."""
-    a = t.obj("a.s", ".globl _start\n_start: movabsq $x@GOT, %rcx\n ret\n.data\nx: .long 1\n")
+@case(differs={"bfd": "leaves it out"})
+def relocation_for_the_loader(t):
+    """Relocations that only the loader applies don't belong in objects."""
+    a = t.obj("a.s", ".globl _start\n_start: ret\n.data\nx: .quad 0\n .reloc x, R_X86_64_GLOB_DAT, x\n")
     r = refuses(t, "NPKLD-REL-001", a)
-    expect_in("R_X86_64_GOT64", r.err)
+    if t.npkld:
+        expect_in("R_X86_64_GLOB_DAT", r.err)
 
 
 @case
 def unknown_relocation(t):
     """A relocation type that the ABI doesn't define."""
     a = t.obj("a.c", CALL)
-    types = [(99, "NPKLD-REL-001")]
+    types = [(52, "NPKLD-REL-001")]
     if t.npkld:
         types.append((39, "NPKLD-REL-002"))  # which GNU ld still takes
     for number, code in types:

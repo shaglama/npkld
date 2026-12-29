@@ -229,7 +229,8 @@ func:end_spot = Spot(Session->:s, uint64:vaddr, Spot:start) never fails {
     pass p;
 };
 
-// Where the image's code, its data with contents, and all of it end.
+// Where the image's code, its data with contents, and all of it end. Large data, which
+// stands behind the rest, only counts for the last.
 #[derive(Copy)]
 struct:ImageEnds = {
     uint64:code;
@@ -239,13 +240,18 @@ struct:ImageEnds = {
 
 func:image_ends = ImageEnds(Session->:s, uint64:base) never fails {
     ImageEnds:e = ImageEnds{ code: base, data: base, all: base };
+    uint64:large = ~0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((raw is_large_data(os.sh_flags)) && os.vaddr < large) { large = os.vaddr; }
+    }
     for (int64:i in 0i64...s.phdrs.count) {
         Phdr->:ph = @s.phdrs[i];
         if (ph.p_type != PT_LOAD) { continue; }
         uint64:stop = ph.p_vaddr +% ph.p_memsz;
         if (stop > e.all) { e.all = stop; }
         if ((ph.p_flags & PF_X) != 0u32) { e.code = stop; }
-        if ((ph.p_flags & PF_W) != 0u32) { e.data = ph.p_vaddr +% ph.p_filesz; }
+        if ((ph.p_flags & PF_W) != 0u32 && ph.p_vaddr < large) { e.data = ph.p_vaddr +% ph.p_filesz; }
     }
     pass e;
 };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check every ELF64 constant in src/contracts/elf_raw.npk against /usr/include/elf.h (WP-03)."""
+"""Compare the ELF64 constants of src/contracts/elf_raw.npk with those of /usr/include/elf.h (WP-03)."""
 import re
 import subprocess
 import sys
@@ -19,7 +19,12 @@ SKIP = {
     "ELF64_EHDR_SIZE", "ELF64_PHDR_SIZE", "ELF64_SHDR_SIZE",
     "ELF64_SYM_SIZE", "ELF64_RELA_SIZE", "ELF64_DYN_SIZE",
     "VER_NDX_LOCAL", "VER_NDX_GLOBAL", "VER_NDX_HIDDEN",
+    # Not in glibc's header: the psABI, LLVM, SFrame and the note of systemd define these.
+    "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SHT_GNU_SFRAME", "FDO_NAME",
+    "SHT_LLVM_LINKER_OPTIONS", "SHT_LLVM_ADDRSIG", "SHT_LLVM_DEPENDENT_LIBRARIES", "SHT_LLVM_CALL_GRAPH_PROFILE",
 }
+# Younger than glibc 2.43 (binutils and LLVM have them): compared if the header defines them.
+YOUNG = re.compile(r"R_X86_64_CODE_[456]_\w+")
 
 def parse_npk_val(raw: str) -> int:
     raw = raw.strip()
@@ -45,11 +50,12 @@ assert len(consts) >= 100, f"expected >=100 constants, got {len(consts)}"
 
 c_lines = ["#include <elf.h>", "#include <stdio.h>", "#include <stdint.h>", "int main(void) {", "int bad = 0;"]
 for npk_name, c_name, val in consts:
-    c_lines.append(
+    comparison = (
         f'if ((uint64_t)({c_name}) != (uint64_t){val}ULL) {{ '
         f'fprintf(stderr, "MISMATCH {npk_name}: npk=%llu elf.h=%llu\\n", '
         f'(unsigned long long){val}ULL, (unsigned long long)(uint64_t)({c_name})); bad = 1; }}'
     )
+    c_lines.extend([f"#ifdef {c_name}", comparison, "#endif"] if YOUNG.fullmatch(c_name) else [comparison])
 # Also check struct sizes against Elf64_* types
 c_lines.extend([
     'if (sizeof(Elf64_Ehdr) != 64) bad = 1;',
@@ -68,4 +74,5 @@ with tempfile.TemporaryDirectory(prefix="npkld-elfh-") as td:
     subprocess.run(["gcc", "-Wall", "-Werror", str(c_file), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
-print(f"elf_raw.npk check pass: {len(consts)} constants + 6 Elf64 struct sizes match /usr/include/elf.h")
+young = sum(1 for _, c_name, _ in consts if YOUNG.fullmatch(c_name))
+print(f"elf_raw.npk check pass: {len(consts) - young} constants + 6 Elf64 struct sizes match /usr/include/elf.h")

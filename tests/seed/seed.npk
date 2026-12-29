@@ -137,15 +137,15 @@ func:check_reloc_table = bool() never fails {
     int64:ref = 0i64;
     int64:res = 0i64;
     uint32:t = 0u32;
-    while (t < 43u32) decreases 43u32 - t {
+    while (t < 52u32) decreases 52u32 - t {
         RelocAccept:c = raw reloc_classify(t);
         if (c == RelocAccept.Accepted) { acc = acc + 1i64; }
         else if (c == RelocAccept.Refused) { ref = ref + 1i64; }
         else { res = res + 1i64; }
         t = t + 1u32;
     }
-    if (acc != 27i64 || ref != 14i64 || res != 2i64) { pass false; }
-    if ((raw reloc_classify(43u32)) != RelocAccept.Refused) { pass false; }
+    if (acc != 42i64 || ref != 8i64 || res != 2i64) { pass false; }
+    if ((raw reloc_classify(52u32)) != RelocAccept.Refused) { pass false; }
     pass true;
 };
 

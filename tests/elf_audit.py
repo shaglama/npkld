@@ -855,11 +855,11 @@ def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
 
 FAMILIES = (
     ".text", ".rodata", ".data.rel.ro", ".data", ".bss.rel.ro", ".bss", ".tdata", ".tbss",
-    ".init_array", ".fini_array", ".preinit_array", ".gcc_except_table", ".lrodata", ".ldata", ".lbss",
+    ".init_array", ".fini_array", ".preinit_array", ".gcc_except_table", ".lrodata", ".ldata", ".lbss", ".ltext",
 )
 LINKONCE = {
     "d.rel.ro": ".data.rel.ro", "tb": ".tbss", "td": ".tdata", "t": ".text",
-    "r": ".rodata", "d": ".data", "b": ".bss", "wi": ".debug_info",
+    "r": ".rodata", "d": ".data", "b": ".bss", "lr": ".lrodata", "l": ".ldata", "lb": ".lbss", "wi": ".debug_info",
 }
 NOT_IN_OUTPUT = {
     SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_REL, SHT_GROUP, SHT_SYMTAB_SHNDX,

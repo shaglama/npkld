@@ -6,6 +6,9 @@
 //   1  executable   .init, .plt, .text and other code, .fini
 //   2  RELRO        thread-local data, constructors, .data.rel.ro, .dynamic, .got
 //   3  writable     .data and others, .bss
+// and two more for the data of the medium code model, which may be larger than 2 GiB:
+//   4  read-only    .lrodata
+//   5  writable     .ldata, .lbss
 // layout/sec_group.npk decides which section goes where.
 
 mod:segments;
@@ -351,6 +354,12 @@ func:place_sections = NIL(Session->:s, Load->:ld, uint64:skip) never fails {
     pass NIL;
 };
 
+// What a load permits, by its number above.
+func:load_flags = uint32(int64:kind) pure never fails {
+    if (kind == 0i64 || kind == 4i64) { pass PF_R; }
+    pass PF_R | (is (kind == 1i64) : PF_X : PF_W);
+};
+
 // The runs of output sections with the ranks of each load. Those of a load
 // without contents count as part of the one before.
 func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
@@ -358,7 +367,7 @@ func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
     List<Load>:loads = raw list_init::<Load>(4i64);
     drop list_push(@loads, raw new_load(0i64, PF_R, page));
     int64:i = 0i64;
-    for (int64:kind in 0i64...4i64) {
+    for (int64:kind in 0i64...6i64) {
         int64:first = i;
         uint64:size = 0u64;
         while (i < s.out_secs.count) decreases s.out_secs.count - i {
@@ -368,9 +377,8 @@ func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
             i = i + 1i64;
         }
         if (kind > 0i64 && size > 0u64) {
-            uint32:flags = is (kind == 1i64) : (PF_R | PF_X) : (PF_R | PF_W);
             if (kind == 2i64 && s.opts.relro) { (<-relro) = loads.count; }
-            drop list_push(@loads, raw new_load(first, flags, page));
+            drop list_push(@loads, raw new_load(first, raw load_flags(kind), page));
         }
         loads[loads.count - 1i64].stop = i;
     }
@@ -440,9 +448,7 @@ pub func:place_unloaded = NIL(Session->:s, uint64:at) never fails {
 // --- symbols -----------------------------------------------------------------
 
 func:symbol_value = uint64(Session->:s, Symbol->:g) never fails {
-    if (g.needs_copy) {
-        pass (raw made_vaddr(s, is (g.copy_in_relro) : Made.CopyRelro : Made.CopyBss)) +% g.copy_offset;
-    }
+    if (g.needs_copy) { pass raw input_vaddr(s, g.copy_sec, g.copy_offset); }
     if (g.def == DefKind.None || g.def == DefKind.SharedDef) { pass 0u64; }
     if (g.def_sec.i > 0i64) { pass raw input_vaddr(s, g.def_sec, g.def_value); }
     pass g.def_value;

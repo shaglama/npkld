@@ -140,8 +140,8 @@ func:report_orphans = NIL(Session->:s) never fails {
 // or a new one. Returned by output section.
 func:orphan_sections = List<SortItem>(Session->:s) never fails {
     List<SortItem>:items = raw list_init::<SortItem>(16i64);
-    StrId:bss = raw intern_str(s, ".bss");
     StrId:common = raw intern_str(s, "COMMON");
+    StrId:large_common = raw intern_str(s, "LARGE_COMMON");
     List<int64>:named = raw list_init::<int64>(s.strings.len + 1i64); // by name: in Script.out_secs, or -1
     for (int64:i in 0i64...s.strings.len) { drop list_push(@named, NONE); }
     int64:k = s.script.out_secs.count;
@@ -153,7 +153,7 @@ func:orphan_sections = List<SortItem>(Session->:s) never fails {
     for (int64:i in 0i64...s.input_secs.len) {
         if (!(raw is_orphan(s, i)) || s.input_secs[i].body == SecBody.Records) { continue; }
         StrId:name = s.input_secs[i].name;
-        if (name.i == common.i) { name = bss; }
+        if (name.i == common.i || name.i == large_common.i) { name = raw home_of_commons(s, s.input_secs[i].sh_flags); }
         if (named[name.i] == NONE) {
             int64:made = raw add_orphan(s, name);
             named[name.i] = made;
@@ -289,11 +289,12 @@ func:check_contents = bool(Session->:s) never fails {
 // --- the place of an orphan --------------------------------------------------
 
 #[derive(Copy)]
-enum:Class = { ReadOnly; Code; TlsData; TlsZeros; Data; Zeros; Unloaded; };
+enum:Class = { ReadOnly; Code; TlsData; TlsZeros; Data; Zeros; Large; Unloaded; };
 
 func:class_of = Class(OutSec->:os) never fails {
     bool:zeros = os.sh_type == SHT_NOBITS;
     if ((os.sh_flags & SHF_ALLOC) == 0u64) { pass Class.Unloaded; }
+    if (raw is_large_data(os.sh_flags)) { pass Class.Large; }
     if ((os.sh_flags & SHF_TLS) != 0u64) { pass is (zeros) : Class.TlsZeros : Class.TlsData; }
     if (zeros) { pass Class.Zeros; }
     if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { pass Class.Code; }
@@ -311,13 +312,14 @@ struct:Anchors = {
     int64:data;
     int64:zeros;
     int64:contents;      // of any class with contents
+    int64:near;          // of any class but large data
     int64:loaded;
     int64:output;        // any output section at all
 };
 
 func:find_anchors = Anchors(Session->:s) never fails {
     Anchors:a = Anchors{ read_only: NONE, code: NONE, tls_data: NONE, first_tls_zeros: NONE, tls_zeros: NONE,
-                         data: NONE, zeros: NONE, contents: NONE, loaded: NONE, output: NONE };
+                         data: NONE, zeros: NONE, contents: NONE, near: NONE, loaded: NONE, output: NONE };
     for (int64:i in 0i64...s.script.stmts.count) {
         int64:k = s.script.stmts[i].out;
         if (k == NONE) { continue; }
@@ -327,6 +329,8 @@ func:find_anchors = Anchors(Session->:s) never fails {
         Class:c = raw class_of(@s.out_secs[id.i - 1i64]);
         if (c == Class.Unloaded) { continue; }
         a.loaded = i;
+        if (c == Class.Large) { continue; } // nothing else may stand behind it
+        a.near = i;
         if (c == Class.ReadOnly) { a.read_only = i; }
         else if (c == Class.Code) { a.code = i; }
         else if (c == Class.TlsData) { a.tls_data = i; }
@@ -351,14 +355,14 @@ func:orphan_position = int64(Session->:s, Anchors->:a, Class:c) never fails {
     if (c == Class.Unloaded) { pass n; }
     if (c == Class.TlsData && a.tls_data == NONE && a.first_tls_zeros != NONE) { pass a.first_tls_zeros; }
     int64:after = a.loaded;
-    if (c == Class.ReadOnly) { after = raw first_of(a.read_only, raw first_of(a.code, a.loaded)); }
-    else if (c == Class.Code) { after = raw first_of(a.code, raw first_of(a.read_only, a.loaded)); }
+    if (c == Class.ReadOnly) { after = raw first_of(a.read_only, raw first_of(a.code, a.near)); }
+    else if (c == Class.Code) { after = raw first_of(a.code, raw first_of(a.read_only, a.near)); }
     else if (c == Class.TlsData) { after = raw first_of(a.tls_data, raw first_of(a.data, a.contents)); }
     else if (c == Class.TlsZeros) {
         after = raw first_of(a.tls_zeros, raw first_of(a.tls_data, raw first_of(a.data, a.contents)));
     }
     else if (c == Class.Data) { after = raw first_of(a.data, a.contents); }
-    else if (c == Class.Zeros) { after = raw first_of(a.zeros, a.loaded); }
+    else if (c == Class.Zeros) { after = raw first_of(a.zeros, a.near); }
     if (after == NONE || after == a.output) { pass n; } // nothing but assignments behind it
     int64:at = after + 1i64;
     while (at < n) decreases n - at {

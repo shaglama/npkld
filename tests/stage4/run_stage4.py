@@ -491,15 +491,15 @@ int dso_tls_check(int tid) {
 def test_at20(td: pathlib.Path):
     d = td / "at20"
     d.mkdir()
-    # 1. All 14 refused + 2 reserved (39, 40) + >42 (43) relocation types refused by name!
-    refused_types = [3, 5, 6, 7, 8, 16, 18, 27, 28, 30, 31, 36, 37, 38]
+    # 1. All 8 refused + 2 reserved (39, 40) + >51 (52) relocation types refused by name!
+    refused_types = [5, 6, 7, 8, 16, 36, 37, 38]
     reserved_types = [39, 40]
     for rt in refused_types:
         obj = d / f"ref_{rt}.o"
         make_synthetic_rel_obj(obj, b"\x00" * 16, [(0, 1, rt, 0)], [("_start", 1, 2, 1, 0, 16)])
         r = run_cmd([NPKLD, "-static", "-o", str(d / f"out_ref_{rt}"), str(obj)])
         assert r.returncode == 1 and "NPKLD-REL-001" in r.stderr, f"type {rt} should fail NPKLD-REL-001, got rc={r.returncode} err={r.stderr!r}"
-    for rt in reserved_types + [43, 99]:
+    for rt in reserved_types + [52, 99]:
         obj = d / f"res_{rt}.o"
         make_synthetic_rel_obj(obj, b"\x00" * 16, [(0, 1, rt, 0)], [("_start", 1, 2, 1, 0, 16)])
         r = run_cmd([NPKLD, "-static", "-o", str(d / f"out_res_{rt}"), str(obj)])
@@ -540,11 +540,12 @@ def test_at20(td: pathlib.Path):
         r = run_cmd([NPKLD, "-static", "-o", str(d / f"pclim_{nm}"), str(obj)])
         assert r.returncode == 1 and "NPKLD-REL-004" in r.stderr, f"{nm} overflow failed: {r.stderr}"
 
-    # SIZE32, SIZE64, GOTOFF64, GOTPC32, GOTPC64 acceptance check
+    # SIZE32, SIZE64, and all that count from the GOT or lead to a slot
     obj_misc = d / "misc_relocs.o"
     make_synthetic_rel_obj(
-        obj_misc, b"\x00" * 64,
-        [(0, 1, 32, 0), (8, 1, 33, 4), (16, 1, 25, 0), (24, 1, 26, 0), (32, 1, 29, 0), (40, 1, 24, 0)],
+        obj_misc, b"\x00" * 96,
+        [(0, 1, 32, 0), (8, 1, 33, 4), (16, 1, 25, 0), (24, 1, 26, 0), (32, 1, 29, 0), (40, 1, 24, 0),
+         (48, 1, 3, 1), (56, 1, 27, 2), (64, 1, 28, 3), (72, 1, 30, 4), (80, 1, 31, 5)],
         [("_start", 1, 2, 1, 0, 0x40)],
     )
     r = run_cmd([NPKLD, "-static", "-o", str(d / "misc_relocs"), str(obj_misc)])
@@ -553,6 +554,12 @@ def test_at20(td: pathlib.Path):
     fo_t = efm.section_by_name(".text")["sh_offset"]
     assert struct.unpack_from("<I", efm.data, fo_t + 0)[0] == 0x40  # SIZE32
     assert struct.unpack_from("<Q", efm.data, fo_t + 8)[0] == 0x44  # SIZE64 (+4)
+    start, slot, got = (efm.section_by_name(n)["sh_addr"] for n in (".text", ".got", ".got.plt"))
+    for at, form, want in ((16, "<q", start - got), (24, "<i", got - start - 24), (32, "<q", got - start - 32),
+                           (40, "<q", -40), (48, "<i", slot - got + 1), (56, "<q", slot - got + 2),
+                           (64, "<q", slot - start - 64 + 3), (72, "<q", slot - got + 4), (80, "<q", start - got + 5)):
+        found = struct.unpack_from(form, efm.data, fo_t + at)[0]
+        assert found == want, f"misc relocation at {at}: {found:#x}, not {want:#x}"
 
     # 3. All 3 GOTPCRELX relaxations (mov->lea, call*->67 E8, jmp*->E9+90) + non-relax reasons!
     (d / "gpx.s").write_text(r'''
@@ -607,7 +614,7 @@ no_rel_weak:
     r_tr = run_cmd([NPKLD, "-pie", "-o", str(d / "tr_out"), str(obj_txt)])
     assert r_tr.returncode == 1 and "NPKLD-REL-003" in r_tr.stderr, f"expected NPKLD-REL-003, got {r_tr.stderr}"
 
-    print("AT-20 pass: 27 accepted relocs + exact range limits/overflows + 14 refused/2 reserved/>42 + 3 GOTPCRELX relaxations & non-relax cases + -z text")
+    print("AT-20 pass: 42 accepted relocs + exact range limits/overflows + 8 refused/2 reserved/>51 + 3 GOTPCRELX relaxations & non-relax cases + -z text")
 
 
 def test_at22(td: pathlib.Path):

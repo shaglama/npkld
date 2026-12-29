@@ -230,7 +230,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_NEEDS_PIC)       { pass "relocation needs a value that only the loader knows"; }
     if (code == REL_BAD_OFFSET)      { pass "relocation offset out of section bounds"; }
     if (code == REL_BAD_SYM)         { pass "relocation references invalid symbol index"; }
-    if (code == REL_RELAX_DEFECT)    { pass "relaxed instruction target out of range"; }
+    if (code == REL_RELAX_DEFECT)    { pass "shortened load isn't the instruction it was"; }
     if (code == REL_DISCARDED)       { pass "relocation refers to a symbol in a discarded section"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
     if (code == TLS_TPOFF_IN_DSO)    { pass "a shared library cannot use the local-exec TLS model"; }

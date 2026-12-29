@@ -181,9 +181,7 @@ pub func:section_number = uint32(Session->:s, SecId:id) never fails {
 };
 
 func:def_shndx_out = uint32(Session->:s, Symbol->:g) never fails {
-    if (g.needs_copy) {
-        pass (raw made_out(s, is (g.copy_in_relro) : Made.CopyRelro : Made.CopyBss)).i =>! uint32;
-    }
+    if (g.needs_copy) { pass raw section_number(s, g.copy_sec); }
     if (g.is_synth) { pass g.def_shndx; }
     pass raw section_number(s, g.def_sec);
 };

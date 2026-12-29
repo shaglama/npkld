@@ -147,6 +147,13 @@ pub func:str_starts = bool(string:s, string:prefix) pure never fails {
     pass true;
 };
 
+// True for the name `family` itself, and for `family` followed by a period.
+pub func:in_family = bool(string:name, string:family) pure never fails {
+    if (!(raw str_starts(name, family))) { pass false; }
+    if (name.len == family.len) { pass true; }
+    pass name.ptr[family.len] == 46u8;
+};
+
 pub func:str_copy = string(string:s) never fails {
     pass string_concat(s, "");
 };

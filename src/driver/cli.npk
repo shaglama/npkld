@@ -164,8 +164,8 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "separate-code")) { s.opts.own_pages = OwnPages.OwnPagesCode; pass Applied.Yes; }
     if (raw str_eq(a, "separate-loadable-segments")) { s.opts.own_pages = OwnPages.OwnPagesAll; pass Applied.Yes; }
     if (raw str_eq(a, "noseparate-code")) { s.opts.own_pages = OwnPages.OwnPagesNone; pass Applied.Yes; }
-    // .rela.dyn is always sorted, and text never relocated.
-    if (raw one_of("text combreloc nocombreloc", a)) { pass Applied.Yes; }
+    // .rela.dyn is always sorted, text never relocated, and .lrodata always behind .bss.
+    if (raw one_of("text combreloc nocombreloc lrodata-after-bss", a)) { pass Applied.Yes; }
     // Newer features of GNU ld that aren't here, turned off.
     if (raw one_of("sectionheader nomark-plt nomemory-seal nounique-symbol", a) ||
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {

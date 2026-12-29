@@ -19,13 +19,6 @@ use "./relr.npk".*;
 
 // --- names -------------------------------------------------------------------
 
-// True for the name `family` itself, and for `family` followed by a period.
-func:in_family = bool(string:name, string:family) pure never fails {
-    if (!(raw str_starts(name, family))) { pass false; }
-    if (name.len == family.len) { pass true; }
-    pass name.ptr[family.len] == 46u8;
-};
-
 // Old compilers' COMDAT sections: .gnu.linkonce.t.NAME is code, and so on.
 func:linkonce_family = string(string:name) pure never fails {
     if (raw str_starts(name, ".gnu.linkonce.d.rel.ro.")) { pass ".data.rel.ro"; }
@@ -35,6 +28,9 @@ func:linkonce_family = string(string:name) pure never fails {
     if (raw str_starts(name, ".gnu.linkonce.r.")) { pass ".rodata"; }
     if (raw str_starts(name, ".gnu.linkonce.d.")) { pass ".data"; }
     if (raw str_starts(name, ".gnu.linkonce.b.")) { pass ".bss"; }
+    if (raw str_starts(name, ".gnu.linkonce.lr.")) { pass ".lrodata"; }
+    if (raw str_starts(name, ".gnu.linkonce.l.")) { pass ".ldata"; }
+    if (raw str_starts(name, ".gnu.linkonce.lb.")) { pass ".lbss"; }
     if (raw str_starts(name, ".gnu.linkonce.wi.")) { pass ".debug_info"; }
     pass "";
 };
@@ -66,6 +62,7 @@ pub func:family_of = string(string:name) pure never fails {
         if (raw in_family(name, ".lrodata")) { pass ".lrodata"; }
         if (raw in_family(name, ".ldata")) { pass ".ldata"; }
         if (raw in_family(name, ".lbss")) { pass ".lbss"; }
+        if (raw in_family(name, ".ltext")) { pass ".ltext"; }
     } else if (c == 103u8) { // 'g'
         if (raw in_family(name, ".gcc_except_table")) { pass ".gcc_except_table"; }
         if (raw str_starts(name, ".gnu.linkonce.")) { pass raw linkonce_family(name); }
@@ -77,8 +74,13 @@ func:is_common = bool(InputSec->:sec) never fails {
     pass sec.shndx == 0i64 && sec.file.i > 0i64;
 };
 
+// Where common symbols go.
+pub func:home_of_commons = StrId(Session->:s, uint64:sh_flags) never fails {
+    pass raw intern_str(s, is (raw is_large_data(sh_flags)) : ".lbss" : ".bss");
+};
+
 func:standard_name = StrId(Session->:s, InputSec->:sec) never fails {
-    if (raw is_common(sec)) { pass raw intern_str(s, ".bss"); }
+    if (raw is_common(sec)) { pass raw home_of_commons(s, sec.sh_flags); }
     string:family = raw family_of(raw str_text(s, sec.name));
     if (family.len == 0i64) { pass sec.name; }
     pass raw intern_str(s, family);
@@ -170,12 +172,13 @@ func:enter_name = NIL(Session->:s, OutSecId:id) never fails {
 };
 
 // The output section for a name and flags. Loaded and other sections can't
-// share one, and neither can thread-local and other ones.
+// share one, and neither can thread-local and other ones, or large and other data.
 func:out_sec_for = OutSecId(Session->:s, StrId:name, uint64:flags) never fails {
-    uint64:kind = flags & (SHF_ALLOC | SHF_TLS);
+    uint64:kinds = SHF_ALLOC | SHF_TLS | SHF_X86_64_LARGE;
+    uint64:kind = flags & kinds;
     OutSecId:at = s.strings[name.i].out;
     while (at.i > 0i64) unbounded {
-        if ((s.out_secs[at.i - 1i64].sh_flags & (SHF_ALLOC | SHF_TLS)) == kind) { pass at; }
+        if ((s.out_secs[at.i - 1i64].sh_flags & kinds) == kind) { pass at; }
         at = s.out_secs[at.i - 1i64].same_name;
     }
     at = raw add_out_sec(s, name);
@@ -192,7 +195,7 @@ pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
     uint32:sh_type = is (sec.sh_type == SHT_X86_64_UNWIND) : SHT_PROGBITS : sec.sh_type;
     uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK);
     if ((sec.sh_flags & SHF_ALLOC) != 0u64) {
-        fl = fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS));
+        fl = fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS | SHF_X86_64_LARGE));
     }
     if (os.member_count == 0i64) {
         os.sh_type = sh_type;
@@ -255,7 +258,9 @@ pub func:choose_pool = bool(Session->:s, int64:si) never fails {
 pub fixed int64:RANK_CODE     = 100i64; // the second load, which is executable
 pub fixed int64:RANK_RELRO    = 200i64; // the third, read-only after start
 pub fixed int64:RANK_DATA     = 300i64; // the fourth, writable
-pub fixed int64:RANK_UNLOADED = 400i64;
+pub fixed int64:RANK_LARGE_CONSTANTS = 400i64; // the fifth and the sixth, for data that code
+pub fixed int64:RANK_LARGE_DATA      = 500i64; // doesn't expect to be near
+pub fixed int64:RANK_UNLOADED = 600i64;
 
 func:rank_read_only = int64(string:name, uint32:sh_type) pure never fails {
     if (raw str_eq(name, ".interp")) { pass 0i64; }
@@ -286,6 +291,7 @@ func:rank_code = int64(string:name) pure never fails {
     if (raw str_eq(name, ".iplt")) { pass 3i64; }
     if (raw str_eq(name, ".text")) { pass 4i64; }
     if (raw str_eq(name, ".fini")) { pass 6i64; }
+    if (raw str_eq(name, ".ltext")) { pass 7i64; }
     pass 5i64;
 };
 
@@ -311,6 +317,10 @@ pub func:rank_of = int64(Session->:s, OutSec->:os) never fails {
     string:name = raw str_text(s, os.name);
     bool:nobits = (os.sh_type == SHT_NOBITS);
     if ((os.sh_flags & SHF_TLS) != 0u64) { pass RANK_RELRO + (is (nobits) : 1i64 : 0i64); }
+    if (raw is_large_data(os.sh_flags)) {
+        if ((os.sh_flags & SHF_WRITE) == 0u64) { pass RANK_LARGE_CONSTANTS; }
+        pass RANK_LARGE_DATA + (is (nobits) : 1i64 : 0i64);
+    }
     if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { pass RANK_CODE + (raw rank_code(name)); }
     if ((os.sh_flags & SHF_WRITE) != 0u64) { pass raw rank_writable(name, nobits, s.opts.bind_now); }
     pass raw rank_read_only(name, os.sh_type);

@@ -67,6 +67,10 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .data : { *(.data .data.*) }\n");
     t = string_concat(t, "  PROVIDE(_edata = .); PROVIDE(edata = .); PROVIDE(__bss_start = .);\n");
     t = string_concat(t, "  .bss : { *(.bss .bss.*) *(COMMON) }\n");
+    t = string_concat(t, "  .lbss : { *(.lbss .lbss.*) *(LARGE_COMMON) }\n");
+    string:apart = is (page.len > 0i64) : "ALIGN(CONSTANT(MAXPAGESIZE)) " : "";
+    t = string_concat(t, string_concat("  .lrodata ", string_concat(apart, ": { *(.lrodata .lrodata.*) }\n")));
+    t = string_concat(t, string_concat("  .ldata ", string_concat(apart, ": { *(.ldata .ldata.*) }\n")));
     t = string_concat(t, "  PROVIDE(_end = .); PROVIDE(end = .);\n}\n");
     pass t;
 };

@@ -81,7 +81,7 @@ def main():
             else:
                 print(f"[PASS] {c.topic}/{c.name}")
     if args.linker == "npkld" and not args.words:
-        unseen = harness.catalog_codes() - harness.SEEN_CODES - set(harness.UNREACHABLE_CODES)
+        unseen = harness.catalog_codes() - harness.SEEN_CODES
         if unseen:
             failed += 1
             print(f"[FAIL] no case raised {', '.join(sorted(unseen))}")

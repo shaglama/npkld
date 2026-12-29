@@ -26,8 +26,6 @@ LINKERS = {
 }
 # The diagnostic codes that came up, for the check that every one has a case.
 SEEN_CODES = set()
-# Codes that no input can raise.
-UNREACHABLE_CODES = {"NPKLD-REL-008": "npkld would have to be wrong"}
 NOTE_STACK = '\n.section .note.GNU-stack,"",@progbits\n'
 
 SHT_SYMTAB, SHT_DYNSYM = 2, 11

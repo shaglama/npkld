@@ -164,7 +164,7 @@ The details begin with the number of the line.
 | `NPKLD-REL-005` | Error | relocation needs a value that only the loader knows | Compile with `-fPIC`, or `-fPIE` for a program, or link with `-no-pie`. |
 | `NPKLD-REL-006` | Error | relocation offset out of section bounds | The object is damaged. |
 | `NPKLD-REL-007` | Error | relocation references invalid symbol index | The object is damaged. |
-| `NPKLD-REL-008` | Fatal | shortened load isn't the instruction it was | No input can lead to this; it would be a bug in npkld. |
+| `NPKLD-REL-008` | Error | another relocation changes the instruction that loads an address | npkld was about to shorten the instruction. The object is damaged, or changes its own code on purpose; then link with `--no-relax`. |
 | `NPKLD-REL-009` | Error | relocation refers to a symbol in a discarded section | A linker script put it into `/DISCARD/`, or it is in a group of which another file's copy was kept. |
 | `NPKLD-REL-010` | Error | a function that checks its stack calls one that doesn't, and can't be made to ask for more | The caller was compiled with `-fsplit-stack`, or by Nitpick, and what it calls was not. The message says what is in the way: `__morestack_non_split` isn't defined, or the caller doesn't begin like the functions of GCC, Clang and Nitpick. |
 | `NPKLD-REL-011` | Error | functions that check their stack and others can't be in one object | With `-r`, code compiled with `-fsplit-stack` is joined with code that wasn't. Nobody could tell them apart later. Join each kind on its own. |

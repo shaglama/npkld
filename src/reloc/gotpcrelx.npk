@@ -22,11 +22,6 @@ use "../input/reloc_view.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
 
-func:relax_defect = bool(Session->:s, InputSec->:sec, int64:ri, string:what) never fails {
-    discard(raw diag_record(s, REL_RELAX_DEFECT, what, raw reloc_place(s, sec, ri)));
-    pass false;
-};
-
 // Put the address into the instruction, as 32 bits with a sign. The register was the first
 // of two operands, and is the only one now: in ModR/M from `reg` to `rm`, and in the prefix
 // from R to B.
@@ -83,5 +78,7 @@ pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:r
         drop patch_u8(img, dst + 3i64, 090hexu8);
         pass true;
     }
-    pass raw relax_defect(s, sec, ri, "unexpected instruction");
+    // Another relocation has just written over it.
+    discard(raw diag_record(s, REL_SPOILED_LOAD, raw reloc_name(r_type), raw reloc_place(s, sec, ri)));
+    pass false;
 };

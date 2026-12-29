@@ -644,6 +644,21 @@ x: .long 1
     refuses(t, "NPKLD-TLS-002", a, t.obj("g.c", "void *__tls_get_addr(void *p) { return p; }"))
 
 
+@case(differs={"lld": "goes by what is left of it", "bfd": "doesn't look"})
+def load_that_another_relocation_changes(t):
+    """An instruction that should be shortened, and isn't the same any more when its turn comes."""
+    a = t.obj("a.s", """.globl _start, var, opcode
+.set opcode, 0x12
+_start: .reloc .+1, R_X86_64_8, opcode
+ movq var@GOTPCREL(%rip), %rax
+ ret
+.data
+var: .quad 1
+""")
+    refuses(t, "NPKLD-REL-008", a)
+    t.ld("out", a, "--no-relax")
+
+
 # --- layout -------------------------------------------------------------------
 
 

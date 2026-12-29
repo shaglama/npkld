@@ -167,7 +167,7 @@ For 41, 42 and 43 with addend −4, and only if the instruction is one of these:
 
 In the last two rows the instruction holds the address itself, so they are only for a program at a fixed address. The register goes from ModR/M's `reg` to its `rm`, and in the prefix from R to B. With 42 there must be a REX byte for that.
 
-The bytes read must lie in the section, and the ModR/M byte is checked. The symbol must be defined in the image, not preemptible, not an IFUNC, not absolute and not an undefined weak one. In any other case the load and its slot stay.
+The bytes read must lie in the section, and the ModR/M byte is checked. The symbol must be defined in the image, not preemptible, not an IFUNC, not absolute and not an undefined weak one. In any other case the load and its slot stay. If the instruction isn't one of these any more when its turn comes, another relocation has written over it (`NPKLD-REL-008`).
 
 **When it's decided.** Slots change sizes, and sizes change addresses. So it's decided once, before layout, by sums that need no addresses. The sizes and alignments of all loaded sections, and of the objects that a library's copies need, with 1 MiB for headers, tables, slots and stubs:
 

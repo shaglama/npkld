@@ -253,6 +253,45 @@ def exceptions_in_far_code(t):
             t.prints(t.link(f"p_{name}", *objs, kind, cc="g++"), "gone\ngone\ncaught one\n101 one")
 
 
+@case(differs={"lld": "keeps the slot for operations without a prefix"})
+def operations_hold_addresses(t):
+    """In a program at a fixed address, an operation with a slot of the GOT takes the address instead."""
+    operations = ("add", "or", "adc", "sbb", "and", "sub", "xor", "cmp", "test")
+    registers = ("rax", "rbx", "rdi", "rbp", "r8", "r12", "r13", "r15", "ecx", "r9d")
+    # Each function does the operation on its argument with the carry flag set, and returns the
+    # register and the flags. Its twin has the address in a variable.
+    def function(name, operation, register, operand):
+        wide = register if register[0] != "e" and register[-1] != "d" else {"ecx": "rcx", "r9d": "r9"}[register]
+        operands = f"%{register}, {operand}" if operation == "test" else f"{operand}, %{register}"
+        return f"""
+            .globl {name}
+            {name}: push %rbx\n push %rbp\n push %r12\n push %r13\n push %r15
+            mov %rdi, %{wide}\n stc
+            {operation} {operands}
+            pushfq\n mov %{wide}, %rax\n pop %rdx\n and $0x8c5, %edx
+            pop %r15\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n ret\n"""
+    names = [(f"{o}_{r}", o, r) for o in operations for r in registers]
+    a = t.obj("a.s", ".text\n" + "".join(function(f"slot_{n}", o, r, "there@GOTPCREL(%rip)") +
+                                         function(f"plain_{n}", o, r, "address(%rip)") for n, o, r in names)
+                     + ".data\n address: .quad there\n .globl there\n there: .quad 1\n")
+    declare = "".join(f"struct pair slot_{n}(long), plain_{n}(long);\n" for n, _, _ in names)
+    main = """
+        #include <stdio.h>
+        struct pair { long value, flags; }; extern long there;
+        #define TRY(n) for (int i = 0; i < 7; i++) { struct pair x = slot_##n(in[i]), y = plain_##n(in[i]);\\
+            if (x.value != y.value || x.flags != y.flags) printf("%s of %lx: %lx %lx, not %lx %lx\\n", #n, in[i], \\
+                                                                 x.value, x.flags, y.value, y.flags); }
+        """ + declare + """
+        int main(void){ long at = (long)&there, in[] = {0, 1, -1, at, at - 1, at + 1, 1L << 63};
+        """ + "".join(f"TRY({n})" for n, _, _ in names) + " return 0; }"
+    for flag, code in (("-static", "-fno-pie"), ("-no-pie", "-fno-pie"), ("-pie", "-fPIE")):
+        t.prints(t.link("p" + flag, t.obj(f"m{flag}.c", main, code), a, flag), "")
+    # What stands above 2 GiB doesn't fit into an instruction.
+    far = "-Ttext-segment=0x200000000" if t.linker == "bfd" else "--image-base=0x200000000"
+    for args, slots in (([], False), (["--no-relax"], True), ([far], True), (["-pie"], True)):
+        expect(".got" in t.elf(t.ld("q", a, "-e", "there", *args)).section_names(), slots, f"a slot is left with {args}")
+
+
 @case(differs={"lld": "doesn't know GOTPCRELX with a prefix of six bytes"})
 def instructions_of_apx(t):
     """Instructions with the longer prefixes of APX find variables, shared and thread-local ones."""
@@ -282,12 +321,12 @@ def instructions_of_apx(t):
         62 fc fc 0c 81 c1 f8 ff ff ff
         d5 19 c7 c7 f8 ff ff ff
         66 90""".split()), "thread-local variables of the program")
+    value = elf.sym("value")["value"]
+    expect(text[8:16], bytes.fromhex("d51881c1") + value.to_bytes(4, "little"), "the addition that holds the address")
     if t.npkld:  # GNU ld makes constants of these
-        value, got = elf.sym("value")["value"], elf.section(".got")["sh_addr"]
-        load, *slots = (start + stop + int.from_bytes(text[stop - 4:stop], "little", signed=True) for stop in (8, 16, 26))
+        load, slot = (start + stop + int.from_bytes(text[stop - 4:stop], "little", signed=True) for stop in (8, 26))
         expect((text[:3].hex(), load), ("d5488d", value), "the load that became an address")
-        for slot in slots:
-            expect(int.from_bytes(elf.content(".got")[slot - got:][:8], "little"), value, "slot")
+        expect((slot, elf.content(".got")), (elf.section(".got")["sh_addr"], value.to_bytes(8, "little")), "the slot")
 
     t.obj("lib.c", "__thread int before, theirs;", "-fPIC")
     t.link("libtls.so", "lib.o", "-shared")

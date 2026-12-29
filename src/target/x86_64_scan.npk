@@ -145,8 +145,9 @@ func:fix_address = bool(Session->:s, InputSec->:sec, int64:ri, SymId:sid) never 
     pass true;
 };
 
-// True if the load at relocation `rel` can become an address computation or a
-// direct branch (doc 02 section 2.3).
+// True if the instruction at relocation `rel` can do without the slot (doc 02 section
+// 2.3): a load can become an address computation, a call or a jump a direct one, and an
+// operation can hold the address itself.
 func:can_relax_got = bool(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
     if (!s.slot_plan.allow_got_relax || (sec.sh_flags & SHF_EXECINSTR) == 0u64) { pass false; }
     if (rel.r_addend != (0i64 - 4i64) || rel.r_offset < 2u64) { pass false; }
@@ -154,16 +155,17 @@ func:can_relax_got = bool(Session->:s, InputSec->:sec, InputReloc:rel) never fai
     uint8:op = s.raw_bytes[p - 2i64];
     uint8:mrm = s.raw_bytes[p - 1i64];
     if (op == 0FFhexu8) { pass (mrm == 015hexu8 || mrm == 025hexu8) && rel.r_type <= R_X86_64_REX_GOTPCRELX; }
-    if (op != 08Bhexu8 || (mrm & 0C7hexu8) != 05hexu8) { pass false; }
+    if ((mrm & 0C7hexu8) != 05hexu8) { pass false; }
     if (rel.r_type > R_X86_64_REX_GOTPCRELX) {
-        pass rel.r_type == R_X86_64_CODE_4_GOTPCRELX && rel.r_offset >= 4u64 &&
-             (raw is_wide_rex2(s.raw_bytes, p - 4i64));
+        if (rel.r_type != R_X86_64_CODE_4_GOTPCRELX || rel.r_offset < 4u64) { pass false; }
+        if (!(raw is_wide_rex2(s.raw_bytes, p - 4i64))) { pass false; }
     }
-    // A mov without REX.W keeps 32 bits of the address: enough only for a static program.
-    if (rel.r_type == R_X86_64_GOTPCRELX && s.opts.mode != LinkMode.StaticExec) {
-        pass rel.r_offset >= 3u64 && (s.raw_bytes[p - 3i64] & 0F8hexu8) == 048hexu8;
-    }
-    pass true;
+    if (op == 08Bhexu8) { pass true; }
+    // add, or, adc, sbb, and, sub, xor, cmp; test
+    if (!s.slot_plan.allow_got_operand || ((op & 0C7hexu8) != 003hexu8 && op != 085hexu8)) { pass false; }
+    // Its prefix changes too, so there must be the one that goes with the type.
+    if (rel.r_type != R_X86_64_REX_GOTPCRELX) { pass true; }
+    pass rel.r_offset >= 3u64 && (s.raw_bytes[p - 3i64] & 0F0hexu8) == 040hexu8;
 };
 
 func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:rel, Target:t) never fails {
@@ -348,6 +350,10 @@ func:allow_relaxing = NIL(Session->:s) never fails {
     // With a script nobody knows before layout.
     s.slot_plan.allow_got_relax = !s.opts.no_relax && (s.script.given || near < reach);
     s.slot_plan.allow_far_relax = (near +% large) < reach;
+    // Below 2 GiB an instruction can hold an address, if the program stays where it was linked.
+    uint64:base = raw image_base(s);
+    s.slot_plan.allow_got_operand = s.slot_plan.allow_got_relax && !(raw link_mode_is_pic(s.opts.mode)) &&
+                                    (s.script.given || (base < reach && (base +% near) < reach));
     pass NIL;
 };
 

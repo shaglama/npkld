@@ -393,11 +393,6 @@ func:find_loads = List<Load>(Session->:s, int64->:relro) never fails {
     pass move(loads);
 };
 
-func:image_base = uint64(Session->:s) never fails {
-    if (s.opts.has_image_base) { pass s.opts.image_base; }
-    pass raw target_base_vaddr(raw x86_64_target(), s.opts.mode);
-};
-
 func:place_loads = NIL(Session->:s, List<Load>->:loads, int64:relro) never fails {
     uint64:page = raw page_size(s);
     for (int64:k in 0i64...loads.count) {

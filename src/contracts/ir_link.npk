@@ -295,6 +295,7 @@ pub struct:DynReloc = {
 pub struct:SlotPlan = {
     bool:allow_got_relax;
     bool:allow_far_relax;  // even if the target is among the large data
+    bool:allow_got_operand; // an instruction may hold an address instead of a slot's
     bool:uses_got_base;    // something counts from the start of the GOT
     GotSlotId:tls_ld_slot; // the module's own TLS pair, or NO_GOT_SLOT
     SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM

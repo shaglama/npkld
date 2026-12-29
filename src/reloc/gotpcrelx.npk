@@ -1,7 +1,11 @@
 // Relaxed GOT loads (plan doc 02 section 2.3 & WP-31):
-//   [prefix] 8B /r mov  slot(%rip), %reg -> 8D /r  lea sym(%rip), %reg
-//   FF 15          call *slot(%rip)      -> 67 E8  call sym
-//   FF 25          jmp  *slot(%rip)      -> E9     jmp sym, and a nop
+//   [prefix] 8B /r  mov  slot(%rip), %reg -> 8D /r  lea sym(%rip), %reg
+//   FF 15           call *slot(%rip)      -> 67 E8  call sym
+//   FF 25           jmp  *slot(%rip)      -> E9     jmp sym, and a nop
+// and in a program at a fixed address:
+//   [prefix] 03+8n /r  op   slot(%rip), %reg -> 81 /n  op $sym, %reg
+//   [prefix] 85 /r     test %reg, slot(%rip) -> F7 /0  test $sym, %reg
+// where the op is add, or, adc, sbb, and, sub, xor or cmp, by n.
 //
 // The scan chose the loads and has seen their instructions. It has also estimated the
 // size of the image. If something is too far away after all, above all because a linker
@@ -10,6 +14,7 @@
 mod:gotpcrelx;
 
 use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
@@ -22,11 +27,38 @@ func:relax_defect = bool(Session->:s, InputSec->:sec, int64:ri, string:what) nev
     pass false;
 };
 
+// Put the address into the instruction, as 32 bits with a sign. The register was the first
+// of two operands, and is the only one now: in ModR/M from `reg` to `rm`, and in the prefix
+// from R to B.
+func:hold_address = NIL(uint8[]:img, int64:dst, uint32:r_type, uint32:address) never fails {
+    uint8:op = img[dst - 2i64];
+    uint8:mrm = img[dst - 1i64];
+    bool:test = (op == 085hexu8);
+    drop patch_u8(img, dst - 2i64, is (test) : 0F7hexu8 : 081hexu8);
+    drop patch_u8(img, dst - 1i64, 0C0hexu8 | (is (test) : 0u8 : (op & 038hexu8)) | ((mrm >> 3u8) & 7u8));
+    drop patch_u32(img, dst, address);
+    if (r_type == R_X86_64_GOTPCRELX) { pass NIL; } // no prefix
+    uint8:prefix = img[dst - 3i64];
+    // REX is 0100WRXB. The second byte of REX2 is M0 R4 X4 B4 W R3 X3 B3.
+    if (r_type == R_X86_64_REX_GOTPCRELX) { prefix = (prefix & 0F8hexu8) | ((prefix & 004hexu8) >> 2u8); }
+    else { prefix = (prefix & 088hexu8) | ((prefix & 044hexu8) >> 2u8); }
+    drop patch_u8(img, dst - 3i64, prefix);
+    pass NIL;
+};
+
 // `dst` is where the relocated field is in the image, `place` its address.
-pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
+pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri, uint32:r_type,
                                int64:dst, uint64:target, uint64:place) never fails {
     uint8:op = img[dst - 2i64];
     uint8:mrm = img[dst - 1i64];
+    if ((op & 0C7hexu8) == 003hexu8 || op == 085hexu8) {
+        if (!(raw fits_i32s(target))) {
+            s.start_over = true;
+            pass false;
+        }
+        drop hold_address(img, dst, r_type, (target & 0FFFFFFFFhexu64) =>! uint32);
+        pass true;
+    }
     uint64:dist = (target -% place) -% 4u64;
     if (!(raw fits_i32s(dist)) || !(raw fits_i32s(dist +% 1u64))) {
         s.start_over = true;

@@ -4,6 +4,7 @@
 mod:target_ops;
 
 use "../contracts/elf64_spec.npk".*;
+use "../contracts/session.npk".*;
 
 #[derive(Copy)]
 pub struct:TargetOps = {
@@ -18,7 +19,9 @@ pub func:x86_64_target = TargetOps() pure never fails {
     };
 };
 
-pub func:target_base_vaddr = uint64(TargetOps:t, LinkMode:mode) pure never fails {
-    if (raw link_mode_is_pic(mode)) { pass 0u64; }
-    pass t.exec_base_vaddr;
+// Where the image begins, unless a linker script says so.
+pub func:image_base = uint64(Session->:s) never fails {
+    if (s.opts.has_image_base) { pass s.opts.image_base; }
+    if (raw link_mode_is_pic(s.opts.mode)) { pass 0u64; }
+    pass (raw x86_64_target()).exec_base_vaddr;
 };

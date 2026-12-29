@@ -446,6 +446,7 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
     pass SlotPlan{
         allow_got_relax: false,
         allow_far_relax: false,
+        allow_got_operand: false,
         uses_got_base: false,
         tls_ld_slot: NO_GOT_SLOT,
         tls_base: NO_SYM,

@@ -137,7 +137,7 @@ pub func:apply_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
         }
     } else if (raw reloc_is_got_slot(rt)) {
         if (raw reloc_got_relaxed(s, sec, ri)) {
-            pass raw relax_got_load(s, img, sec, ri, dst, v.sym, place);
+            pass raw relax_got_load(s, img, sec, ri, rel.r_type, dst, v.sym, place);
         }
         val = (raw got_slot_vaddr(s, s.symbols[sid.i - 1i64].got_slot)) +% v.add;
     } else if (rt == R_X86_64_GOTPC32 || rt == R_X86_64_GOTPC64) {

@@ -22,7 +22,8 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
 - Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
 - An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
-- `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same.
+- `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
+- Symbol, string and relocation tables are about the object and never contents, whatever their flags say.
 - Fixtures: 65,279, 65,280 and 65,281 sections; a name table at index 65,279 and 65,280; a symbol in section 65,280; each table missing or one entry short.
 
 ### 1.2 Groups

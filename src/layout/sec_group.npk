@@ -116,11 +116,7 @@ func:is_debug_name = bool(string:name) pure never fails {
 // information, .comment, and whatever else isn't about linking.
 func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
     uint32:t = sec.sh_type;
-    if (t == SHT_NULL || t == SHT_SYMTAB || t == SHT_STRTAB || t == SHT_RELA || t == SHT_REL ||
-        t == SHT_GROUP || t == SHT_SYMTAB_SHNDX) {
-        pass false;
-    }
-    if (t == SHT_LLVM_LINKER_OPTIONS || t == SHT_LLVM_ADDRSIG ||
+    if (t == SHT_GROUP || t == SHT_LLVM_LINKER_OPTIONS || t == SHT_LLVM_ADDRSIG ||
         t == SHT_LLVM_DEPENDENT_LIBRARIES || t == SHT_LLVM_CALL_GRAPH_PROFILE) {
         pass false;
     }

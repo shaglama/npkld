@@ -142,6 +142,13 @@ func:is_large_name = bool(string:name) pure never fails {
     pass (raw in_family(name, ".ldata")) || (raw in_family(name, ".lrodata")) || (raw in_family(name, ".lbss"));
 };
 
+// True for the tables that an ELF file keeps about itself. They aren't contents, even if a
+// file says that they're loaded.
+func:is_own_table = bool(uint32:sh_type) pure never fails {
+    pass sh_type == SHT_SYMTAB || sh_type == SHT_STRTAB || sh_type == SHT_SYMTAB_SHNDX ||
+         sh_type == SHT_RELA || sh_type == SHT_REL;
+};
+
 // Read every section header. The table was checked against the file's length.
 func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
     BinCursor:cur = fs.cur;
@@ -170,8 +177,9 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         StrId:sname = NO_STR;
         if (sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
         // Tables of stack frames can't be joined by putting them behind each other, and
-        // .eh_frame has all that they say.
-        bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe");
+        // .eh_frame has all that they say. The build ID of an input isn't the output's.
+        bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe") ||
+                        raw str_eq_lit(s, sname, ".note.gnu.build-id");
         if (!fs.is_dso) {
             if ((sh_flags & SHF_COMPRESSED) != 0u64 || raw str_starts_lit(s, sname, ".zdebug_")) {
                 unwanted = (s.opts.strip_all || s.opts.strip_debug) &&
@@ -231,7 +239,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         sec.sh_info = raw load_u32(raw_b, hdr + 44i64);
         sec.sh_addralign = align;
         sec.sh_entsize = raw load_u64(raw_b, hdr + 56i64);
-        sec.discarded = fs.is_dso || unwanted;
+        sec.discarded = fs.is_dso || unwanted || (raw is_own_table(sh_type));
         s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
     }
     pass true;

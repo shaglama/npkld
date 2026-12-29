@@ -275,6 +275,14 @@ def build_ids(t):
     expect(".note.gnu.build-id" in t.elf(t.ld("p", a, "--build-id=sha1", "--build-id=none")).section_names(), False, "--build-id=none")
 
 
+@case
+def build_id_of_an_input_is_dropped(t):
+    """An object may have a build ID of its own, which would come first and be taken for the program's."""
+    a = t.obj("a.s", RET + '.section .note.gnu.build-id,"a",@note\n.long 4, 4, 3\n.asciz "GNU"\n.long 0x11111111\n')
+    expect(t.elf(t.ld("p", a, "--build-id=0x12345678")).content(".note.gnu.build-id")[16:], b"\x12\x34\x56\x78", "build ID")
+    expect(".note.gnu.build-id" in t.elf(t.ld("q", a)).section_names(), False, "a note without --build-id")
+
+
 # --- what is left out --------------------------------------------------------
 
 @case

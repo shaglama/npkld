@@ -129,6 +129,19 @@ def names_from_the_script_of_gnu_ld(t):
         expect(t.elf("p").home("__tdata_start"), ".tdata", "its section")
 
 
+@case
+def tables_of_an_object_are_no_contents(t):
+    """The symbol table and the names of an input stay behind, even if a flag says that they're loaded."""
+    t.obj("a.s", RET)
+    data = bytearray((t.dir / "a.o").read_bytes())
+    for sh in t.elf("a.o").shdrs:
+        if sh["name"] in (".symtab", ".strtab", ".shstrtab"):
+            struct.pack_into("<Q", data, t.elf("a.o").e_shoff + 64 * sh["idx"] + 8, SHF_ALLOC)
+    elf = t.elf(t.ld("p", t.file("b.o", bytes(data))))
+    tables = [(sh["name"], sh["sh_flags"]) for sh in elf.shdrs if "tab" in sh["name"]]
+    expect(sorted(tables), [(".shstrtab", 0), (".strtab", 0), (".symtab", 0)], "tables and their flags")
+
+
 @case(differs={"lld": "leaves EI_OSABI alone, so that readelf can't name these symbols"})
 def gnu_symbols_need_the_gnu_abi(t):
     """Unique symbols and IFUNCs mean something only with ELFOSABI_GNU."""

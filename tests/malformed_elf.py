@@ -10,7 +10,8 @@ Every damaged input runs with bounded time and output size:
   - exit 1 MUST emit an NPKLD-* diagnostic on stderr
   - exit 0 is allowed ONLY if elf_audit.py passes on the output (a linker script may
     ask for anything, so what it lays out isn't audited)
-  - exit 2 is allowed ONLY when the output is over the limit, 256 MiB
+  - exit 2 is allowed ONLY when the output is over the limit, 256 MiB, or when a damaged
+    linker script names a file that isn't there
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
 Two of five are linked with compressed debug sections, one in each format, and every third
@@ -261,11 +262,12 @@ def npkld(corpus: str, *args) -> subprocess.CompletedProcess:
     return subprocess.run([NPKLD, *map(str, args)], cwd=corpus, capture_output=True, timeout=10, restore_signals=False)
 
 
-def bad_exit(r: subprocess.CompletedProcess) -> str:
+def bad_exit(r: subprocess.CompletedProcess, data: bytes) -> str:
     """What is wrong with how npkld ended, or "" if nothing is."""
     if r.returncode == 1:
         return "" if b"NPKLD-" in r.stderr else f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}"
-    if r.returncode == 0 or (r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr):
+    unread = data[:7] not in BINARIES and b"NPKLD-CLI-004" in r.stderr
+    if r.returncode == 0 or (r.returncode == 2 and (unread or b"NPKLD-OUT-001" in r.stderr)):
         return ""
     return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
 
@@ -292,7 +294,7 @@ def fields_overlap(data: bytes) -> bool:
 
 def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path: pathlib.Path) -> str:
     """What is wrong with how npkld took this input, or "" if nothing is."""
-    why = bad_exit(r)
+    why = bad_exit(r, data)
     if why or r.returncode != 0 or data[:7] not in BINARIES:
         return why
     # An output with absurd sizes mustn't cost the machine its memory.
@@ -317,7 +319,7 @@ def verdict_on_join(corpus: str, data: bytes, packed: list, options: list, in_pa
     """What is wrong with how -r takes this input, which ended with the exit code `alone` before."""
     joined = in_path.with_name("joined.o")
     r = npkld(corpus, "-r", "-u", "_start", *packed, "-o", joined, in_path)
-    why = bad_exit(r)
+    why = bad_exit(r, data)
     if why or r.returncode != 0 or data[:7] not in BINARIES:
         return why and f"-r: {why}"
     r = npkld(corpus, *options, "-o", in_path.with_name("from_joined"), joined)

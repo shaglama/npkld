@@ -47,7 +47,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 | :--- | :--- |
 | exit 1 | it must have printed a diagnostic |
 | exit 0 | the output must pass the audit; what a damaged linker script asked for isn't audited |
-| exit 2 | only when the output would be over the limit |
+| exit 2 | only when the output would be over the limit, or when a damaged linker script names a file that isn't there |
 | exit 3, a signal, no end | failure |
 
 Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well. Every third link keeps its relocations.

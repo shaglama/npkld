@@ -1,5 +1,7 @@
 """Symbol resolution: which definition a name means, and what modules share."""
 
+import os
+
 from harness import (SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
                      expect_not_in)
 
@@ -245,6 +247,21 @@ def whole_archive_takes_all(t):
     names = t.elf("p").sym_names()
     expect_in("a_var", names, ".symtab")
     expect_not_in("b_var", names, ".symtab")
+
+
+@case
+def thin_archives_name_their_members(t):
+    """A thin archive only names files, which are looked up from where it stands, however it is named."""
+    (t.dir / "lib/deep").mkdir(parents=True)
+    t.obj("main.c", "int f(void), g(void); int main(void){ return f() + g(); }")
+    t.obj("f.c", "int f(void){ return 40; }")
+    t.obj("g.c", "int g(void){ return 2; }")
+    os.replace(t.dir / "g.o", t.dir / "lib/deep/a_name_that_needs_the_long_table.o")
+    t.must(["ar", "rcsT", "libf.a", "f.o"])
+    t.must(["ar", "rcsT", "lib/libg.a", "lib/deep/a_name_that_needs_the_long_table.o"])
+    for args in (["libf.a", "lib/libg.a"], ["./libf.a", str(t.dir / "lib/libg.a")], ["-L.", "-Llib", "-lf", "-lg"],
+                 ["-Wl,--whole-archive", "libf.a", "lib/../lib/libg.a", "-Wl,--no-whole-archive"]):
+        expect(t.run(t.link("p", "main.o", *args)).rc, 42, f"exit code with {args}")
 
 
 @case

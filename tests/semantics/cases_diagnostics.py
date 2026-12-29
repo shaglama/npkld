@@ -340,7 +340,22 @@ def thin_archive_with_member_elsewhere(t):
     (t.dir / "sub").mkdir()
     archive(t)
     t.must(["ar", "rcsT", "sub/thin.a", "m.o"])
-    refuses(t, "NPKLD-ARC-004", "b.o", "sub/thin.a", "-e", "main")
+    refuses(t, "NPKLD-ARC-004", "b.o", "sub/thin.a", "-e", "main", also="sub/thin.a(../m.o)")
+    # A link in the directory leads out of it just as well.
+    (t.dir / "sub/n.o").write_bytes((t.dir / "m.o").read_bytes())
+    t.must(["ar", "rcsT", "sub/link.a", "sub/n.o"])
+    (t.dir / "sub/n.o").unlink()
+    (t.dir / "sub/n.o").symlink_to("../m.o")
+    refuses(t, "NPKLD-ARC-004", "b.o", "sub/link.a", "-e", "main", also="sub/link.a(n.o)")
+
+
+@case
+def thin_archive_whose_member_is_gone(t):
+    """The member of a thin archive is a file of its own, which may be missing."""
+    archive(t)
+    t.must(["ar", "rcsT", "thin.a", "m.o"])
+    (t.dir / "m.o").unlink()
+    refuses(t, "NPKLD-CLI-004", "b.o", "thin.a", "-e", "main", also="thin.a(m.o)")
 
 
 @case(differs={"lld": "has no such option", "bfd": "has no such option"})

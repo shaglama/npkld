@@ -66,37 +66,30 @@ func:parse_ar_dec = bool(Session->:s, int64:off, int64:width, int64->:out) never
     pass true;
 };
 
-// Read a thin-archive member strictly beneath `dir_path` using nfs.open_beneath.
+// Read a member of a thin archive: a file of its own, in the archive's directory or below.
 func:load_thin_member_bytes = bool(Session->:s, string:dir_path, string:rel_path,
                                    Place:ap, int64->:out_off, int64->:out_len) never fails {
-    Result<Path>:dp = path_parse(dir_path);
-    if (dp.is_error) {
-        discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap));
-        pass false;
+    bool:ok = false;
+    bool:outside = false;
+    Result<cstring>:cp = to_cstring(dir_path);
+    if (!cp.is_error) {
+        Result<fd>:rdfd = open(cp.value, ((O_RDONLY | O_DIRECTORY | O_CLOEXEC) => int32) => int64, 0i64);
+        if (!rdfd.is_error) {
+            Result<fd>:rmfd = open_beneath(rdfd.value, rel_path, O_RDONLY | O_CLOEXEC);
+            Result<NIL>:cd = close(rdfd.value);
+            if (cd.is_error) { }
+            if (rmfd.is_error) { outside = rmfd.err == CrossDevice || rmfd.err == EFsPath; }
+            if (!rmfd.is_error) {
+                ok = raw load_fd_bytes(s, rmfd.value => int64, out_off, out_len);
+                Result<NIL>:cm = close(rmfd.value);
+                if (cm.is_error) { }
+            }
+        }
     }
-    Result<fd>:rdfd = dir_open(dp.value);
-    if (rdfd.is_error) {
-        discard(raw diag_record(s, CLI_INPUT_READ, dir_path, ap));
-        pass false;
-    }
-    fd:dfd = rdfd.value;
-    Result<fd>:rmfd = open_beneath(dfd, rel_path, O_RDONLY | O_CLOEXEC);
-    Result<NIL>:cd = close(dfd);
-    if (cd.is_error) { }
-    if (rmfd.is_error) {
-        discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap));
-        pass false;
-    }
-    fd:mfd = rmfd.value;
-
-    bool:read_ok = raw load_fd_bytes(s, mfd => int64, out_off, out_len);
-    Result<NIL>:cm = close(mfd);
-    if (cm.is_error) { }
-    if (!read_ok) {
-        discard(raw diag_record(s, CLI_INPUT_READ, rel_path, ap));
-        pass false;
-    }
-    pass true;
+    drop note_read(s, raw path_join(dir_path, rel_path));
+    if (outside) { discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap)); }
+    if (!ok && !outside) { discard(raw diag_record(s, CLI_INPUT_READ, rel_path, ap)); }
+    pass ok;
 };
 
 // --trace names every file that becomes part of the link.

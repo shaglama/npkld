@@ -191,7 +191,7 @@ The details begin with the number of the line.
 
 | Code | Severity | Text | What it means |
 |---|---|---|---|
-| `NPKLD-EHF-001` | Error | truncated .eh_frame record | The object is damaged. |
+| `NPKLD-EHF-001` | Error | damaged .eh_frame record | It's longer than its section, or a relocation changes its length or its format. |
 | `NPKLD-EHF-002` | Error | invalid CIE pointer in .eh_frame FDE | The object is damaged. |
 | `NPKLD-EHF-003` | Warning | unsupported .eh_frame CIE augmentation; copying section without .eh_frame_hdr | Exceptions still work, but finding the handler takes longer. |
 | `NPKLD-EHF-004` | Warning | duplicate .eh_frame FDE for address; keeping first | Two records describe one function. |

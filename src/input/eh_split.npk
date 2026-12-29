@@ -93,6 +93,22 @@ func:find_reloc_at = int64(Session->:s, InputSec->:sec, bool:sorted, uint64:off)
     pass 0i64 - 1i64;
 };
 
+// Whether a relocation changes one of the bytes from `from` up to `to`, other than number
+// `known`. If they're in order, only `first` and those behind it can. The type NONE
+// changes nothing.
+func:is_relocated = bool(Session->:s, InputSec->:sec, bool:sorted, int64:first, uint64:from, uint64:to, int64:known) never fails {
+    int64:i = is (sorted && first > 0i64) : first - 1i64 : 0i64; // one before it may reach in
+    while (i < sec.reloc_count) decreases sec.reloc_count - i {
+        InputReloc:rel = raw reloc_get(s, sec, i);
+        if (rel.r_offset < to) {
+            uint64:behind = rel.r_offset +% ((raw reloc_width(rel.r_type)) =>! uint64);
+            if (behind > from && rel.r_type != R_X86_64_NONE && i != known) { pass true; }
+        } else if (sorted) { pass false; }
+        i = i + 1i64;
+    }
+    pass false;
+};
+
 // The CIE at offset `off`, among those read from this section on, or -1.
 func:find_cie = int64(Session->:s, int64:first, uint64:off) never fails {
     int64:lo = first;
@@ -126,7 +142,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         uint32:len32 = relay cur_u32(s, cur, off);
         if (len32 == 0u32) {
             if ((raw find_reloc_at(s, sec, sorted, off)) >= 0i64) {
-                discard(raw diag_record(s, EHF_TRUNCATED, "relocation targets zero terminator in .eh_frame", sp));
+                discard(raw diag_record(s, EHF_DAMAGED, "relocation targets zero terminator in .eh_frame", sp));
                 pass false;
             }
             // 0-length terminator ends the .eh_frame section (doc 03 section 5.1).
@@ -143,7 +159,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         }
         uint64:total_len = hdr_sz + body_len;
         if (body_len < 4u64 || total_len > (sz - rec_start)) {
-            discard(raw diag_record(s, EHF_TRUNCATED, "record extends past .eh_frame end", sp));
+            discard(raw diag_record(s, EHF_DAMAGED, "record extends past .eh_frame end", sp));
             pass false;
         }
         uint64:id_off = rec_start + hdr_sz;
@@ -154,6 +170,10 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         if (sorted) {
             first_rel = raw reloc_lower_bound(s, sec, rec_start);
             rel_count = (raw reloc_lower_bound(s, sec, rec_end)) - first_rel;
+        }
+        if (raw is_relocated(s, sec, sorted, first_rel, rec_start, id_off + 4u64, 0i64 - 1i64)) {
+            discard(raw diag_record(s, EHF_DAMAGED, "relocation changes the length or the kind of a record", sp));
+            pass false;
         }
 
         if (cie_id == 0u32) {
@@ -172,7 +192,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 p = p + 1u64;
             }
             if (p >= rec_end) {
-                discard(raw diag_record(s, EHF_TRUNCATED, "unterminated CIE augmentation", sp));
+                discard(raw diag_record(s, EHF_DAMAGED, "unterminated CIE augmentation", sp));
                 pass false;
             }
             uint64:aug_len = p - aug_start;
@@ -248,6 +268,10 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                     }
                 }
             }
+            if (raw is_relocated(s, sec, sorted, first_rel, id_off + 4u64, p, pers_rel)) {
+                discard(raw diag_record(s, EHF_DAMAGED, "relocation changes the format in a CIE", sp));
+                pass false;
+            }
             if (unsupported_aug) {
                 // Continue scanning remaining records to ensure no truncated records slip through.
                 off = rec_end;
@@ -284,7 +308,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             uint64:init_loc_off = id_off + 4u64;
             int64:enc_sz = raw eh_enc_size(cie.fde_enc);
             if (enc_sz <= 0i64 || (init_loc_off + ((enc_sz * 2i64) =>! uint64)) > rec_end) {
-                discard(raw diag_record(s, EHF_TRUNCATED, "truncated FDE initial_location/pc_range", sp));
+                discard(raw diag_record(s, EHF_DAMAGED, "truncated FDE initial_location/pc_range", sp));
                 pass false;
             }
 
@@ -346,7 +370,7 @@ pub func:split_eh_frame_section = bool(Session->:s, SecId:sec_id) never fails {
         InputFile:f = s.files[sec.file.i - 1i64];
         Place:sp = Place{ file: f.path, member: f.member, section: sec.name,
                           offset: 0i64 - 1i64, symbol: NO_STR };
-        discard(raw diag_record(s, EHF_TRUNCATED, "truncated .eh_frame record", sp));
+        discard(raw diag_record(s, EHF_DAMAGED, "truncated .eh_frame record", sp));
         pass false;
     }
     pass r.value;

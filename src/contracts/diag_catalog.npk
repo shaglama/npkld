@@ -143,7 +143,7 @@ pub fixed int64:LAY_TOO_BIG         = LAY + 5i64;
 pub fixed int64:LAY_EXEC_STACK      = LAY + 20i64; // doc 03 section 1: NPKLD-LAY-020
 
 // Unwind (.eh_frame / .eh_frame_hdr)
-pub fixed int64:EHF_TRUNCATED       = EHF + 1i64;
+pub fixed int64:EHF_DAMAGED         = EHF + 1i64;
 pub fixed int64:EHF_BAD_CIE         = EHF + 2i64;
 pub fixed int64:EHF_UNSUPPORTED_AUG = EHF + 3i64;  // doc 03 section 5.1: NPKLD-EHF-003
 pub fixed int64:EHF_DUP_FDE         = EHF + 4i64;
@@ -244,7 +244,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == LAY_RWX)             { pass "writable and executable at the same time"; }
     if (code == LAY_TOO_BIG)         { pass "output is too big"; }
     if (code == LAY_EXEC_STACK)      { pass "object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable"; }
-    if (code == EHF_TRUNCATED)       { pass "truncated .eh_frame record"; }
+    if (code == EHF_DAMAGED)         { pass "damaged .eh_frame record"; }
     if (code == EHF_BAD_CIE)         { pass "invalid CIE pointer in .eh_frame FDE"; }
     if (code == EHF_UNSUPPORTED_AUG) { pass "unsupported .eh_frame CIE augmentation; copying section without .eh_frame_hdr"; }
     if (code == EHF_DUP_FDE)         { pass "duplicate .eh_frame FDE for address; keeping first"; }

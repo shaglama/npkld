@@ -695,6 +695,17 @@ def truncated_unwind_record(t):
     refuses(t, "NPKLD-EHF-001", b, "-e", "main", "--eh-frame-hdr")
 
 
+@case(differs={"lld": "writes over it", "bfd": "writes over it"})
+def relocated_unwind_record(t):
+    """A relocation that changes the length of a record, its kind, or the format that it states."""
+    a = t.obj("a.s", FRAMES)
+    for place in (0, 4, 9, 0x18, 0x1C):  # two of them in the common record, one in its format, two behind it
+        b = damage(t, a, ".rela.eh_frame", at=0, value=place, fmt="<Q")
+        refuses(t, "NPKLD-EHF-001", b, "-e", "main", also="relocation changes")
+        t.ld("out", damage(t, b, ".rela.eh_frame", at=8, value=0), "-e", "main")  # R_X86_64_NONE does nothing
+        os.remove(t.dir / "out")
+
+
 @case(differs={"bfd": "copies it as it is"})
 def unwind_record_without_cie(t):
     """An entry for a function that refers to no common record."""

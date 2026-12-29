@@ -184,7 +184,7 @@ func:quick_codes = NIL(uint8[]:b, BitSource->:r, Unpacked->:o, uint16[]:symbols,
     uint64:bits = r.bits;
     uint64:count = r.count;
     int64:last_load = r.stop - 8i64;
-    int64:last_out = o.stop - 272i64;    // two literals or 258 bytes, in whole words
+    int64:last_out = o.stop - 272i64;    // two literals, or 258 bytes and up to 14 more
     while (at <= last_load && out <= last_out) unbounded {
         // As in refill(). Each round needs 38 bits at most, or 20 for two literals.
         bits = bits | ((raw load_u64(b, at)) << count);

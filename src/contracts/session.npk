@@ -276,7 +276,7 @@ pub struct:Session = {
     Region:str_map;
     Region:text_map;           // each of these tables has a region of its own,
     StrEntry[]:strings;        // so it never moves (io/region.npk)
-    List<uint64>:str_ht;       // hash table of them: the low half of the hash << 32 | StrId.i, or 0
+    uint64[]:str_ht;           // hash table of them: the low half of the hash << 32 | StrId.i, or 0
     // Every loaded file, mapped side by side; raw_bytes views what in_map holds.
     Region:in_map;
     uint8[]:raw_bytes;
@@ -481,8 +481,6 @@ pub func:session_init = Session() never fails {
     // Index 0 is the empty sentinel for NO_STR.
     StrEntry[]:strs = raw table_push::<StrEntry>(@texts, StrEntry{ off: 0i64, len: 0i64, sym: NO_SYM, group: NO_GROUP,
                                     cand: 0i64 - 1i64, out: NO_OUT_SEC });
-    List<uint64>:sht = raw list_init::<uint64>(16384i64);
-    for (int64:i in 0i64...16384i64) { drop list_push(@sht, 0u64); }
     Region:inputs = raw region_reserve(room / 4i64);
     Region:states = raw region_reserve(room / 64i64);
     pass Session{
@@ -490,7 +488,7 @@ pub func:session_init = Session() never fails {
         str_map: raw region_reserve(room / 16i64),
         text_map: texts,
         strings: strs,
-        str_ht: move(sht),
+        str_ht: raw zero_table(16384i64),
         in_map: inputs,
         raw_bytes: raw region_view(inputs),
         img_map: raw region_reserve(room / 4i64),

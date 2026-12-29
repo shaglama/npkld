@@ -17,12 +17,11 @@ func:slot_id = int64(uint64:slot) pure never fails {
 };
 
 func:str_ht_grow = NIL(Session->:s) never fails {
-    int64:new_cap = s.str_ht.count * 4i64;
+    int64:new_cap = s.str_ht.len * 4i64;
     if (new_cap > 4294967296i64) { !!! HeapOom; } // the half of the hash wouldn't do
-    List<uint64>:ht = raw list_init::<uint64>(new_cap);
-    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0u64); }
+    uint64[]:ht = raw zero_table(new_cap);
     int64:mask = new_cap - 1i64;
-    for (int64:i in 0i64...s.str_ht.count) {
+    for (int64:i in 0i64...s.str_ht.len) {
         uint64:entry = s.str_ht[i];
         if (entry == 0u64) { continue; }
         int64:slot = ((entry >> 32u64) =>! int64) & mask;
@@ -33,14 +32,15 @@ func:str_ht_grow = NIL(Session->:s) never fails {
         }
         ht[slot] = entry;
     }
-    s.str_ht = move(ht);
+    drop free_zero_table(s.str_ht);
+    s.str_ht = ht;
     pass NIL;
 };
 
 // Slot holding the string with hash `h` and these bytes, or the free slot
 // where it belongs. `text` is used when `from_raw` is false, else raw_bytes.
 func:find_slot = int64(Session->:s, uint64:h, bool:from_raw, int64:off, int64:len, string:text) never fails {
-    int64:mask = s.str_ht.count - 1i64;
+    int64:mask = s.str_ht.len - 1i64;
     int64:slot = (h =>! int64) & mask;
     uint64:tag = h & 0FFFFFFFFhexu64;
     uint8[]:pool = raw region_view(s.str_map);
@@ -74,7 +74,7 @@ func:add_entry = StrId(Session->:s, int64:slot, uint64:h, int64:len) never fails
 
 pub func:intern_str = StrId(Session->:s, string:txt) never fails {
     if (txt.len == 0i64) { pass NO_STR; }
-    if ((s.strings.len * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    if ((s.strings.len * 2i64) >= s.str_ht.len) { drop str_ht_grow(s); }
     uint64:h = raw string_hash(txt);
     int64:slot = raw find_slot(s, h, false, 0i64, txt.len, txt);
     uint64:cur = s.str_ht[slot];
@@ -87,7 +87,7 @@ pub func:intern_str = StrId(Session->:s, string:txt) never fails {
 // Intern bytes of an input file.
 pub func:intern_raw = StrId(Session->:s, int64:off, int64:len) never fails {
     if (len <= 0i64) { pass NO_STR; }
-    if ((s.strings.len * 2i64) >= s.str_ht.count) { drop str_ht_grow(s); }
+    if ((s.strings.len * 2i64) >= s.str_ht.len) { drop str_ht_grow(s); }
     uint64:h = raw bytes_hash(s.raw_bytes, off, len);
     int64:slot = raw find_slot(s, h, true, off, len, "");
     uint64:cur = s.str_ht[slot];

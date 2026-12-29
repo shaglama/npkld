@@ -533,7 +533,7 @@ func:unpack_block = int64(uint8[]:b, int64:from, int64:stop, int64:start, int64:
             if (r.left < 0i64) { pass fail_at; }
 
             if (plain > (lits_end - lits.at) || plain > (out_stop - out)) { pass fail_at; }
-            if ((lits.at + plain + 8i64) <= lits.readable) { drop bytes_copy_words_in(b, out, lits.at, plain); }
+            if ((lits.at + plain + 16i64) <= lits.readable) { drop bytes_copy_words_in(b, out, lits.at, plain); }
             else { drop bytes_copy_in(b, out, lits.at, plain); }
             lits.at = lits.at + plain;
             out = out + plain;

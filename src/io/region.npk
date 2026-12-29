@@ -187,6 +187,31 @@ pub func:region_room = int64(Region->:r, int64:n) never fails {
     pass off;
 };
 
+// A table of `n` zeros with pages of its own. Tables of hashes are read all over the place, so a
+// long one asks for huge pages: the processor remembers where only so many pages are.
+pub func:zero_table = uint64[](int64:n) never fails {
+    int64:bytes = raw page_up(n * 8i64);
+    int64:room = is (bytes >= HUGE_PAGE) : bytes + HUGE_PAGE : bytes;
+    int64:at = 0i64;
+    if (!(raw map_at(0i64, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, 0i64 - 1i64, @at))) {
+        !!! HeapOom;
+    }
+    if (room > bytes) {
+        at = raw huge_up(at);
+        drop want_huge_pages(at, bytes);
+    }
+    pass #wild_slice<uint64>(#wild_ptr<uint64>(at), n);
+};
+
+// Give back the memory of such a table. Nothing may look into it any more.
+pub func:free_zero_table = NIL(uint64[]:t) never fails {
+    if (t.len == 0i64) { pass NIL; }
+    wild uint8->:first = (@t[0i64]) =>! wild uint8->;
+    Result<int64>:undone = sys(raw SYS_MUNMAP(), first, raw page_up(t.len * 8i64));
+    if (undone.is_error) { }
+    pass NIL;
+};
+
 // Give back everything from `end_off` on.
 pub func:region_cut = NIL(Region->:r, int64:end_off) never fails {
     if (end_off < 0i64 || end_off > r.used) { !!! OutOfBounds; }
@@ -310,20 +335,24 @@ pub func:bytes_copy_in = NIL(uint8[]:b, int64:to, int64:from, int64:n) never fai
     pass NIL;
 };
 
-// The same in whole words, for many short copies: up to 7 bytes behind the last one may
+// The same for many short copies, 16 bytes at a time: up to 15 bytes behind the last one may
 // change, and as many may be read behind the last one to copy. They have to be there.
-pub func:bytes_copy_words_in = NIL(uint8[]:b, int64:to, int64:from, int64:n) never fails {
+pub inline func:bytes_copy_words_in = NIL(uint8[]:b, int64:to, int64:from, int64:n) never fails {
     if (from <= to && (to - from) < 8i64) { pass raw bytes_copy_in(b, to, from, n); }
-    int64:words = (n + 7i64) / 8i64;
+    if (n <= 0i64) { pass NIL; }
+    int64:words = ((n + 15i64) / 16i64) * 2i64;
     drop check_range(b.len, to, words * 8i64);
     drop check_range(b.len, from, words * 8i64);
-    if (words == 0i64) { pass NIL; }
     wild uint64->:d = (@b[to]) =>! wild uint64->;
     wild uint64->:p = (@b[from]) =>! wild uint64->;
-    int64:k = 0i64;
+    // Most copies end after the first two words, and nothing has to be guessed then.
+    d[0i64] = p[0i64];
+    d[1i64] = p[1i64];
+    int64:k = 2i64;
     while (k < words) decreases words - k {
         d[k] = p[k];
-        k = k + 1i64;
+        d[k + 1i64] = p[k + 1i64];
+        k = k + 2i64;
     }
     pass NIL;
 };

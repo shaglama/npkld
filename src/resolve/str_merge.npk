@@ -144,9 +144,9 @@ pub func:fill_pools = NIL(Session->:s) never fails {
     if (s.pools.count == 0i64) { pass NIL; }
     int64:cap = 256i64;
     while (cap < (s.pieces.len * 2i64)) decreases (s.pieces.len * 2i64) - cap { cap = cap * 2i64; }
-    // Hash table of the kept pieces: their numbers plus 1.
-    List<int64>:table = raw list_init::<int64>(cap);
-    for (int64:i in 0i64...cap) { drop list_push(@table, 0i64); }
+    if (cap > 4294967296i64) { !!! HeapOom; }
+    // Hash table of the kept pieces: their keys, shifted by 32, and their numbers plus 1.
+    uint64[]:table = raw zero_table(cap);
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec:sec = s.input_secs[si];
         if (sec.body != SecBody.Pieces || sec.discarded || sec.pool.i <= 0i64) { continue; }
@@ -159,26 +159,26 @@ pub func:fill_pools = NIL(Session->:s) never fails {
         for (int64:i in sec.first_piece...(sec.first_piece + sec.piece_count)) {
             Piece:p = s.pieces[i];
             if (!p.live) { continue; }
-            uint32:key = p.hash ^ pool_key;
-            s.pieces[i].hash = key;
-            int64:slot = (key => int64) & (cap - 1i64);
+            uint64:key = (p.hash ^ pool_key) => uint64;
+            int64:slot = (key =>! int64) & (cap - 1i64);
             int64:same = 0i64 - 1i64;
-            while (table[slot] != 0i64 && same < 0i64) unbounded { // never more than half full
-                int64:kept = table[slot] - 1i64;
-                if (s.pieces[kept].hash == key && (raw same_piece(s, kept, i))) { same = kept; }
+            while (table[slot] != 0u64 && same < 0i64) unbounded { // never more than half full
+                int64:kept = ((table[slot] & 0FFFFFFFFhexu64) =>! int64) - 1i64;
+                if ((table[slot] >> 32u64) == key && (raw same_piece(s, kept, i))) { same = kept; }
                 else { slot = (slot + 1i64) & (cap - 1i64); }
             }
             if (same >= 0i64) {
                 s.pieces[i].to = 0i64 - 1i64 - same;
                 continue;
             }
-            table[slot] = i + 1i64;
+            table[slot] = (key << 32u64) | ((i + 1i64) =>! uint64);
             size = raw align_up(size, align);
             s.pieces[i].to = size =>! int64;
             size = size + ((s.pieces[i + 1i64].pos - p.pos) =>! uint64);
         }
         s.input_secs[sec.pool.i - 1i64].sh_size = size;
     }
+    drop free_zero_table(table);
     pass NIL;
 };
 

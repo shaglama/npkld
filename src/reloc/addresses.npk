@@ -160,7 +160,7 @@ pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, int64:addend) ne
                          undefined: g.def == DefKind.None, dropped: false };
     }
     if (isym.sec.i <= 0i64) {
-        uint64:abs = is (isym.shndx == SHN_ABS) : isym.value : 0u64;
+        uint64:abs = is (isym.shndx == SEC_ABS) : isym.value : 0u64;
         pass RelocValue{ sym: abs, add: add, size: isym.size,
                          undefined: isym.shndx == SHN_UNDEF, dropped: false };
     }
@@ -197,10 +197,10 @@ pub struct:SymEntry = {
 
 // The number of the output section that has an input section.
 pub func:section_number = uint32(Session->:s, SecId:id) never fails {
-    if (id.i <= 0i64) { pass SHN_ABS; }
+    if (id.i <= 0i64) { pass SEC_ABS; }
     InputSec->:sec = @s.input_secs[id.i - 1i64];
     OutSecId:os = is (sec.body == SecBody.Records) : (raw made_out(s, Made.EhFrame)) : sec.out_sec;
-    if (os.i <= 0i64) { pass SHN_ABS; }
+    if (os.i <= 0i64) { pass SEC_ABS; }
     pass os.i =>! uint32;
 };
 

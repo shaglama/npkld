@@ -387,7 +387,8 @@ func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
             bind = STB_LOCAL;
         }
         SecId:ssec = NO_SEC;
-        if (shndx > 0u32 && shndx < SHN_LORESERVE && (shndx => int64) < fs.sec_count) {
+        if (shndx >= SHN_LORESERVE) { shndx = raw special_section(shndx); }
+        if (shndx > 0u32 && (shndx => int64) < fs.sec_count) {
             ssec = SecId{ i: fs.first_sec + (shndx => int64) + 1i64 };
         }
         s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
@@ -405,30 +406,29 @@ func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
 
 // --- objects -----------------------------------------------------------------
 
-// The section a symbol lies in, or a diagnosed refusal. `shndx` comes back
-// resolved through SHT_SYMTAB_SHNDX.
+// The section a symbol lies in, or a diagnosed refusal. `shndx`, which has the 16 bits of
+// the symbol, comes back as InputSym has it.
 func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uint64:value,
                           uint64:size, uint32->:shndx, SecId->:sec) never fails {
     uint32:nx = <-shndx;
-    if (nx == SHN_UNDEF || nx == SHN_ABS) { pass true; }
-    if (nx == SHN_COMMON || nx == SHN_X86_64_LCOMMON) {
-        if (size > IMAGE_MAX || value > SEC_ALIGN_MAX ||
-            (value > 0u64 && !(raw is_pow2_u64(value)))) {
-            pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol with an invalid size or alignment");
-        }
-        pass true;
-    }
+    if (nx == SHN_UNDEF) { pass true; }
     if (nx == SHN_XINDEX) {
         if (xindex < 0i64) { pass raw refuse(s, fs, ELF_BAD_SHNDX, "SHN_XINDEX without SHT_SYMTAB_SHNDX"); }
         nx = raw load_u32(s.raw_bytes, xindex + (k * 4i64));
         (<-shndx) = nx;
-        if ((nx => int64) >= fs.sec_count) {
-            pass raw refuse(s, fs, ELF_BAD_SHNDX, "extended shndx past last section");
-        }
         if (nx == 0u32) { pass true; }
     } else if (nx >= SHN_LORESERVE) {
-        pass raw refuse(s, fs, ELF_BAD_SHNDX, "unsupported reserved st_shndx");
-    } else if ((nx => int64) >= fs.sec_count) {
+        (<-shndx) = raw special_section(nx);
+        if (nx == SHN_ABS) { pass true; }
+        if (nx != SHN_COMMON && nx != SHN_X86_64_LCOMMON) {
+            pass raw refuse(s, fs, ELF_BAD_SHNDX, "unsupported reserved st_shndx");
+        }
+        if (size > IMAGE_MAX || value > SEC_ALIGN_MAX || (value > 0u64 && !(raw is_pow2_u64(value)))) {
+            pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol with an invalid size or alignment");
+        }
+        pass true;
+    }
+    if ((nx => int64) >= fs.sec_count) {
         pass raw refuse(s, fs, ELF_BAD_SHNDX, "st_shndx past last section");
     }
     if (value > IMAGE_MAX) {
@@ -482,7 +482,7 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
         uint32:shndx = (raw load_u16(raw_b, at + 6i64)) => uint32;
         SecId:sec = NO_SEC;
         if (!(raw locate_symbol(s, fs, xindex, k, value, size, @shndx, @sec))) { pass false; }
-        if (shndx == SHN_COMMON && raw str_eq_lit(s, nm, "__gnu_lto_slim")) { // GCC's mark for it
+        if (shndx == SEC_COMMON && raw str_eq_lit(s, nm, "__gnu_lto_slim")) { // GCC's mark for it
             pass raw refuse(s, fs, ELF_LTO_ONLY, "compile it without -flto, or with -ffat-lto-objects");
         }
         s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{

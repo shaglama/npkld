@@ -256,7 +256,7 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     if (s.opts.z_muldefs) { pass NIL; }
     Symbol:g = s.symbols[sid.i - 1i64];
     // Two names for one number don't contradict each other.
-    if (isym.shndx == SHN_ABS && g.def_shndx == SHN_ABS && isym.value == g.def_value) { pass NIL; }
+    if (isym.shndx == SEC_ABS && g.def_shndx == SEC_ABS && isym.value == g.def_value) { pass NIL; }
     DiagId:id = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name),
                                 raw definition_place(s, fid, isym.sec, isym.name));
     drop diag_add_related(s, id, "previous definition",
@@ -266,7 +266,7 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
 
 func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
     DefKind:kind = DefKind.StrongDef;
-    if (isym.shndx == SHN_COMMON || isym.shndx == SHN_X86_64_LCOMMON) { kind = DefKind.CommonDef; }
+    if (isym.shndx == SEC_COMMON || isym.shndx == SEC_LARGE_COMMON) { kind = DefKind.CommonDef; }
     else if (isym.bind == STB_WEAK) { kind = DefKind.WeakDef; }
     DefOutcome:outcome = raw def_combine(s.symbols[sid.i - 1i64].def, kind);
     if (outcome == DefOutcome.Keep) { pass NIL; }
@@ -281,7 +281,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
         if (isym.size > g.def_size) { g.def_size = isym.size; }
         if (align > g.def_align) { g.def_align = align; }
         // Code that takes it for small data has to reach it.
-        if (isym.shndx == SHN_COMMON) { g.def_shndx = SHN_COMMON; }
+        if (isym.shndx == SEC_COMMON) { g.def_shndx = SEC_COMMON; }
         pass NIL;
     }
     uint64:size = isym.size;
@@ -351,7 +351,7 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.symbols.len) {
         if (s.symbols[i].def != DefKind.CommonDef) { continue; }
         Symbol:g = s.symbols[i];
-        bool:is_large = g.def_shndx == SHN_X86_64_LCOMMON;
+        bool:is_large = g.def_shndx == SEC_LARGE_COMMON;
         InputSec:sec = raw no_input_sec();
         sec.id = SecId{ i: s.input_secs.len + 1i64 };
         sec.file = g.def_file;

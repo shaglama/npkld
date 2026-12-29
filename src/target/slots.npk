@@ -138,7 +138,7 @@ func:give_got = NIL(Session->:s, SymId:sid) never fails {
         pass NIL;
     }
     // An address in the image moves with it; a number or an absent symbol doesn't.
-    bool:fixed_value = (g.def == DefKind.None || g.def_shndx == SHN_ABS) && !g.canonical_plt;
+    bool:fixed_value = (g.def == DefKind.None || g.def_shndx == SEC_ABS) && !g.canonical_plt;
     if ((raw link_mode_is_pic(s.opts.mode)) && !fixed_value) {
         drop add_table_reloc(s, Made.Got, off, R_X86_64_RELATIVE, sid);
     }

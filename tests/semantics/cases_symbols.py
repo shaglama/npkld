@@ -109,6 +109,26 @@ def library_calls_back_into_program(t):
 
 
 @case
+def object_has_more_sections_than_16_bits_count(t):
+    """Then real sections have the numbers by which files mark absolute and common symbols."""
+    first, last = 65270, 65545 # 0xFF00 to 0xFFFF, wherever the assembler begins to count
+    code = [f'.section .text.f{i},"ax",@progbits\n' + (
+                f".globl f{i}\nf{i}: mov ${i}, %eax\n" if first <= i < last else "") + "ret\n" for i in range(last)]
+    names = [f"f{i}" for i in range(first, last)]
+    objs = [t.obj("many.s", "".join(code)), t.obj("main.c", f"""
+        #include <stdio.h>
+        int {", ".join(f"{name}(void)" for name in names)};
+        int (*all[])(void) = {{ {", ".join(names)} }};
+        int main(void){{
+            int wrong = 0;
+            for (int i = 0; i < {len(names)}; i++) wrong += all[i]() != {first} + i;
+            printf("%d wrong\\n", wrong);
+        }}""", "-fPIE")]
+    for name, flags in {"fixed": ["-static"], "moved": ["-static-pie"]}.items():
+        t.prints(t.link(name, *objs, *flags), "0 wrong")
+
+
+@case
 def weak_reference_does_not_need_library(t):
     """An --as-needed library that only weak references want isn't loaded, and they are 0."""
     t.obj("lib.c", "int wfn(void){ return 7; }", "-fPIC")

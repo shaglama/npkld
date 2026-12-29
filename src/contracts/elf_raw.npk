@@ -41,6 +41,14 @@ pub fixed uint32:SHN_ABS       = 0FFF1hexu32;
 pub fixed uint32:SHN_COMMON    = 0FFF2hexu32;
 pub fixed uint32:SHN_XINDEX    = 0FFFFhexu32;
 
+// What npkld's own tables have for these. If there are enough sections, real ones have the
+// numbers from SHN_LORESERVE on too, which files keep apart (SHT_SYMTAB_SHNDX).
+pub fixed uint32:SEC_ABS          = 0FFFFFFF1hexu32;
+pub fixed uint32:SEC_COMMON       = 0FFFFFFF2hexu32;
+pub fixed uint32:SEC_LARGE_COMMON = 0FFFFFF02hexu32;
+
+pub func:special_section = uint32(uint32:st_shndx) pure never fails { pass st_shndx | 0FFFF0000hexu32; };
+
 // Section types (sh_type)
 pub fixed uint32:SHT_NULL           = 0u32;
 pub fixed uint32:SHT_PROGBITS       = 1u32;

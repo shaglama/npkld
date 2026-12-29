@@ -265,7 +265,7 @@ pub func:register_script_symbols = NIL(Session->:s) never fails {
         Symbol:g = s.symbols[y.sym.i - 1i64];
         drop forget_definition(@g);
         g.def = DefKind.StrongDef;
-        g.def_shndx = is (y.val.kind == ScrValKind.ValAddress) : 1u32 : SHN_ABS;
+        g.def_shndx = is (y.val.kind == ScrValKind.ValAddress) : 1u32 : SEC_ABS;
         g.def_type = sym_type;
         g.is_synth = true;
         if (it.is_hidden) { g.visibility = raw strictest_visibility(g.visibility, STV_HIDDEN); }

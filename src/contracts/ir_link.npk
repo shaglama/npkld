@@ -104,7 +104,7 @@ pub struct:InputSym = {
     uint8:bind;
     uint8:typ;
     uint8:vis;
-    uint32:shndx;        // resolved 32-bit section index
+    uint32:shndx;        // its section, even beyond 65,280, or SEC_ABS and the like
     SecId:sec;           // mapped InputSec, or NO_SEC
     uint64:value;
     uint64:size;
@@ -153,11 +153,11 @@ pub struct:Symbol = {
     DefKind:def;
     FileId:def_file;
     SecId:def_sec;
-    uint32:def_shndx;    // SHN_ABS, SHN_COMMON, or a section: its number in the input,
+    uint32:def_shndx;    // SEC_ABS, SEC_COMMON, or a section: its number in the input,
                          // or in the output for a symbol that the linker makes
     uint64:def_value;
     uint64:def_size;
-    uint64:def_align;    // for SHN_COMMON merging
+    uint64:def_align;    // of a common symbol
     uint8:def_type;      // STT_*
     uint8:visibility;    // strictest STV_* of its mentions in objects
     uint8:lib_vis;       // STV_* it has in the library that defines it

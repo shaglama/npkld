@@ -39,7 +39,7 @@ pub func:is_listed_local = bool(Session->:s, InputSym->:isym) never fails {
     if (s.opts.locals == LocalSyms.LocalsNone) { pass false; }
     if (isym.sec.i > 0i64) {
         if (!(raw is_in_output(s, isym.sec, isym.value))) { pass false; }
-    } else if (isym.shndx != SHN_ABS) { pass false; }
+    } else if (isym.shndx != SEC_ABS) { pass false; }
     if (s.opts.locals == LocalSyms.LocalsAll || !(raw str_starts_lit(s, isym.name, ".L"))) { pass true; }
     // Assemblers drop their own labels, except where a mergeable section needs them.
     if (s.opts.locals == LocalSyms.LocalsNoTemps || isym.sec.i <= 0i64) { pass false; }
@@ -85,7 +85,7 @@ func:put_symbol = NIL(Session->:s, SymtabOut->:o, StrTable->:names, StrId:name, 
     drop store_u32(img, at, name_off);
     img[at + 4i64] = e.info;
     img[at + 5i64] = other;
-    drop store_u16(img, at + 6i64, e.shndx =>! uint16);
+    drop store_u16(img, at + 6i64, (e.shndx & 0FFFFhexu32) =>! uint16);
     drop store_u64(img, at + 8i64, e.value);
     drop store_u64(img, at + 16i64, e.size);
     o.count = o.count + 1i64;

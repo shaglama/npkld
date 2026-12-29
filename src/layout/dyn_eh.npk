@@ -448,7 +448,7 @@ func:emit_dynsym = NIL(Session->:s, uint8[]:img) never fails {
         drop patch_u32(img, dst, s.dynsym_items[i].dynstr_off);
         drop patch_u8(img, dst + 4i64, e.info);
         drop patch_u8(img, dst + 5i64, g.visibility);
-        drop patch_u16(img, dst + 6i64, e.shndx =>! uint16);
+        drop patch_u16(img, dst + 6i64, (e.shndx & 0FFFFhexu32) =>! uint16);
         drop patch_u64(img, dst + 8i64, e.value);
         drop patch_u64(img, dst + 16i64, e.size);
     }

@@ -65,7 +65,7 @@ pub func:define_cli_numbers = NIL(Session->:s) never fails {
         Symbol:g = s.symbols[sid.i - 1i64];
         drop forget_definition(@g);
         g.def = DefKind.StrongDef;
-        g.def_shndx = SHN_ABS;
+        g.def_shndx = SEC_ABS;
         g.def_value = d.offset;
         g.def_type = STT_NOTYPE;
         g.is_synth = false;

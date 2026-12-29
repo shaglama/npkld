@@ -62,7 +62,7 @@ func:target_of = Target(Session->:s, InputSym->:isym) never fails {
         }
         pass Target{
             sym: isym.global_sym, typ: g.def_type, dynamic: g.preemptible || shared,
-            undefined: g.def == DefKind.None, absolute: g.def_shndx == SHN_ABS && !shared, scripted: g.is_synth, far: far,
+            undefined: g.def == DefKind.None, absolute: g.def_shndx == SEC_ABS && !shared, scripted: g.is_synth, far: far,
             ifunc: raw sym_is_local_ifunc(g), dropped: dropped, tls_section: false
         };
     }
@@ -78,7 +78,7 @@ func:target_of = Target(Session->:s, InputSym->:isym) never fails {
     pass Target{
         sym: NO_SYM, typ: isym.typ, dynamic: false, undefined: false,
         // Symbol 0, which stands for no symbol, is the number 0.
-        absolute: isym.shndx == SHN_ABS || isym.shndx == SHN_UNDEF, scripted: false, far: large,
+        absolute: isym.shndx == SEC_ABS || isym.shndx == SHN_UNDEF, scripted: false, far: large,
         ifunc: isym.typ == STT_GNU_IFUNC, dropped: gone, tls_section: tls
     };
 };
@@ -94,7 +94,7 @@ func:record_of = SymId(Session->:s, Scan:m, InputReloc:rel) never fails {
     g.def = DefKind.StrongDef;
     g.def_file = m.file;
     g.def_sec = isym.sec;
-    g.def_shndx = is (isym.shndx == SHN_UNDEF) : SHN_ABS : isym.shndx;
+    g.def_shndx = is (isym.shndx == SHN_UNDEF) : SEC_ABS : isym.shndx;
     g.def_value = isym.value;
     g.def_size = isym.size;
     g.def_type = isym.typ;

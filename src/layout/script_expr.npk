@@ -92,7 +92,7 @@ func:undefined = ScrVal(Session->:s, Eval->:ev, StrId:name) never fails {
 // The address of offset `off` of an input section, in the output section it went to.
 func:input_address = ScrVal(Session->:s, SecId:sec, uint64:off) never fails {
     uint32:n = raw section_number(s, sec);
-    OutSecId:os = is (n == SHN_ABS) : NO_OUT_SEC : (OutSecId{ i: n => int64 });
+    OutSecId:os = is (n == SEC_ABS) : NO_OUT_SEC : (OutSecId{ i: n => int64 });
     pass raw address(raw input_vaddr(s, sec, off), os);
 };
 

@@ -786,7 +786,7 @@ func:finish_symbols = NIL(Session->:s) never fails {
         Symbol->:g = @s.symbols[y.sym.i - 1i64];
         if (!g.is_synth) { continue; } // --defsym has replaced it
         g.final_vaddr = y.val.v;
-        if (g.def_shndx != SHN_ABS) { g.def_shndx = is (y.val.sec.i > 0i64) : (y.val.sec.i =>! uint32) : 1u32; }
+        if (g.def_shndx != SEC_ABS) { g.def_shndx = is (y.val.sec.i > 0i64) : (y.val.sec.i =>! uint32) : 1u32; }
     }
     pass NIL;
 };

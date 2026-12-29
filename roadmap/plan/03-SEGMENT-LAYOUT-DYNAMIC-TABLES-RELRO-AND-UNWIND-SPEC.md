@@ -58,6 +58,7 @@ A program with `-z now`, `.rodata` 0x100, code 0x1D0, `.tdata` 4 bytes and `.tbs
 
 - `.note.gnu.property` is made from those of the objects, whose own ones don't go out. It says that the output works with a shadow stack if all objects do or `-z shstk` is given, and it names each level of the instruction set that some object needs. It never says that every indirect jump leads to an `ENDBR64`, because the stubs of the PLT have none.
 - `.note.gnu.build-id` is described in §6, and `.note.package` has the text of `--package-metadata`.
+- §7 says what's different in an object.
 
 ### Stack
 
@@ -195,3 +196,45 @@ A section that was dropped with its group is another matter if it isn't loaded e
 - **Writing.** The image goes to `PATH.npkld.tmp.PID` beside the output, which then takes the output's name. So nobody sees half a file, a failed link leaves the old one alone, and a program that's running can be replaced. If the output is a device or another special file, it's written directly. An output has the rights 0777 and a report 0666, without those that `umask` takes away.
 - The same inputs give the same file. Nothing from the clock, the environment, memory addresses, or the names of temporary files goes in. The path of an input isn't in the output, except `DT_NEEDED` for a library given by its path, and nothing but the last part of the output's name can be. `-Map` has paths as they were written.
 - The proof of that is doc 04 §3: two directories, two environments, and the inputs copied elsewhere.
+
+## 7. Objects made of others (`src/layout/object_layout.npk`, `src/emit/object_*.npk`)
+
+`-r` makes an `ET_REL` file. One rule stands behind all others here: **linking that file gives what linking its parts gives.** So nothing is decided that the last link could still decide, but everything that depends on which file something came from.
+
+**The file.** No entry, no program headers, no names that the linker makes, no dynamic tables, no `.eh_frame_hdr`. The section headers are: the groups, the loaded sections, the others, the relocations of each section that has some, `.symtab`, `.symtab_shndx` if it's needed, `.strtab`, `.shstrtab`. There may be more than 65,280 sections, with the escapes of doc 01 §1.1. OSABI is GNU if there's a unique or an IFUNC symbol, or a section with `SHF_GNU_RETAIN`.
+
+**Sections.**
+
+- Two are joined if they have the same whole name, not just one family as in §1, and agree in `SHF_ALLOC`, `SHF_TLS`, `SHF_X86_64_LARGE`, `SHF_GNU_RETAIN` and `SHF_EXCLUDE`. So `--gc-sections` and the order of constructors still have something to work with later.
+- One with `SHF_LINK_ORDER` is only joined with others that describe parts of the same output section.
+- What §1 leaves out because it's meant for a linker goes out: `SHF_EXCLUDE`, `.note.GNU-*`, `.gnu.warning.*`, and Clang's notes on libraries and options. Its tables by symbol number (`SHT_LLVM_ADDRSIG`, `SHT_LLVM_CALL_GRAPH_PROFILE`) don't, and what's for link-time optimization doesn't either, since it wouldn't fit the joined code.
+- **Groups.** The first of each signature stays, as in every link, and is still a group. Its members are never joined with anything, and its list is written anew: the flags, then the new numbers of the members that are left, each with that of its relocations. The signature is a global symbol, or a local one of that file; if the table has neither, it gets a local symbol of that name. `--force-group-allocation` makes ordinary sections of the members.
+- **Mergeable sections** are merged as in §4 and keep their flags, so that it can be done again. If a script puts something else between the pieces, or the pieces can't be told apart any more, the flags go.
+
+**Relocations** aren't applied. Each one moves with its section, and refers to
+
+| what it referred to | from now on |
+| :--- | :--- |
+| a global symbol | the same |
+| a local symbol | the same, which then is in the table even with `-x` or `-s` |
+| the symbol of a section | the symbol of the output section, with the way there in the addend. For a merged string that's the way to the piece that value and addend select (doc 01 §1.3) |
+| the same, where the addend doesn't mean a place in the section, as for a slot in the GOT | a local symbol without a name at the place where the input section went |
+| something in a group that was dropped, if another copy stays that is the same (§5.2) | that copy |
+| something else that was dropped | nothing: in debug and unwind sections the field gets the marker of §5.2 and the relocation goes, elsewhere it's `NPKLD-REL-009` |
+
+Their types and offsets are checked as in other links. Whether a value fits its field, nobody can know yet.
+
+**Symbols.** First those of sections, as far as relocations need them, then file by file the local ones, with the names of the source files, then the signatures of groups, and the global ones in the order in which they were first named. A name has its version, as `name@V` or `name@@V`. Common symbols stay common, with the largest size and alignment, and `-d` gives them a place. An undefined one is there if something refers to it, or if it's asked for by `-u`. `-x`, `-X` and `-s` leave out local ones that neither a relocation nor a group needs. `--defsym` can't give a common symbol another name, as that would need its place (`NPKLD-SYM-002`).
+
+**Unwind records** are taken over one by one as in §5.1, each CIE once, without those of dropped functions. The four zero bytes at the end are only there if an input has them, since a record behind them would never be found.
+
+**Notes.**
+
+- `.note.gnu.property` has all properties whose rule is known, by the ranges of their numbers: bits that count only if every object has them, bits of which one object is enough, the largest stack size. §1 says what an image keeps of that.
+- `.note.GNU-stack` is there if an input has it, and executable if one of them is, as with GNU `ld`. `-z execstack` and `-z noexecstack` decide by themselves. If no input has the note, the output has none, and goes on counting as an object that might need such a stack.
+- `.note.GNU-split-stack` and its like say of a whole file that its functions check their stack. A file with it can't be joined with one that has code and lacks it (`NPKLD-REL-011`).
+- `--build-id` and `--package-metadata` work as in §6. The build IDs of the inputs are left out as always.
+
+**`--gc-sections`** has no root unless `-e`, `-u`, `--require-defined`, `ENTRY` or `EXTERN` names one. Without any it's an error (`NPKLD-CLI-007`), as with GNU `ld`. `__start_NAME` keeps the sections called `NAME` although only the last link defines it.
+
+**A linker script** says what's joined, in which order and under which name, what's discarded, and which data and symbols there are. Every section begins at 0: addresses of sections, load addresses, `MEMORY` and `PHDRS` are read and have no effect. `OUTPUT_FORMAT(binary)` is an error. The script for the Linux kernel's modules is the example.

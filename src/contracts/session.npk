@@ -166,9 +166,12 @@ pub struct:Options = {
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
+    bool:stack_given;           // one of the two was
     bool:shstk;                 // -z shstk: claim shadow stack support, whatever the objects say
     uint64:stack_size;          // -z stack-size
     uint32:split_stack_more;    // --split-stack-adjust-size
+    bool:define_common;         // -d: common symbols get their place in a relocatable object too
+    bool:join_groups;           // --force-group-allocation: section groups end with -r
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
     uint64:dt_flags;            // -z origin
@@ -295,7 +298,7 @@ pub struct:Session = {
     List<ComdatGroup>:groups;
     Region:piece_map;
     Piece[]:pieces;            // of mergeable sections
-    List<SecId>:pools;         // the sections that those went to
+    List<Pool>:pools;          // the sections that those went to
     int64:first_made;          // where the linker's own begin in input_secs, or -1
     bool:has_linked;           // some section in the output has SHF_LINK_ORDER
     Region:sym_map;
@@ -317,6 +320,7 @@ pub struct:Session = {
     Region:fde_map;
     EhFde[]:eh_fdes;
     bool:eh_fallback_raw;
+    bool:eh_has_end;           // an input's .eh_frame ends with a record without a length
     // Archives, shared versions, version scripts, and -T linker scripts
     List<Archive>:archives;
     List<ArchiveMember>:archive_members;
@@ -342,8 +346,7 @@ pub struct:Session = {
     List<uint32>:needed_offs;
     List<DynEntry>:dyn_entries;
     uint32:soname_off;
-    uint32:x86_features;       // for .note.gnu.property (layout/property_note.npk)
-    uint32:isa_needed;
+    List<Property>:properties; // for .note.gnu.property (layout/property_note.npk)
     uint64:base_vaddr;         // where the image begins
     uint64:headers_vaddr;      // where the headers of the file are in memory, or 0
     uint64:contents_size;      // of the file up to the end of the last section with contents
@@ -400,9 +403,12 @@ pub func:options_default = Options() never fails {
         relro: true,
         bind_now: true,
         execstack: false,
+        stack_given: false,
         shstk: false,
         stack_size: 0u64,
         split_stack_more: 04000hexu32,
+        define_common: false,
+        join_groups: false,
         z_muldefs: false,
         z_nocopyreloc: false,
         dt_flags: 0u64,
@@ -505,7 +511,7 @@ pub func:session_init = Session() never fails {
         groups: raw list_init::<ComdatGroup>(8i64),
         piece_map: raw region_reserve(room / 32i64),
         pieces: raw no_table::<Piece>(),
-        pools: raw list_init::<SecId>(8i64),
+        pools: raw list_init::<Pool>(8i64),
         first_made: 0i64 - 1i64,
         has_linked: false,
         sym_map: raw region_reserve(room / 32i64),
@@ -527,6 +533,7 @@ pub func:session_init = Session() never fails {
         fde_map: raw region_reserve(room / 32i64),
         eh_fdes: raw no_table::<EhFde>(),
         eh_fallback_raw: false,
+        eh_has_end: false,
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),
         archive_offers: raw list_init::<ArchiveOffer>(4i64),
@@ -551,8 +558,7 @@ pub func:session_init = Session() never fails {
         needed_offs: raw list_init::<uint32>(8i64),
         dyn_entries: raw list_init::<DynEntry>(40i64),
         soname_off: 0u32,
-        x86_features: 0u32,
-        isa_needed: 0u32,
+        properties: raw list_init::<Property>(4i64),
         base_vaddr: 0400000hexu64,
         headers_vaddr: 0u64,
         contents_size: 0u64,

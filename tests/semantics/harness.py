@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -33,7 +34,7 @@ SHT_SYMTAB, SHT_DYNSYM = 2, 11
 STB_LOCAL, STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE = 0, 1, 2, 10
 STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION, STT_FILE, STT_TLS, STT_GNU_IFUNC = 0, 1, 2, 3, 4, 6, 10
 STV_DEFAULT, STV_HIDDEN, STV_PROTECTED = 0, 2, 3
-SHN_UNDEF, SHN_ABS = 0, 0xFFF1
+SHN_UNDEF, SHN_ABS, SHN_COMMON = 0, 0xFFF1, 0xFFF2
 SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR, SHF_LINK_ORDER = 1, 2, 4, 0x80
 PT_LOAD, PT_NOTE, PT_TLS, PT_GNU_PROPERTY, PT_GNU_RELRO = 1, 4, 7, 0x6474E553, 0x6474E552
 PF_X, PF_W, PF_R = 1, 2, 4
@@ -135,14 +136,19 @@ class Elf(ElfFile):
         return [table[v: table.index(b"\0", v)].decode() for v in self.dynamic(tag)]
 
     def relocs(self, name):
-        """(offset, type, symbol name, addend) for each entry of a SHT_RELA section."""
-        import struct
-        syms = self.read_symtab(SHT_DYNSYM)
-        data = self.content(name) if self.section_by_name(name) else b""
+        """(offset, type, symbol name, addend) for each entry of a SHT_RELA section.
+
+        A section symbol goes by the name of its section."""
+        sh = self.section_by_name(name)
+        if sh is None:
+            return []
+        in_object = self.shdrs[sh["sh_link"]]["sh_type"] == SHT_SYMTAB
+        syms = self.read_symtab(SHT_SYMTAB if in_object else SHT_DYNSYM)
         out = []
-        for off, info, add in struct.iter_unpack("<QQq", data):
-            sym = info >> 32
-            out.append((off, info & 0xFFFFFFFF, syms[sym]["name"] if sym else "", add))
+        for off, info, add in struct.iter_unpack("<QQq", self.section_bytes(sh)):
+            sym = syms[info >> 32] if info >> 32 else {"type": STT_NOTYPE, "name": ""}
+            called = self.shdrs[sym["shndx"]]["name"] if sym["type"] == STT_SECTION else sym["name"]
+            out.append((off, info & 0xFFFFFFFF, called, add))
         return out
 
 

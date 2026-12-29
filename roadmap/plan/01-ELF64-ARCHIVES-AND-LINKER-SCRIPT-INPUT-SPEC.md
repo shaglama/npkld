@@ -28,7 +28,7 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 
 ### 1.2 Groups
 
-A group has a 32-bit flag word and section indices. Its signature is the symbol `sh_info` of the symbol table `sh_link`; if that's a section symbol, the section's name. With `GRP_COMDAT` the first group of a signature stays, and the members of later ones are dropped before their symbols are entered. "First" is the order of §2.3. A member listed in two groups, or the group itself, is an error.
+A group has a 32-bit flag word and section indices. Its signature is the symbol `sh_info` of the symbol table `sh_link`; if that's a section symbol, the section's name. With `GRP_COMDAT` the first group of a signature stays, and the members of later ones are dropped before their symbols are entered. "First" is the order of §2.3. A member listed in two groups, or the group itself, is an error. With `-r` the group that stays goes out as one (doc 03 §7).
 
 A section with `SHF_LINK_ORDER` describes the one that its `sh_link` names. When that is dropped, here or by a linker script's `/DISCARD/`, so is the description, and whatever describes it in turn: a table of functions must not list the copy that stays twice.
 
@@ -49,7 +49,7 @@ A symbol of a dropped section may still be referred to: by debug and unwind sect
 - Symbols come from `.dynsym`, with versions as in §4. Hidden and internal ones aren't taken.
 - `--as-needed` applies to the libraries after it until `--no-as-needed`; `--push-state` and `--pop-state` save and restore it, with `-Bstatic` and `--whole-archive`. Such a library is needed if a strong reference from a regular object, in a section that's kept, ends up bound to it. A weak reference alone doesn't make it needed. A library named twice is needed if either mention says so.
 - `DT_NEEDED` follows the order of the command line, each name once. A library whose name is already in the link isn't read again, under whatever path it comes.
-- In a static link a shared library is an error (`NPKLD-ELF-012`): behind `-static` or `-Bstatic`, and in a flat image.
+- In a static link a shared library is an error (`NPKLD-ELF-012`): behind `-static` or `-Bstatic`, and with a flat image or an object (`-r`) as the output.
 - When the output is a program, every library that it needs is checked: each strong undefined symbol of it must be defined by an input or by another library of the link (`NPKLD-SYM-010`). That's left out for a library which itself needs one that isn't among the inputs. `--allow-shlib-undefined` and `--no-allow-shlib-undefined` decide otherwise.
 
 ### 1.5 Compressed sections

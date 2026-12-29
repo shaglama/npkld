@@ -179,7 +179,7 @@ pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
 
 // What a reference to a section that was dropped becomes (doc 03 section 5.2). A
 // 0 would end a list of ranges early.
-func:debug_tombstone = uint64(Session->:s, InputSec->:sec) never fails {
+pub func:debug_tombstone = uint64(Session->:s, InputSec->:sec) never fails {
     if (raw str_eq_lit(s, sec.name, ".debug_ranges") || raw str_eq_lit(s, sec.name, ".debug_loc")) {
         pass 1u64;
     }
@@ -194,6 +194,15 @@ func:suits_debug_info = bool(uint32:rt) pure never fails {
     pass rt == R_X86_64_64 || rt == R_X86_64_32 || rt == R_X86_64_32S || rt == R_X86_64_16 || rt == R_X86_64_8 ||
          rt == R_X86_64_PC64 || rt == R_X86_64_PC32 || rt == R_X86_64_PC16 || rt == R_X86_64_PC8 ||
          rt == R_X86_64_DTPOFF64 || rt == R_X86_64_DTPOFF32 || rt == R_X86_64_SIZE64 || rt == R_X86_64_SIZE32;
+};
+
+// Fill a field of `width` bytes with a value, or as much of it as it holds.
+pub func:put_short_value = NIL(uint8[]:img, int64:dst, int64:width, uint64:value) never fails {
+    if (width == 8i64) { drop patch_u64(img, dst, value); }
+    else if (width == 4i64) { drop patch_u32(img, dst, (value & 0FFFFFFFFhexu64) =>! uint32); }
+    else if (width == 2i64) { drop patch_u16(img, dst, (value & 0FFFFhexu64) =>! uint16); }
+    else if (width == 1i64) { drop patch_u8(img, dst, (value & 0FFhexu64) =>! uint8); }
+    pass NIL;
 };
 
 func:apply_debug_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
@@ -215,11 +224,7 @@ func:apply_debug_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri
     InputSym->:isym = @s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
     RelocValue:v = raw reloc_value(s, isym, rel.r_addend);
     if (v.dropped) {
-        // As much of it as the field holds.
-        if (width == 8i64) { drop patch_u64(img, dst, tombstone); }
-        else if (width == 4i64) { drop patch_u32(img, dst, (tombstone & 0FFFFFFFFhexu64) =>! uint32); }
-        else if (width == 2i64) { drop patch_u16(img, dst, (tombstone & 0FFFFhexu64) =>! uint16); }
-        else { drop patch_u8(img, dst, (tombstone & 0FFhexu64) =>! uint8); }
+        drop put_short_value(img, dst, width, tombstone);
         pass true;
     }
     uint64:val = v.sym +% v.add;

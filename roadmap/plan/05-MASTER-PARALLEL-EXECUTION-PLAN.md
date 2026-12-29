@@ -11,7 +11,7 @@
 - **Stage 4 (`WP-30`..`WP-36`)**: All 42 relocation types, the changed instructions, build ID, map, the writer, and the audit.
 - **Stage 5 (`WP-38`, `WP-39`)**: The large comparisons, damaged input and the rungs.
 
-**Version 0.1.0** has static, PIE, position-dependent, shared and flat outputs, archives of all kinds but BSD's, linker scripts, symbol versions, immediate and lazy binding, all four TLS models and TLS descriptors, the small, medium and large code models, compressed inputs, and packed relocations. All six rungs pass.
+**Version 0.1.0** has static, PIE, position-dependent, shared and flat outputs, joined objects, archives of all kinds but BSD's, linker scripts, symbol versions, immediate and lazy binding, all four TLS models and TLS descriptors, the small, medium and large code models, compressed inputs, and packed relocations. All six rungs pass.
 
 ## 2. Work Package Table (`WP-00`..`WP-39`)
 
@@ -43,7 +43,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-21` | `Stage 3 / Track D` | `src/target/tls_ifunc_plan.npk` | `PORT-06, PORT-07 -> NONE` | Which row of doc 02 §3 and §4 applies to each reference (`AT-13`, `AT-19`) |
 | `WP-22` | `Stage 3 / Track D` | `src/target/x86_64_scan.npk`, `src/target/slots.npk` | `PORT-06, PORT-07, WP-20, WP-21 -> PORT-08` | `SlotPlan`: every slot, stub, copy, dynamic relocation and changed instruction, before layout (`AT-12`, `AT-13`) |
 | `WP-23` | `Stage 3 / Track D` | `src/target/plt_stubs.npk` | `PORT-08 -> NONE` | The bytes of `.plt`, `.plt.got` and `.iplt` (`AT-12`) |
-| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, and the order of constructors; the linker's own sections (`AT-14`) |
+| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, and the order of constructors; the linker's own sections (`AT-14`, `AT-28`) |
 | `WP-25` | `Stage 3 / Track E` | `src/layout/script_match.npk`, `src/layout/script_expr.npk`, `src/layout/script_group.npk`, `src/layout/script_layout.npk` | `PORT-05, PORT-07 -> NONE` | The layout that a script of `-T` asks for (`AT-15`, `AT-28`) |
 | `WP-26` | `Stage 3 / Track E` | `src/layout/segments.npk` | `PORT-07, PORT-08, WP-24, WP-25 -> PORT-09` | Doc 03 §1 with its worked examples (`AT-14`, `AT-16`) |
 | `WP-27` | `Stage 3 / Track E` | `src/layout/gnu_hash.npk` | `PORT-06, PORT-09 -> NONE` | The order of `.dynsym`, `.gnu.hash` and `.hash` (`AT-17`) |
@@ -54,7 +54,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-32` | `Stage 4 / Track D` | `src/reloc/apply_x64.npk`, `src/reloc/addresses.npk` | `PORT-09, PORT-10, WP-30, WP-31 -> PORT-11` | The 42 accepted types, the refused ones by name, debug sections (`AT-19`, `AT-20`) |
 | `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, SHA-1 or SHA-256 (`AT-21`) |
 | `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
-| `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, write and rename (`AT-15`, `AT-21`) |
+| `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_relocs.npk`, `src/emit/object_syms.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`) |
 | `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 36 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
 | `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28`, `AT-29`) |
@@ -110,7 +110,6 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 
 | What | Who would use it |
 | :--- | :--- |
-| `-r`, objects joined into one object | `npkcee -r`, kernel modules, some libraries' builds |
 | `--compress-debug-sections=zlib\|zstd` for outputs. Compressed inputs are read. | `npkcee -gz`, distributions |
 | Link-time optimization | builds with `-flto` |
 | `--icf`, `--gdb-index`, `--cref`, `--emit-relocs`, `--start-lib`, `-b binary` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |

@@ -1,6 +1,6 @@
 # npkld
 
-A linker for x86-64 Linux, written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It can take the place of GNU ld or ld.lld in links made by GCC, Clang or Nitpick, and turns their objects into programs, position-independent programs, shared libraries, or images laid out by a linker script.
+A linker for x86-64 Linux, written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick). It can take the place of GNU ld or ld.lld in links made by GCC, Clang or Nitpick, and turns their objects into programs, position-independent programs, shared libraries, images laid out by a linker script, or larger objects.
 
 It is written from the specifications, with no code from other linkers, and it is one static program without any library.
 
@@ -46,17 +46,17 @@ To see which linker ran, add `-Wl,--version` to the compiler's command line.
 
 ## What it does
 
-- **Kinds of output**: static programs, static PIE, PIE, position-dependent dynamic programs, shared libraries, flat binary images.
+- **Kinds of output**: static programs, static PIE, PIE, position-dependent dynamic programs, shared libraries, flat binary images, and objects joined into one (`-r`).
 - **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, and compressed debug sections.
 - **Symbols**: weak, common, hidden, protected, unique and versioned symbols, version scripts, `--wrap`, `--defsym`, `-Bsymbolic`, and duplicates resolved as the other linkers do.
 - **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC.
 - **Smaller outputs**: `--gc-sections`, equal strings and constants once, unwind records without those of dropped code, packed relocations.
-- **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels, firmware, and the script that GNU ld has built in.
+- **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels and their modules, firmware, and the script that GNU ld has built in.
 - **Protection**: no memory is both writable and executable, tables of the loader are read-only after the start, and the stack isn't executable, unless you ask for it.
 - **Diagnostics** with a code, a place and all references to an undefined symbol, [as text or as JSON](docs/DIAGNOSTICS.md).
 - **The same bytes** from the same inputs, always.
 
-What is missing, above all: relocatable output (`-r`), link-time optimization, identical code folding, and other processors than x86-64.
+What is missing, above all: link-time optimization, identical code folding, compressed debug sections in the output, and other processors than x86-64.
 
 ## How fast it is
 

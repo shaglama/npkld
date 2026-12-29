@@ -12,6 +12,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../io/region.npk".*;
+use "../input/elf_reader.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../layout/made_secs.npk".*;
@@ -65,6 +66,12 @@ func:eh_record_at = int64(Session->:s, bool:fdes, SecId:sec, uint64:off) never f
     pass lo - 1i64;
 };
 
+// The zeros that end .eh_frame. If it's going to be linked again, it has them only if one
+// of the inputs does.
+pub func:eh_end_size = uint64(Session->:s) never fails {
+    pass is (s.opts.mode != LinkMode.Relocatable || s.eh_has_end) : 4u64 : 0u64;
+};
+
 // Where offset `off` of an input .eh_frame went. Its records moved one by one
 // (doc 03 section 5.1), so an address in one keeps its distance to the record's
 // start. crtbeginT.o takes the start of all of them from an empty section, and
@@ -88,7 +95,7 @@ func:eh_frame_vaddr = uint64(Session->:s, SecId:sec, uint64:off) never fails {
         }
     }
     if (s.input_secs[sec.i - 1i64].sh_size == 0u64) { pass start; }
-    pass start +% (raw made_size(s, Made.EhFrame)) -% 4u64;
+    pass start +% (raw made_size(s, Made.EhFrame)) -% (raw eh_end_size(s));
 };
 
 func:placed_vaddr = uint64(Session->:s, InputSec->:sec, uint64:off) never fails {
@@ -127,18 +134,19 @@ func:unpacked_size = uint64(Session->:s, InputSec->:sec) never fails {
     pass raw load_u64(s.raw_bytes, s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + 8i64);
 };
 
-// The copy of a dropped section that is in the output, or NO_SEC. GCC's macros of a header
-// are a group of their own, which every object has that includes it, and refers to. Code
-// may differ between two copies of a function, but these are the same (doc 03 section 5.2).
-func:kept_copy = SecId(Session->:s, InputSec->:sec) never fails {
+// A section, or if it was dropped, the copy of it that is in the output, or else NO_SEC.
+// GCC's macros of a header are a group of their own, which every object has that includes
+// it, and refers to. Code may differ between two copies of a function, but these are the
+// same (doc 03 section 5.2).
+pub func:kept_section = SecId(Session->:s, SecId:id) never fails {
+    InputSec->:sec = @s.input_secs[id.i - 1i64];
+    if (!sec.discarded) { pass id; }
     if (sec.group.i <= 0i64 || (sec.sh_flags & SHF_ALLOC) != 0u64) { pass NO_SEC; }
     GroupId:kept = s.groups[sec.group.i - 1i64].instead;
     if (kept.i <= 0i64) { pass NO_SEC; }
     ComdatGroup:g = s.groups[kept.i - 1i64];
-    int64:first_sec = g.sec.i - 1i64 - s.input_secs[g.sec.i - 1i64].shndx;
     for (int64:k in 0i64...g.member_count) {
-        int64:i = first_sec + ((raw load_u32(s.raw_bytes, g.members_at + (k * 4i64))) => int64);
-        InputSec->:copy = @s.input_secs[i];
+        InputSec->:copy = @s.input_secs[raw group_member(s, @g, k)];
         if (copy.name.i != sec.name.i || copy.discarded || copy.sh_size != (raw unpacked_size(s, sec))) { continue; }
         pass copy.id;
     }
@@ -164,8 +172,7 @@ pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, int64:addend) ne
         pass RelocValue{ sym: abs, add: add, size: isym.size,
                          undefined: isym.shndx == SHN_UNDEF, dropped: false };
     }
-    SecId:home = isym.sec;
-    if (s.input_secs[home.i - 1i64].discarded) { home = raw kept_copy(s, @s.input_secs[home.i - 1i64]); }
+    SecId:home = raw kept_section(s, isym.sec);
     if (home.i <= 0i64) { pass raw dropped_value(); }
     if (s.input_secs[home.i - 1i64].body == SecBody.Pieces && isym.typ == STT_SECTION) {
         // The section stands for the piece the addend selects (doc 01 section 1.3).

@@ -1,5 +1,5 @@
 // npkld — Clean-room System V AMD64 ELF64 static, static-PIE, PIE, dynamic,
-// shared-library, and flat-binary linker in Nitpick (plan doc 00 & WP-37).
+// shared-library, flat-binary, and relocatable linker in Nitpick (plan doc 00 & WP-37).
 //
 // Exit codes:
 //   0 — clean link
@@ -39,12 +39,14 @@ use "./resolve/script_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
 use "./target/x86_64_scan.npk".*;
 use "./layout/made_secs.npk".*;
+use "./layout/object_layout.npk".*;
 use "./layout/property_note.npk".*;
 use "./layout/dyn_eh.npk".*;
 use "./layout/segments.npk".*;
 use "./layout/script_match.npk".*;
 use "./layout/script_layout.npk".*;
 use "./emit/writer.npk".*;
+use "./emit/object_out.npk".*;
 use "./emit/dep_file.npk".*;
 use "./emit/memory_usage.npk".*;
 
@@ -157,7 +159,15 @@ func:has_shared_library = bool(Session->:s) never fails {
     pass false;
 };
 
-// What all scripts together say about the image.
+// Whether --gc-sections knows what to keep. An object has no start by itself.
+func:has_roots = bool(Session->:s) never fails {
+    if (s.opts.mode != LinkMode.Relocatable || !s.opts.gc_sections || s.opts.entry_given) { pass true; }
+    if (s.opts.undef_syms.count > 0i64 || s.opts.req_def_syms.count > 0i64) { pass true; }
+    discard(raw diag_simple(s, CLI_CONFLICT, "--gc-sections with -r needs -e, -u or --require-defined, to know what to keep"));
+    pass false;
+};
+
+// What all scripts together say about the output.
 func:check_script = bool(Session->:s) never fails {
     if (s.opts.section_starts.count > 0i64) {
         if (!s.script.has_sections) {
@@ -171,9 +181,14 @@ func:check_script = bool(Session->:s) never fails {
         s.opts.entry = raw str_copy(raw str_text(s, s.script.entry));
         s.opts.entry_given = true;
     }
-    if (s.script.phdrs.count == 0i64 || s.script.has_sections) { pass true; }
-    discard(raw diag_simple(s, SCR_PHDRS, "PHDRS without SECTIONS"));
-    pass false;
+    if (s.script.phdrs.count > 0i64 && !s.script.has_sections) {
+        discard(raw diag_simple(s, SCR_PHDRS, "PHDRS without SECTIONS"));
+        pass false;
+    }
+    // Without a script, an object is laid out as if there were an empty one: every section
+    // has a place of its own.
+    if (s.opts.mode == LinkMode.Relocatable) { s.script.has_sections = true; }
+    pass raw has_roots(s);
 };
 
 // Without a shared library there is nothing for a loader to do, and with one it's needed
@@ -218,9 +233,21 @@ func:lay_out = bool(Session->:s) never fails {
     pass true;
 };
 
+// The second half of the work for -r: join what stays, and write it with its symbols
+// and relocations. Nothing is asked about undefined symbols, or decided about loading.
+func:join_objects = bool(Session->:s) never fails {
+    drop add_made_sections(s);
+    drop match_made_sections(s);
+    drop plan_object(s);
+    if (!(raw layout_object(s)) || s.error_count > 0i64) { pass false; }
+    if (!(raw emit_object(s))) { pass false; }
+    pass s.opts.dep_file.len == 0i64 || raw write_dep_file(s);
+};
+
 // Everything from the inputs to the output file. False after an error, which has
 // been recorded.
 func:link = bool(Session->:s) never fails {
+    bool:relocatable = s.opts.mode == LinkMode.Relocatable;
     if (!(raw read_option_files(s))) { pass false; }
     bool:loaded = raw load_inputs(s);
     drop trace_symbols(s); // above all when something is wrong with them
@@ -230,19 +257,20 @@ func:link = bool(Session->:s) never fails {
     // What every name means.
     drop check_archive_backrefs(s);
     drop check_archive_duplicates(s);
-    drop allocate_commons(s);
+    if (!relocatable || s.opts.define_common) { drop allocate_commons(s); }
     drop define_cli_numbers(s);
     drop match_inputs(s);
     drop register_script_symbols(s);
     drop trace_script_symbols(s);
-    drop register_synth_symbols(s);
+    if (!relocatable) { drop register_synth_symbols(s); }
     if (!(raw define_cli_aliases(s))) { pass false; }
     if (!(raw check_required_symbols(s))) { pass false; }
-    drop compute_symbol_exports(s);
+    if (!relocatable) { drop compute_symbol_exports(s); }
 
     // What stays, and what it needs.
     drop combine_property_notes(s);
     drop run_gc_and_merge(s);
+    if (relocatable) { pass raw join_objects(s); }
     drop finalize_as_needed(s);
     drop check_shared_libraries(s);
     drop add_made_sections(s);

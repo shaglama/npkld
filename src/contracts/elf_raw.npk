@@ -49,6 +49,11 @@ pub fixed uint32:SEC_LARGE_COMMON = 0FFFFFF02hexu32;
 
 pub func:special_section = uint32(uint32:st_shndx) pure never fails { pass st_shndx | 0FFFF0000hexu32; };
 
+// True for the number of a real section that a symbol's 16 bits can't tell.
+pub func:is_far_section = bool(uint32:section) pure never fails {
+    pass section >= SHN_LORESERVE && section < (raw special_section(SHN_LORESERVE));
+};
+
 // Section types (sh_type)
 pub fixed uint32:SHT_NULL           = 0u32;
 pub fixed uint32:SHT_PROGBITS       = 1u32;
@@ -381,6 +386,16 @@ pub func:reloc_is_got_slot = bool(uint32:t) pure never fails {
 
 pub func:reloc_is_pcrel = bool(uint32:t) pure never fails {
     pass ((raw reloc_traits(t)) & FROM_PLACE) != 0u8;
+};
+
+// True if the value is where the symbol is, plus the addend, or the distance to that from
+// somewhere. Then another symbol does as well, with an addend that makes up for it.
+pub func:reloc_is_sum = bool(uint32:t) pure never fails {
+    uint32:b = raw reloc_base(t);
+    if (raw reloc_is_got_slot(b)) { pass false; }
+    if (b == R_X86_64_GOTPC32 || b == R_X86_64_GOTPC64 || b == R_X86_64_SIZE32 || b == R_X86_64_SIZE64) { pass false; }
+    pass b != R_X86_64_TLSGD && b != R_X86_64_TLSLD && b != R_X86_64_GOTTPOFF &&
+         b != R_X86_64_GOTPC32_TLSDESC && b != R_X86_64_TLSDESC_CALL;
 };
 
 pub func:reloc_name = string(uint32:t) pure never fails {

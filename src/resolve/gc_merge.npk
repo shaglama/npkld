@@ -120,7 +120,9 @@ func:mark_symbol = NIL(Session->:s, Graph->:g, SymId:id) never fails {
     Symbol:sym = s.symbols[id.i - 1i64];
     if (sym.def == DefKind.SharedDef) { pass NIL; }
     if (sym.def_sec.i > 0i64) { drop mark_place(s, g, sym.def_sec, sym.def_value); }
-    if (sym.is_synth && !s.opts.start_stop_gc) { drop mark_start_stop(s, g, sym.name); }
+    // An object leaves it to the last link to define __start_NAME.
+    bool:made_later = s.opts.mode == LinkMode.Relocatable && sym.def == DefKind.None;
+    if ((sym.is_synth || made_later) && !s.opts.start_stop_gc) { drop mark_start_stop(s, g, sym.name); }
     pass NIL;
 };
 

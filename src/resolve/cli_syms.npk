@@ -13,6 +13,11 @@ use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../io/diag_json.npk".*;
 
+// With -r, common symbols are left to the last link.
+pub func:no_place_yet = string() pure never fails {
+    pass ": a common symbol, which gets its place with -d or in the last link";
+};
+
 // The command line, or a linker script, counts as an object with a strong reference
 // to the name.
 pub func:refer_to = NIL(Session->:s, StrId:name) never fails {
@@ -85,11 +90,12 @@ pub func:define_cli_aliases = bool(Session->:s) never fails {
         Symbol:g = s.symbols[sid.i - 1i64];
         SymId:target = raw sym_get_or_create(s, d.target); // which makes the table longer
         Symbol:t = s.symbols[target.i - 1i64];
-        if (t.def == DefKind.None || t.def == DefKind.SharedDef) {
+        if (t.def == DefKind.None || t.def == DefKind.SharedDef || t.def == DefKind.CommonDef) {
             Place:p = raw no_place();
             p.symbol = d.name;
-            discard(raw diag_record(s, SYM_UNDEFINED,
-                                    string_concat(raw str_text(s, d.target), " (named by --defsym)"), p));
+            string:why = is (t.def == DefKind.CommonDef) : (raw no_place_yet()) : "";
+            why = string_concat(raw str_text(s, d.target), string_concat(" (named by --defsym)", why));
+            discard(raw diag_record(s, SYM_UNDEFINED, why, p));
             ok = false;
             continue;
         }

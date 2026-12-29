@@ -1,0 +1,277 @@
+// The sections of an object that is made of others, for -r (plan doc 03 section 7).
+//
+// Linking such an object has to give what linking its parts gives. So sections are only
+// joined if it makes no difference which of them something is in: if they have the same name
+// and are of the same kind. The members of a group stay sections of their own, because the
+// last link drops them one group at a time.
+
+mod:object_layout;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
+use "../input/elf_reader.npk".*;
+use "../input/layout_script.npk".*;
+use "../emit/build_id.npk".*;
+use "../reloc/addresses.npk".*;
+use "./eh_frame_hdr.npk".*;
+use "./made_secs.npk".*;
+use "./package_note.npk".*;
+use "./property_note.npk".*;
+use "./script_match.npk".*;
+use "./sec_group.npk".*;
+
+fixed int64:NONE    = -1i64;
+fixed int64:UNKNOWN = -2i64;
+
+// --- where sections go -------------------------------------------------------
+
+// Sections of one name are joined if they agree in these. What --gc-sections has to keep,
+// and what programs don't get, would otherwise take the rest along.
+fixed uint64:KIND = SHF_ALLOC | SHF_TLS | SHF_X86_64_LARGE | SHF_GNU_RETAIN | SHF_EXCLUDE;
+
+// An output section that others may join.
+#[derive(Copy)]
+struct:Home = {
+    StrId:name;
+    uint64:kind;         // the flags among KIND that its sections have
+    bool:of_script;      // the script has made it, for sections of any kind but the last two
+    int64:out;           // its place in Script.out_secs
+    int64:next;          // the next one to ask, or NONE
+};
+
+struct:Homes = {
+    List<Home>:list;
+    List<int64>:named;      // by name: the first home to ask, or NONE
+    List<int64>:describing; // by place: the first one for what describes the sections there, or NONE
+    List<int64>:places;     // by section: its place, or NONE
+    List<int64>:waiting;    // by section: the last one that waits for its place, or NONE
+    List<int64>:also;       // by section: one more that waits for the same section, or NONE
+    List<int64>:settled;    // sections that others may be waiting for
+};
+
+func:nones = List<int64>(int64:n) never fails {
+    List<int64>:out = raw list_init::<int64>(n + 1i64);
+    for (int64:i in 0i64...n) { drop list_push(@out, NONE); }
+    pass out;
+};
+
+// Whether section `i` has to get its place here. Unwind records have none of their own.
+func:is_homeless = bool(Session->:s, int64:i) never fails {
+    pass s.input_secs[i].body != SecBody.Records && (raw is_orphan(s, i));
+};
+
+func:new_homes = Homes(Session->:s) never fails {
+    discard(raw home_of_commons(s, 0u64));            // so that no new names come up
+    discard(raw home_of_commons(s, SHF_X86_64_LARGE));
+    int64:n = s.input_secs.len;
+    Homes:h = Homes{
+        list: raw list_init::<Home>(16i64), named: raw nones(s.strings.len),
+        describing: raw list_init::<int64>(16i64), places: raw nones(n), waiting: raw nones(n), also: raw nones(n),
+        settled: raw list_init::<int64>(16i64)
+    };
+    int64:k = s.script.out_secs.count;
+    while (k > 0i64) decreases k { // the first one of a name counts
+        k = k - 1i64;
+        ScrOutSec:o = s.script.out_secs[k];
+        if (o.off || o.thrown_out || o.unloaded) { continue; }
+        h.named[o.name.i] = h.list.count;
+        drop list_push(@h.list, Home{ name: o.name, kind: 0u64, of_script: true, out: k, next: NONE });
+    }
+    for (int64:i in 0i64...n) {
+        int64:home = s.script.homes[i];
+        if (home >= 0i64 && (raw goes_out(s, @s.input_secs[i])) && !(raw is_orphan(s, i))) {
+            h.places[i] = s.script.pats[home].out;
+        }
+    }
+    pass h;
+};
+
+func:takes = bool(Home->:h, StrId:name, uint64:kind) never fails {
+    if (h.name.i != name.i) { pass false; }
+    if (h.of_script) { pass (kind & (SHF_GNU_RETAIN | SHF_EXCLUDE)) == 0u64; }
+    pass h.kind == kind;
+};
+
+// Find a place for section `i`: where others like it are, or a new one. `about` is where
+// the section went that it describes, or NONE. What describes sections in different
+// places has to be in different places itself.
+func:settle_section = NIL(Session->:s, Homes->:h, int64:i, int64:about) never fails {
+    InputSec:sec = s.input_secs[i];
+    drop list_push(@h.settled, i);
+    if (raw stands_alone(s, @sec)) { h.places[i] = raw add_orphan(s, sec.name); pass NIL; }
+    StrId:name = is (raw is_common(@sec)) : (raw home_of_commons(s, sec.sh_flags)) : sec.name;
+    uint64:kind = sec.sh_flags & KIND;
+    while (h.describing.count <= about) decreases about - h.describing.count { drop list_push(@h.describing, NONE); }
+    int64:first = is (about == NONE) : h.named[name.i] : h.describing[about];
+    int64:at = first;
+    while (at != NONE) unbounded { // a chain that leads back to the first home
+        Home:known = h.list[at];
+        if (raw takes(@known, name, kind)) { h.places[i] = known.out; pass NIL; }
+        at = known.next;
+    }
+    int64:out = raw add_orphan(s, name);
+    h.places[i] = out;
+    if (about == NONE) { h.named[name.i] = h.list.count; }
+    else { h.describing[about] = h.list.count; }
+    drop list_push(@h.list, Home{ name: name, kind: kind, of_script: false, out: out, next: first });
+    pass NIL;
+};
+
+// Settle those that have waited for the ones settled last, and so on.
+func:settle_waiting = NIL(Session->:s, Homes->:h) never fails {
+    int64:done = 0i64;
+    while (done < h.settled.count) unbounded { // every section is settled once
+        int64:now = h.settled[done];
+        done = done + 1i64;
+        int64:next = h.waiting[now];
+        h.waiting[now] = NONE;
+        while (next != NONE) unbounded { // a chain of distinct sections
+            drop settle_section(s, h, next, h.places[now]);
+            next = h.also[next];
+        }
+    }
+    drop list_clear(@h.settled);
+    pass NIL;
+};
+
+// Where the section went that section `i` describes. NONE if it describes none that is in
+// the output, and UNKNOWN if that has no place yet: then `i` waits for it.
+func:described_place = int64(Session->:s, Homes->:h, int64:i) never fails {
+    int64:other = (raw linked_section(s, @s.input_secs[i])).i - 1i64;
+    if (other < 0i64 || !(raw goes_out(s, @s.input_secs[other]))) { pass NONE; }
+    if (h.places[other] != NONE) { pass h.places[other]; }
+    h.also[i] = h.waiting[other];
+    h.waiting[other] = i;
+    pass UNKNOWN;
+};
+
+// Where all those go that the script has no place for: their indexes, by place in
+// Script.out_secs and in the order of the inputs.
+pub func:object_orphans = List<SortItem>(Session->:s) never fails {
+    Homes:h = raw new_homes(s);
+    int64:n = s.input_secs.len;
+    for (int64:i in 0i64...n) {
+        if (!(raw is_homeless(s, i))) { continue; }
+        int64:about = raw described_place(s, @h, i);
+        if (about == UNKNOWN) { continue; }
+        drop settle_section(s, @h, i, about);
+        drop settle_waiting(s, @h);
+    }
+    List<SortItem>:items = raw list_init::<SortItem>(n + 1i64);
+    for (int64:i in 0i64...n) {
+        if (!(raw is_homeless(s, i))) { continue; }
+        if (h.places[i] == NONE) { // it describes itself, or one that describes it
+            h.places[i] = raw add_orphan(s, s.input_secs[i].name);
+            drop list_push(@h.settled, i);
+            drop settle_waiting(s, @h);
+        }
+        drop list_push(@items, SortItem{ key: h.places[i] =>! uint64, val: i });
+    }
+    drop sort_items(@items);
+    pass items;
+};
+
+// --- before layout -----------------------------------------------------------
+
+// The last link sees to it that functions which check their stack get along with those
+// that don't. For that it has to know which file has which of them.
+func:check_split_stacks = NIL(Session->:s) never fails {
+    int64:checks = NONE;
+    int64:others = NONE;
+    for (int64:i in 0i64...s.files.count) {
+        InputFile->:f = @s.files[i];
+        if (f.kind != InputFileKind.ObjFile) { continue; }
+        if (f.split_stack) { if (checks == NONE) { checks = i; } }
+        else if (f.has_code && others == NONE) { others = i; }
+    }
+    if (checks == NONE || others == NONE) { pass NIL; }
+    string:who = string_concat(raw file_name_text(s, s.files[checks].id), " has only such that do, and ");
+    who = string_concat(who, string_concat(raw file_name_text(s, s.files[others].id), " has not"));
+    discard(raw diag_simple(s, REL_MIXED_STACKS, who));
+    pass NIL;
+};
+
+func:has_members = bool(Session->:s, ComdatGroup->:g) never fails {
+    for (int64:k in 0i64...g.member_count) {
+        if (raw goes_out(s, @s.input_secs[raw group_member(s, g, k)])) { pass true; }
+    }
+    pass false;
+};
+
+// A group that is kept is still one. Its list is written anew, because its members have
+// other numbers now.
+func:keep_groups = NIL(Session->:s) never fails {
+    if (s.opts.join_groups) { pass NIL; }
+    for (int64:i in 0i64...s.groups.count) {
+        ComdatGroup:g = s.groups[i];
+        if (g.instead.i > 0i64 || s.script.homes[g.sec.i - 1i64] == HOME_DISCARD) { continue; }
+        if (!(raw has_members(s, @g))) { continue; }
+        InputSec->:sec = @s.input_secs[g.sec.i - 1i64];
+        sec.discarded = false;
+        sec.body = SecBody.FromLinker;
+        sec.sh_size = 0u64; // until its members have their numbers
+    }
+    pass NIL;
+};
+
+// Decide what the linker adds, and how large it is.
+pub func:plan_object = NIL(Session->:s) never fails {
+    drop check_split_stacks(s);
+    drop keep_groups(s);
+    drop plan_eh_frame(s);
+    drop set_made_size(s, Made.Property, raw property_note_size(s));
+    drop set_made_size(s, Made.BuildId, raw build_id_size(s));
+    drop set_made_size(s, Made.PackageNote, raw package_note_size(s));
+    pass NIL;
+};
+
+// --- after grouping ----------------------------------------------------------
+
+// Whether all of an output section can still be cut up into strings, or into constants of
+// one size.
+func:has_whole_pieces = bool(Session->:s, OutSec->:os) never fails {
+    for (int64:i in os.first_member...(os.first_member + os.member_count)) {
+        InputSec->:sec = @s.input_secs[s.members[i]];
+        if (sec.body != SecBody.FromLinker) { pass os.member_count == 1i64; } // nobody could cut this one
+        if ((os.sh_flags & SHF_STRINGS) != 0u64) { continue; } // empty ones may stand between them
+        uint64:size = sec.sh_entsize;
+        if ((size % sec.sh_addralign) != 0u64 && (sec.sh_addralign % size) != 0u64) { pass false; }
+    }
+    pass true;
+};
+
+pub func:check_pieces = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.out_secs.count) {
+        if ((s.out_secs[i].sh_flags & SHF_MERGE) == 0u64) { continue; }
+        OutSec:os = s.out_secs[i];
+        if (!(raw has_whole_pieces(s, @os))) { drop forget_pieces_of(@os); }
+        s.out_secs[i] = os;
+    }
+    pass NIL;
+};
+
+// Say whether the code needs an executable stack, if an option or one of the inputs does. An
+// object that says nothing counts as an old one, which might need it.
+pub func:add_stack_note = NIL(Session->:s) never fails {
+    StrId:name = raw intern_str(s, ".note.GNU-stack");
+    bool:known = s.opts.stack_given;
+    bool:executable = s.opts.execstack;
+    int64:n = is (known) : 0i64 : s.input_secs.len;
+    for (int64:i in 0i64...n) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.name.i != name.i || sec.discarded) { continue; }
+        known = true;
+        if ((sec.sh_flags & SHF_EXECINSTR) != 0u64) { executable = true; }
+    }
+    if (!known) { pass NIL; }
+    OutSecId:id = raw add_out_sec(s, name);
+    if (executable) { s.out_secs[id.i - 1i64].sh_flags = SHF_EXECINSTR; }
+    pass NIL;
+};

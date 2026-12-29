@@ -70,7 +70,7 @@ pub func:family_of = string(string:name) pure never fails {
     pass "";
 };
 
-func:is_common = bool(InputSec->:sec) never fails {
+pub func:is_common = bool(InputSec->:sec) never fails {
     pass sec.shndx == 0i64 && sec.file.i > 0i64;
 };
 
@@ -112,20 +112,29 @@ func:is_debug_name = bool(string:name) pure never fails {
          raw str_starts(name, ".stab") || raw str_eq(name, ".gdb_index") || raw str_eq(name, ".line");
 };
 
+// What the compilers put into an object for optimizing at link time. The code beside it
+// says the same, and from then on alone.
+func:is_lto_name = bool(string:name) pure never fails {
+    pass raw str_starts(name, ".gnu.lto_") || raw str_starts(name, ".gnu.debuglto_") || raw str_eq(name, ".llvm.lto");
+};
+
+// Whether a section that isn't loaded is about linking, and nothing that uses the image
+// asks for it. An object that isn't linked yet needs it still.
+func:is_for_linkers = bool(string:name, InputSec->:sec) never fails {
+    if (sec.sh_type == SHT_LLVM_LINKER_OPTIONS || sec.sh_type == SHT_LLVM_DEPENDENT_LIBRARIES) { pass true; }
+    pass (sec.sh_flags & SHF_EXCLUDE) != 0u64 || raw str_starts(name, ".gnu.warning.") ||
+         raw str_starts(name, ".note.GNU-");
+};
+
 // True for a section that isn't loaded but belongs in the output: debug
 // information, .comment, and whatever else isn't about linking.
 func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
     uint32:t = sec.sh_type;
-    if (t == SHT_GROUP || t == SHT_LLVM_LINKER_OPTIONS || t == SHT_LLVM_ADDRSIG ||
-        t == SHT_LLVM_DEPENDENT_LIBRARIES || t == SHT_LLVM_CALL_GRAPH_PROFILE) {
-        pass false;
-    }
-    if ((sec.sh_flags & SHF_EXCLUDE) != 0u64) { pass false; }
+    if (t == SHT_LLVM_ADDRSIG || t == SHT_LLVM_CALL_GRAPH_PROFILE) { pass false; }
+    if (t == SHT_GROUP) { pass s.opts.mode == LinkMode.Relocatable; }
     string:name = raw str_text(s, sec.name);
-    if (raw str_starts(name, ".note.GNU-") || raw str_starts(name, ".gnu.warning.") ||
-        raw str_starts(name, ".gnu.lto_")) {
-        pass false;
-    }
+    if (raw is_for_linkers(name, sec) && s.opts.mode != LinkMode.Relocatable) { pass false; }
+    if (raw is_lto_name(name) || raw str_eq(name, ".note.GNU-stack")) { pass false; }
     if (s.opts.strip_all || s.opts.strip_debug) { pass !(raw is_debug_name(name)); }
     pass true;
 };
@@ -136,6 +145,14 @@ pub func:goes_out = bool(Session->:s, InputSec->:sec) never fails {
     if (sec.discarded || sec.body == SecBody.Records) { pass false; }
     if ((sec.sh_flags & SHF_ALLOC) != 0u64) { pass true; }
     pass s.opts.mode != LinkMode.FlatBinary && (raw is_kept_unloaded(s, sec));
+};
+
+// True for a section that no other may join. The members of a group are dropped together
+// if another object has the same group, and so have to be sections of their own as long as
+// not everything is linked.
+pub func:stands_alone = bool(Session->:s, InputSec->:sec) never fails {
+    if (s.opts.mode != LinkMode.Relocatable || s.opts.join_groups) { pass false; }
+    pass sec.group.i > 0i64 || sec.sh_type == SHT_GROUP;
 };
 
 // The section that one with SHF_LINK_ORDER describes, or NO_SEC.
@@ -153,7 +170,7 @@ pub func:add_out_sec = OutSecId(Session->:s, StrId:name) never fails {
     drop list_push(@s.out_secs, OutSec{
         id: id, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: 0u64,
         vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
-        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: -1i64
     });
     pass id;
 };
@@ -191,17 +208,36 @@ func:out_sec_for = OutSecId(Session->:s, StrId:name, uint64:flags) never fails {
     pass at;
 };
 
+// The flags of an input section that its output section has as well.
+func:flags_for_output = uint64(Session->:s, InputSec->:sec) never fails {
+    // What is linked later needs all of them that hold for the joined section.
+    if (s.opts.mode == LinkMode.Relocatable) {
+        pass sec.sh_flags & (~(SHF_GROUP | SHF_COMPRESSED | SHF_INFO_LINK));
+    }
+    uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK | SHF_LINK_ORDER);
+    if ((sec.sh_flags & SHF_ALLOC) == 0u64) { pass fl; }
+    pass fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS | SHF_X86_64_LARGE));
+};
+
+// An output section has these only if all that is in it has them.
+fixed uint64:FLAGS_OF_ALL = SHF_LINK_ORDER | SHF_EXCLUDE;
+
+// Say no longer that an output section consists of strings, or of constants of one size.
+pub func:forget_pieces_of = NIL(OutSec->:os) never fails {
+    if ((os.sh_flags & SHF_MERGE) == 0u64) { pass NIL; }
+    os.sh_flags = os.sh_flags & (~(SHF_MERGE | SHF_STRINGS));
+    os.entsize = 0u64;
+    pass NIL;
+};
+
 // Make an input section part of an output section, which gets its flags, and
-// its type, entry size and SHF_LINK_ORDER if all agree.
+// its type and entry size if all agree.
 pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
     InputSec:sec = s.input_secs[si];
     OutSec:os = s.out_secs[id.i - 1i64];
     uint32:sh_type = is (sec.sh_type == SHT_X86_64_UNWIND) : SHT_PROGBITS : sec.sh_type;
-    uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK | SHF_LINK_ORDER);
+    uint64:fl = raw flags_for_output(s, @sec);
     if ((fl & SHF_LINK_ORDER) != 0u64) { s.has_linked = true; }
-    if ((sec.sh_flags & SHF_ALLOC) != 0u64) {
-        fl = fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS | SHF_X86_64_LARGE));
-    }
     if (os.member_count == 0i64) {
         os.sh_type = sh_type;
         os.sh_flags = os.sh_flags | fl;
@@ -210,8 +246,8 @@ pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
         if (os.sh_type != sh_type) { os.sh_type = SHT_PROGBITS; }
         uint64:pieces = SHF_MERGE | SHF_STRINGS;
         bool:alike = os.entsize == sec.sh_entsize && ((os.sh_flags ^ fl) & pieces) == 0u64;
-        uint64:linked = os.sh_flags & fl & SHF_LINK_ORDER;
-        os.sh_flags = ((os.sh_flags | fl) & (~SHF_LINK_ORDER)) | linked;
+        uint64:of_all = os.sh_flags & fl & FLAGS_OF_ALL;
+        os.sh_flags = ((os.sh_flags | fl) & (~FLAGS_OF_ALL)) | of_all;
         if (!alike) {
             os.sh_flags = os.sh_flags & (~pieces);
             os.entsize = 0u64;
@@ -229,10 +265,11 @@ pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
 pub func:choose_pool = bool(Session->:s, int64:si) never fails {
     InputSec:sec = s.input_secs[si];
     uint64:kind = SHF_ALLOC | SHF_MERGE | SHF_STRINGS;
-    for (int64:i in 0i64...s.pools.count) {
-        int64:pi = s.pools[i].i - 1i64;
-        if (s.input_secs[pi].out_sec.i != sec.out_sec.i || s.input_secs[pi].sh_entsize != sec.sh_entsize ||
-            s.input_secs[pi].sh_flags != (sec.sh_flags & kind)) {
+    int64:at = s.out_secs[sec.out_sec.i - 1i64].last_pool;
+    while (at >= 0i64) unbounded { // a chain that leads back to the first one
+        int64:pi = s.pools[at].sec.i - 1i64;
+        at = s.pools[at].before;
+        if (s.input_secs[pi].sh_entsize != sec.sh_entsize || s.input_secs[pi].sh_flags != (sec.sh_flags & kind)) {
             continue;
         }
         if (s.input_secs[pi].sh_addralign != sec.sh_addralign) {
@@ -253,7 +290,9 @@ pub func:choose_pool = bool(Session->:s, int64:si) never fails {
     made.body = SecBody.FromLinker;
     made.live = true;
     made.out_sec = sec.out_sec;
-    drop list_push(@s.pools, made.id);
+    int64:before = s.out_secs[sec.out_sec.i - 1i64].last_pool;
+    s.out_secs[sec.out_sec.i - 1i64].last_pool = s.pools.count;
+    drop list_push(@s.pools, Pool{ sec: made.id, before: before });
     s.input_secs = raw table_push::<InputSec>(@s.sec_map, made);
     s.input_secs[si].pool = made.id;
     pass true;
@@ -342,12 +381,18 @@ pub func:renumber_out_secs = List<OutSecId>(Session->:s, List<int64>->:order) ne
         OutSec:os = s.out_secs[(<-order)[i]];
         new_id[os.id.i] = OutSecId{ i: i + 1i64 };
         os.id = OutSecId{ i: i + 1i64 };
-        os.same_name = NO_OUT_SEC;
         drop list_push(@sorted, os);
         s.strings[os.name.i].out = NO_OUT_SEC;
     }
     s.out_secs = move(sorted);
-    for (int64:i in 0i64...s.out_secs.count) { drop enter_name(s, s.out_secs[i].id); }
+    // Backwards, so that the first one of a name comes first in their chain.
+    int64:k = s.out_secs.count;
+    while (k > 0i64) decreases k {
+        StrId:name = s.out_secs[k - 1i64].name;
+        s.out_secs[k - 1i64].same_name = s.strings[name.i].out;
+        s.strings[name.i].out = OutSecId{ i: k };
+        k = k - 1i64;
+    }
     for (int64:i in 0i64...s.input_secs.len) {
         OutSecId:was = s.input_secs[i].out_sec;
         if (was.i > 0i64) { s.input_secs[i].out_sec = new_id[was.i]; }

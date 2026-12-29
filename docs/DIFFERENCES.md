@@ -11,6 +11,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - [Inputs and symbols](#inputs-and-symbols)
 - [Linker scripts](#linker-scripts)
 - [Relocations and thread-local storage](#relocations-and-thread-local-storage)
+- [Joined objects](#joined-objects)
 - [Reports and messages](#reports-and-messages)
 - [How the files look](#how-the-files-look)
 
@@ -38,7 +39,6 @@ The others have these, and npkld refuses to do without them silently:
 
 | Missing | What happens |
 |---|---|
-| Relocatable output, `-r` | `NPKLD-CLI-003` |
 | Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
 | Compressing debug sections of the output | `NPKLD-CLI-003` for `--compress-debug-sections`, which `gcc -gz` passes when linking. Compressed inputs are fine: `gcc -c -gz` works. |
 | `extern "C++"` in version scripts | `NPKLD-SCR-012` |
@@ -110,6 +110,22 @@ Where npkld isn't like GNU ld:
 - Unwind records for no code at all, which Clang writes with `-fbasic-block-sections`, aren't in the search table, as with GNU ld. In ld.lld's table such a record can hide the one of the function behind it, whose exceptions then aren't caught.
 - Code of the medium and the large model (`-mcmodel`) links completely. ld.lld refuses large common symbols, and thread-local variables in the way that GCC's large model uses them.
 - With `-z pack-relative-relocs`, the output needs `GLIBC_ABI_DT_RELR` only if there are packed relocations.
+
+## Joined objects
+
+With `-r`, linking the object that comes out gives what linking its parts gives. Objects joined by any of the three linkers can be linked by the two others, with these exceptions and differences:
+
+- ld.lld's `-r -x` drops the names of section groups that belong to local symbols, such as GCC's for constructors. The next link then takes different groups for the same one. npkld keeps the names, as GNU ld does.
+- `-s` and `-S` do for an object what they do for a program, as with GNU ld. ld.lld keeps local symbols with `-s`, and debug sections with `-S`.
+- `--gc-sections` needs a symbol to start from, as with GNU ld. ld.lld takes the option without one, and leaves out everything.
+- Sections that have to be kept (`__attribute__((retain))`) aren't joined with others of their name, as with GNU ld. With ld.lld the others then have to be kept too.
+- When a group is dropped because another file has it as well, its unwind records go with it. ld.lld leaves records without a function, and GNU ld leaves an empty relocation.
+- An object that says nothing about its stack stays silent. ld.lld adds a note that no executable stack is needed, so that nobody can warn about the object any more.
+- The object has at most one build ID, its own. GNU ld keeps those of the parts too.
+- The property note keeps all that the last link can use. ld.lld forgets which level of the instruction set the code needs.
+- Equal strings are merged, in debug information too. GNU ld doesn't merge those.
+- Code compiled with `-fsplit-stack` can't be joined with other code (`NPKLD-REL-011`), as with gold: the next link couldn't tell which functions need more stack. GNU ld and ld.lld join them, and the program can crash.
+- `--oformat=binary`, `--image-base`, `-Ttext` and `--section-start` are errors with `-r`. The others ignore them.
 
 ## Reports and messages
 

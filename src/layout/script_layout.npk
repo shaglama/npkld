@@ -21,6 +21,7 @@ use "../input/script_lexer.npk".*;
 use "./script_expr.npk".*;
 use "./relr.npk".*;
 use "./script_group.npk".*;
+use "./object_layout.npk".*;
 use "./sec_group.npk".*;
 use "./segments.npk".*;
 
@@ -124,8 +125,9 @@ func:run_items = NIL(Session->:s, Eval->:ev, ScrOutSec:o, OutSecId:id) never fai
 };
 
 // Where output section `o` goes: at the address it asks for, or behind the last one
-// in its region of MEMORY, or else at `.`.
+// in its region of MEMORY, or else at `.`. In an object every section begins at 0.
 func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:align, bool:tls_zeros) never fails {
+    if (s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
     uint64:at = ev.dot;
     if (tls_zeros) { at = is (w.has_tls) : w.tls_at : ev.dot; }
     else if (o.memory != NONE) { at = s.script.memories[o.memory].pos; }
@@ -141,6 +143,7 @@ func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:a
 
 // The distance from its address to its load address.
 func:load_offset_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:at, uint64:align) never fails {
+    if (s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
     if (o.at_expr != NONE) {
         uint64:before = ev.dot;
         ev.dot = at;
@@ -233,7 +236,7 @@ func:absent_section = OutSec(StrId:name) never fails {
     pass OutSec{
         id: NO_OUT_SEC, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: SHF_ALLOC,
         vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
-        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64, last_pool: NONE
     };
 };
 
@@ -273,7 +276,7 @@ func:run_script = NIL(Session->:s, Eval->:ev, uint64:origin) never fails {
         if (it.kind == ScrItemKind.ItemAssert) { drop check_assertion(s, ev, it); continue; }
         if (!(raw str_eq_lit(s, it.name, "."))) { drop assign_script_sym(s, ev, it); continue; }
         uint64:to = (raw eval_expr(s, ev, it.expr)).v;
-        if (to < ev.dot && w.memory == NONE) {
+        if (to < ev.dot && w.memory == NONE && s.opts.mode != LinkMode.Relocatable) {
             string:way = string_concat(string_concat("from ", raw hex_text(ev.dot)), string_concat(" to ", raw hex_text(to)));
             drop script_error(s, ev, SCR_BACKWARD_DOT, way);
         }
@@ -462,7 +465,7 @@ func:relro_range = Load(Session->:s, Eval->:ev) never fails {
 
 // Lay out the file around the sections. Returns where their contents end.
 func:lay_out_file = uint64(Session->:s, Eval->:ev) never fails {
-    if (s.opts.mode == LinkMode.FlatBinary) { pass 0u64; }
+    if (s.opts.mode == LinkMode.FlatBinary || s.opts.mode == LinkMode.Relocatable) { pass 0u64; }
     if (s.script.phdrs.count > 0i64) { pass raw follow_phdrs(s, ev); }
     List<Load>:loads = raw divide_loads(s);
     drop sort_loads(@loads);
@@ -828,16 +831,37 @@ pub func:evaluate_script = bool(Session->:s) never fails {
     pass true;
 };
 
+// Let the statements of the script know what the sections in them ask for.
+func:take_alignments = NIL(Session->:s) never fails {
+    for (int64:k in 0i64...s.script.out_secs.count) {
+        OutSecId:id = s.script.out_secs[k].out;
+        if (id.i > 0i64) { s.script.out_secs[k].align = s.out_secs[id.i - 1i64].align; }
+    }
+    pass NIL;
+};
+
+// The sections of a joined object, each with offsets from its own start. The script has a
+// say in what stands in them, and its symbols count. False after an error.
+pub func:layout_object = bool(Session->:s) never fails {
+    if (!(raw group_by_script(s))) { pass false; }
+    drop link_tables(s);
+    drop check_pieces(s);
+    drop add_stack_note(s);
+    drop take_alignments(s);
+    Eval:ev = raw new_eval();
+    s.base_vaddr = 0u64;
+    if (!(raw settle(s, @ev, 0u64))) { pass false; }
+    drop assign_symbol_values(s);
+    pass true;
+};
+
 // The layout that a script describes. False after an error.
 pub func:layout_with_script = bool(Session->:s) never fails {
     if (!(raw group_by_script(s))) { pass false; }
     if (!(raw check_counts(s))) { pass false; }
     drop align_tls(s);
     drop link_tables(s);
-    for (int64:k in 0i64...s.script.out_secs.count) {
-        OutSecId:id = s.script.out_secs[k].out;
-        if (id.i > 0i64) { s.script.out_secs[k].align = s.out_secs[id.i - 1i64].align; }
-    }
+    drop take_alignments(s);
     Eval:ev = raw new_eval();
     bool:ok = raw settle(s, @ev, is (s.opts.has_image_base) : s.opts.image_base : 0u64);
     if (!(raw check_regions(s))) { ok = false; }

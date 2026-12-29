@@ -57,7 +57,7 @@ If the link fails, an output file from an earlier link is left as it is: npkld w
 }
 ```
 
-`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso` or `FlatBinary`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset` and `symbol`. `related` is a list of notes, each with `what` and a `place`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
+`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso`, `FlatBinary` or `Relocatable`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset` and `symbol`. `related` is a list of notes, each with `what` and a `place`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
 
 The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap/plan/npkld-contracts.schema.json).
 
@@ -77,9 +77,9 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-002` | Fatal | unknown option | There is no such option. [OPTIONS.md](OPTIONS.md) lists those that there are. |
 | `NPKLD-CLI-003` | Fatal | unsupported option | npkld knows the option but [doesn't do what it asks for](OPTIONS.md#refused). |
 | `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. |
-| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` only `libNAME.a` counts. |
+| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
-| `NPKLD-CLI-007` | Fatal | conflicting linker options | `-shared` and `-pie` ask for different files. |
+| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | The output itself is there. |
@@ -99,7 +99,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-ELF-009` | Error | invalid relocation section | Its entries have the wrong size, or it is for a section that doesn't exist. |
 | `NPKLD-ELF-010` | Error | invalid GNU symbol version table | The versions of a shared library's symbols can't be read. |
 | `NPKLD-ELF-011` | Error | the file holds code for link-time optimization only, which is not supported | Compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. |
-| `NPKLD-ELF-012` | Error | a shared library cannot be linked statically | It stands behind `-static` or `-Bstatic`, or the output is a flat image. |
+| `NPKLD-ELF-012` | Error | a shared library cannot be linked statically | It stands behind `-static` or `-Bstatic`, or the output is a flat image or an object (`-r`). |
 
 ### Archives
 
@@ -167,6 +167,7 @@ The details begin with the number of the line.
 | `NPKLD-REL-008` | Fatal | shortened load isn't the instruction it was | No input can lead to this; it would be a bug in npkld. |
 | `NPKLD-REL-009` | Error | relocation refers to a symbol in a discarded section | A linker script put it into `/DISCARD/`, or it is in a group of which another file's copy was kept. |
 | `NPKLD-REL-010` | Error | a function that checks its stack calls one that doesn't, and can't be made to ask for more | The caller was compiled with `-fsplit-stack`, or by Nitpick, and what it calls was not. The message says what is in the way: `__morestack_non_split` isn't defined, or the caller doesn't begin like the functions of GCC, Clang and Nitpick. |
+| `NPKLD-REL-011` | Error | functions that check their stack and others can't be in one object | With `-r`, code compiled with `-fsplit-stack` is joined with code that wasn't. Nobody could tell them apart later. Join each kind on its own. |
 
 ### Thread-local storage
 

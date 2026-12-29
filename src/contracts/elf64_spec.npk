@@ -11,6 +11,7 @@ pub enum:LinkMode = {
     PieExec;
     SharedDso;
     FlatBinary;
+    Relocatable;         // -r: an object made of the inputs, which isn't linked yet
 };
 
 #[derive(Copy)]
@@ -62,7 +63,8 @@ pub func:link_mode_name = string(LinkMode:m) pure never fails {
         (LinkMode.DynamicExec) { pass "DynamicExec"; },
         (LinkMode.PieExec)     { pass "PieExec"; },
         (LinkMode.SharedDso)   { pass "SharedDso"; },
-        (LinkMode.FlatBinary)  { pass "FlatBinary"; }
+        (LinkMode.FlatBinary)  { pass "FlatBinary"; },
+        (LinkMode.Relocatable) { pass "Relocatable"; }
     }
 };
 

@@ -93,8 +93,9 @@ func:put_script_data = NIL(Session->:s, uint8[]:img) never fails {
     pass NIL;
 };
 
-// Fill in everything that layout gave a place in the file. False after an error.
-func:put_contents = bool(Session->:s) never fails {
+// Begin the image with all that has a place in the file and doesn't depend on addresses.
+// False after an error.
+pub func:put_plain_contents = bool(Session->:s) never fails {
     if (!(raw region_grow(@s.img_map, s.contents_size =>! int64))) {
         discard(raw diag_simple(s, LAY_TOO_BIG, "not enough memory"));
         pass false;
@@ -103,12 +104,19 @@ func:put_contents = bool(Session->:s) never fails {
     drop fill_gaps(s, img);
     drop copy_sections(s, img);
     drop put_script_data(s, img);
+    drop emit_property_note(s, img);
+    drop emit_package_note(s, img);
+    pass true;
+};
+
+// Fill in everything that layout gave a place in the file. False after an error.
+func:put_contents = bool(Session->:s) never fails {
+    if (!(raw put_plain_contents(s))) { pass false; }
+    uint8[]:img = raw region_view(s.img_map);
     if (!(raw apply_x64_relocs(s, img))) { pass false; }
     if (!(raw apply_debug_relocs(s, img))) { pass false; }
     drop emit_plt_and_got(s, img);
     drop emit_dynamic_tables(s, img);
-    drop emit_property_note(s, img);
-    drop emit_package_note(s, img);
     pass raw emit_eh_frame_and_hdr(s, img);
 };
 
@@ -116,7 +124,7 @@ func:put_contents = bool(Session->:s) never fails {
 
 // Append `n` zero bytes to the image at the next multiple of `align`, a power of
 // two. Returns the offset of the first.
-func:append_zeros = int64(Session->:s, int64:align, int64:n) never fails {
+pub func:append_zeros = int64(Session->:s, int64:align, int64:n) never fails {
     int64:used = s.img_map.used;
     int64:at = (used + (align - 1i64)) & (~(align - 1i64));
     if (!(raw region_grow(@s.img_map, (at - used) + n))) { !!! HeapOom; }
@@ -124,7 +132,7 @@ func:append_zeros = int64(Session->:s, int64:align, int64:n) never fails {
 };
 
 #[derive(Copy)]
-struct:SecHeader = {
+pub struct:SecHeader = {
     uint32:name;
     uint32:sh_type;
     uint64:flags;
@@ -152,32 +160,51 @@ func:put_section_header = NIL(uint8[]:img, int64:at, SecHeader:h) never fails {
 };
 
 // The header of a table that isn't loaded.
-func:table_header = SecHeader(uint32:name, uint32:sh_type, uint64:off, uint64:size, uint64:align) pure never fails {
+pub func:table_header = SecHeader(uint32:name, uint32:sh_type, uint64:off, uint64:size, uint64:align) pure never fails {
     pass SecHeader{
         name: name, sh_type: sh_type, flags: 0u64, addr: 0u64, off: off, size: size,
         link: 0u32, info: 0u32, align: align, entsize: 0u64
     };
 };
 
-func:append_strings = int64(Session->:s, StrTable->:t) never fails {
+// Enter the header of an output section, whose name goes to `names`.
+pub func:out_sec_header = SecHeader(Session->:s, StrTable->:names, OutSec->:os) never fails {
+    pass SecHeader{
+        name: raw str_table_add(s, names, os.name), sh_type: os.sh_type, flags: os.sh_flags,
+        addr: os.vaddr, off: os.file_off, size: os.size, link: os.sh_link, info: os.sh_info,
+        align: os.align, entsize: os.entsize
+    };
+};
+
+// Append a table of strings to the image, and its header, named `name`, to the others.
+pub func:append_strings = NIL(Session->:s, List<SecHeader>->:headers, StrTable->:names, string:name,
+                              StrTable->:t) never fails {
+    uint32:own_name = raw str_table_add(s, names, raw intern_str(s, name)); // which may be in `t`
     int64:at = raw append_zeros(s, 1i64, t.size);
     drop str_table_write(s, t, raw region_view(s.img_map), at);
-    pass at;
+    drop list_push(headers, raw table_header(own_name, SHT_STRTAB, at =>! uint64, t.size =>! uint64, 1u64));
+    pass NIL;
+};
+
+// Append all section headers, behind the names of the sections, which come last among these.
+// Returns where the headers begin.
+pub func:append_headers = int64(Session->:s, List<SecHeader>->:headers, StrTable->:names) never fails {
+    drop append_strings(s, headers, names, ".shstrtab", names);
+    int64:table = raw append_zeros(s, 8i64, headers.count * 64i64);
+    for (int64:i in 0i64...headers.count) {
+        drop put_section_header(raw region_view(s.img_map), table + (i * 64i64), (<-headers)[i]);
+    }
+    pass table;
 };
 
 // Append the symbol table and the section headers. Returns the offset of the
-// headers. Section names come last among the sections.
+// headers.
 func:append_tables = int64(Session->:s) never fails {
     StrTable:names = raw str_table_new(s);
     List<SecHeader>:headers = raw list_init::<SecHeader>(s.out_secs.count + 4i64);
     drop list_push(@headers, raw table_header(0u32, SHT_NULL, 0u64, 0u64, 0u64));
     for (int64:i in 0i64...s.out_secs.count) {
-        OutSec:os = s.out_secs[i];
-        drop list_push(@headers, SecHeader{
-            name: raw str_table_add(s, @names, os.name), sh_type: os.sh_type, flags: os.sh_flags,
-            addr: os.vaddr, off: os.file_off, size: os.size, link: os.sh_link, info: os.sh_info,
-            align: os.align, entsize: os.entsize
-        });
+        drop list_push(@headers, raw out_sec_header(s, @names, @s.out_secs[i]));
     }
     if (!s.opts.strip_all) {
         StrTable:sym_names = raw str_table_new(s);
@@ -188,19 +215,9 @@ func:append_tables = int64(Session->:s) never fails {
         h.info = syms.first_global;
         h.link = (headers.count + 1i64) =>! uint32;
         drop list_push(@headers, h);
-        int64:at = raw append_strings(s, @sym_names);
-        drop list_push(@headers, raw table_header(raw str_table_add(s, @names, raw intern_str(s, ".strtab")),
-                                                  SHT_STRTAB, at =>! uint64, sym_names.size =>! uint64, 1u64));
+        drop append_strings(s, @headers, @names, ".strtab", @sym_names);
     }
-    uint32:own_name = raw str_table_add(s, @names, raw intern_str(s, ".shstrtab"));
-    int64:names_at = raw append_strings(s, @names);
-    drop list_push(@headers, raw table_header(own_name, SHT_STRTAB, names_at =>! uint64, names.size =>! uint64, 1u64));
-
-    int64:table = raw append_zeros(s, 8i64, headers.count * 64i64);
-    for (int64:i in 0i64...headers.count) {
-        drop put_section_header(raw region_view(s.img_map), table + (i * 64i64), headers[i]);
-    }
-    pass table;
+    pass raw append_headers(s, @headers, @names);
 };
 
 // Where a program starts. Shared libraries mostly don't say.
@@ -233,8 +250,18 @@ func:has_gnu_symbols = bool(Session->:s) never fails {
     pass false;
 };
 
-func:put_file_header = NIL(Session->:s, uint8[]:img, int64:sections) never fails {
-    int64:count = s.out_secs.count + (is (s.opts.strip_all) : 2i64 : 4i64);
+// What the header at the start of the file says about the rest of it.
+#[derive(Copy)]
+pub struct:FileHeader = {
+    uint16:e_type;
+    uint8:os_abi;
+    uint64:entry;
+    int64:phdrs;         // how many program headers there are, right behind this one
+    int64:sections;      // where the section headers are
+    int64:section_count; // the last one is that of their names
+};
+
+pub func:put_file_header = NIL(uint8[]:img, FileHeader:h) never fails {
     drop patch_u8(img, 0i64, ELFMAG0);
     drop patch_u8(img, 1i64, ELFMAG1);
     drop patch_u8(img, 2i64, ELFMAG2);
@@ -242,21 +269,36 @@ func:put_file_header = NIL(Session->:s, uint8[]:img, int64:sections) never fails
     drop patch_u8(img, 4i64, ELFCLASS64);
     drop patch_u8(img, 5i64, ELFDATA2LSB);
     drop patch_u8(img, 6i64, EV_CURRENT);
-    drop patch_u8(img, 7i64, is (raw has_gnu_symbols(s)) : ELFOSABI_GNU : ELFOSABI_NONE);
-    drop patch_u16(img, 16i64, is (raw link_mode_is_pic(s.opts.mode)) : ET_DYN : ET_EXEC);
+    drop patch_u8(img, 7i64, h.os_abi);
+    drop patch_u16(img, 16i64, h.e_type);
     drop patch_u16(img, 18i64, EM_X86_64);
     drop patch_u32(img, 20i64, 1u32);
-    drop patch_u64(img, 24i64, raw entry_address(s));
-    drop patch_u64(img, 32i64, is (s.phdrs.count > 0i64) : (ELF64_EHDR_SIZE => uint64) : 0u64);
-    drop patch_u64(img, 40i64, sections =>! uint64);
+    drop patch_u64(img, 24i64, h.entry);
+    drop patch_u64(img, 32i64, is (h.phdrs > 0i64) : (ELF64_EHDR_SIZE => uint64) : 0u64);
+    drop patch_u64(img, 40i64, h.sections =>! uint64);
     drop patch_u32(img, 48i64, 0u32);
     drop patch_u16(img, 52i64, ELF64_EHDR_SIZE);
-    drop patch_u16(img, 54i64, ELF64_PHDR_SIZE);
-    drop patch_u16(img, 56i64, s.phdrs.count =>! uint16);
+    drop patch_u16(img, 54i64, is (h.e_type == ET_REL) : 0u16 : ELF64_PHDR_SIZE);
+    drop patch_u16(img, 56i64, h.phdrs =>! uint16);
     drop patch_u16(img, 58i64, ELF64_SHDR_SIZE);
-    drop patch_u16(img, 60i64, count =>! uint16);
-    drop patch_u16(img, 62i64, (count - 1i64) =>! uint16);
+    // Numbers that 16 bits don't hold are in the first section header.
+    bool:many = h.section_count >= (SHN_LORESERVE => int64);
+    drop patch_u16(img, 60i64, is (many) : 0u16 : (h.section_count =>! uint16));
+    int64:names = h.section_count - 1i64;
+    bool:far = names >= (SHN_LORESERVE => int64);
+    drop patch_u16(img, 62i64, is (far) : (SHN_XINDEX =>! uint16) : (names =>! uint16));
+    if (many) { drop patch_u64(img, h.sections + 32i64, h.section_count =>! uint64); }
+    if (far) { drop patch_u32(img, h.sections + 40i64, names =>! uint32); }
     pass NIL;
+};
+
+func:file_header = FileHeader(Session->:s, int64:sections) never fails {
+    pass FileHeader{
+        e_type: is (raw link_mode_is_pic(s.opts.mode)) : ET_DYN : ET_EXEC,
+        os_abi: is (raw has_gnu_symbols(s)) : ELFOSABI_GNU : ELFOSABI_NONE,
+        entry: raw entry_address(s), phdrs: s.phdrs.count, sections: sections,
+        section_count: s.out_secs.count + (is (s.opts.strip_all) : 2i64 : 4i64)
+    };
 };
 
 func:put_program_headers = NIL(Session->:s, uint8[]:img) never fails {
@@ -275,20 +317,25 @@ func:put_program_headers = NIL(Session->:s, uint8[]:img) never fails {
     pass NIL;
 };
 
-// Make the output and write it, and the map if there's to be one.
+// Write the finished image, and the map if there's to be one.
+pub func:write_output = bool(Session->:s, int64:mode) never fails {
+    if (s.error_count > 0i64) { pass false; } // warnings that count as errors
+    if (s.opts.map_file.len > 0i64) {
+        if (!(raw write_map(s))) { pass false; }
+    }
+    pass raw write_out_file(s, OUT_WRITE, s.opts.output, raw region_view(s.img_map), mode);
+};
+
+// Make the output and write it.
 pub func:emit_output = bool(Session->:s) never fails {
     if (!(raw put_contents(s))) { pass false; }
     if (s.opts.mode != LinkMode.FlatBinary) {
         int64:sections = raw append_tables(s);
         uint8[]:img = raw region_view(s.img_map);
-        drop put_file_header(s, img, sections);
+        drop put_file_header(img, raw file_header(s, sections));
         drop put_program_headers(s, img);
         // It covers all the rest of the file (doc 03 section 6).
         drop emit_and_patch_build_id(s, img);
     }
-    if (s.error_count > 0i64) { pass false; } // warnings that count as errors
-    if (s.opts.map_file.len > 0i64) {
-        if (!(raw write_map(s))) { pass false; }
-    }
-    pass raw write_out_file(s, OUT_WRITE, s.opts.output, raw region_view(s.img_map), MODE_PROGRAM);
+    pass raw write_output(s, MODE_PROGRAM);
 };

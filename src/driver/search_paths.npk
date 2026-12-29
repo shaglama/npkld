@@ -71,10 +71,10 @@ func:library_in = string(string:dir, string:name, bool:is_exact_file, bool:stati
     pass "";
 };
 
-// Whether shared libraries are ruled out: behind -Bstatic and -static, and for a flat
-// image, which no loader reads.
+// Whether shared libraries are ruled out: behind -Bstatic and -static, for a flat image,
+// which no loader reads, and for an object, which can't say that it needs one.
 pub func:only_static = bool(Session->:s, bool:bstatic) never fails {
-    pass bstatic || s.opts.mode == LinkMode.FlatBinary;
+    pass bstatic || s.opts.mode == LinkMode.FlatBinary || s.opts.mode == LinkMode.Relocatable;
 };
 
 // The path of -lNAME, or of -l:FILE: in the -L directories first, in their order, then in

@@ -106,7 +106,7 @@ func:record_of = SymId(Session->:s, Scan:m, InputReloc:rel) never fails {
 // A library that claims a larger object is damaged.
 fixed uint64:COPY_MAX = 0400000000hexu64; // 2^34
 
-func:bad_reloc = bool(Session->:s, InputSec->:sec, int64:ri, int64:code, string:why) never fails {
+pub func:bad_reloc = bool(Session->:s, InputSec->:sec, int64:ri, int64:code, string:why) never fails {
     uint32:rt = (raw reloc_get(s, sec, ri)).r_type;
     string:what = raw str_copy(raw reloc_name(rt));
     if (raw str_eq(what, "R_X86_64_UNKNOWN")) {
@@ -257,17 +257,29 @@ func:scan_distance = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputRe
     pass true;
 };
 
-func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fails {
-    InputReloc:rel = raw reloc_get(s, sec, ri);
-    if (rel.r_type == R_X86_64_NONE || (raw reloc_consumed(s, sec, ri))) { pass true; }
+// Whether an object may have such a relocation, for a field in the first `size` bytes of its
+// section.
+pub func:check_reloc = bool(Session->:s, InputSec->:sec, int64:ri, InputReloc:rel, uint64:size) never fails {
+    if (rel.r_type == R_X86_64_NONE) { pass true; }
     RelocAccept:accept = raw reloc_classify(rel.r_type);
     if (accept == RelocAccept.Reserved) { pass raw bad_reloc(s, sec, ri, REL_RESERVED, ""); }
     if (accept == RelocAccept.Refused) { pass raw bad_reloc(s, sec, ri, REL_UNSUPPORTED, ""); }
+    uint64:width = (raw reloc_width(rel.r_type)) =>! uint64;
+    if (rel.r_offset <= size && width <= (size - rel.r_offset)) { pass true; }
+    pass raw bad_reloc(s, sec, ri, REL_BAD_OFFSET, "");
+};
+
+// What describes code may refer to code that was dropped: unwind records, and the tables
+// that they name.
+pub func:may_miss_its_code = bool(Session->:s, InputSec->:sec) never fails {
+    pass (raw is_eh_frame(s, sec)) || (raw str_starts_lit(s, sec.name, ".gcc_except_table"));
+};
+
+func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fails {
+    InputReloc:rel = raw reloc_get(s, sec, ri);
+    if (rel.r_type == R_X86_64_NONE || (raw reloc_consumed(s, sec, ri))) { pass true; }
+    if (!(raw check_reloc(s, sec, ri, rel, sec.sh_size))) { pass false; }
     uint32:rt = raw reloc_base(rel.r_type);
-    uint64:width = (raw reloc_width(rt)) =>! uint64;
-    if (rel.r_offset > sec.sh_size || width > (sec.sh_size - rel.r_offset)) {
-        pass raw bad_reloc(s, sec, ri, REL_BAD_OFFSET, "");
-    }
 
     Target:t = raw target_of(s, @s.input_syms[m.first_sym + rel.sym_index]);
     if (t.dropped) {
@@ -362,11 +374,10 @@ func:allow_relaxing = NIL(Session->:s) never fails {
 func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:lo, uint64:hi) never fails {
     InputSec:here = s.input_secs[id.i - 1i64];
     InputSec->:sec = @here;
-    bool:unwind = raw is_eh_frame(s, sec);
     Scan:m = Scan{
         pic: raw link_mode_is_pic(s.opts.mode), dso: s.opts.mode == LinkMode.SharedDso,
-        writable: (sec.sh_flags & SHF_WRITE) != 0u64 && !unwind,
-        may_drop: unwind || (raw str_starts_lit(s, sec.name, ".gcc_except_table")),
+        writable: (sec.sh_flags & SHF_WRITE) != 0u64 && !(raw is_eh_frame(s, sec)),
+        may_drop: raw may_miss_its_code(s, sec),
         strict: raw reports_undefined(s, s.opts.undefined),
         file: sec.file, first_sym: s.files[sec.file.i - 1i64].first_sym
     };

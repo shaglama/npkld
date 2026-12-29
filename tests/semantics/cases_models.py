@@ -420,6 +420,16 @@ def split_stack_programs_with_endbr64(t):
     split_stack_programs(t, "-fcf-protection=full")
 
 
+@case(differs={"lld": "joins them, and the program may crash", "bfd": "joins them, and the program may crash"})
+def split_stacks_and_others_in_one_object(t):
+    """Nobody could tell them apart later, so -r only joins such code with its like, or with data."""
+    t.file("level.c", DEEP)
+    t.must(["gcc", "-c", "level.c", "-o", "level.o", "-fPIE", "-fsplit-stack"])
+    t.refused(t.ld_try("-r", "-o", "j.o", "level.o", t.obj("deep.c", TAKES_MUCH)), "NPKLD-REL-011", "deep.o has not")
+    joined = t.ld("j.o", "level.o", t.obj("data.c", "int number = 1;"), "-r")
+    t.prints(t.link("p", joined, "deep.o", "-fsplit-stack"), "1163")
+
+
 NOTE_SPLIT = '.section .note.GNU-split-stack,"",@progbits\n'
 NOTE_NO_SPLIT = '.section .note.GNU-no-split-stack,"",@progbits\n'
 

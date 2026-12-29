@@ -136,8 +136,7 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
         s.eh_fdes[fi] = fde;
     }
 
-    // 4-byte zero terminator ends compacted .eh_frame.
-    off = off + 4u64;
+    off = off + (raw eh_end_size(s));
     drop set_made_size(s, Made.EhFrame, off);
     s.dyn_tbls.eh_listed = listed;
     if (s.opts.eh_frame_hdr && listed > 0i64) {
@@ -154,13 +153,40 @@ struct:EhPlace = {
     uint64:vaddr;
 };
 
-// Copy a record of `length` bytes from offset `from` of an input section to
-// offset `to` of .eh_frame, and apply its relocations there.
-func:emit_record = bool(Session->:s, uint8[]:img, EhPlace:eh, uint64:got_base, SecId:sec_id,
-                        uint64:from, uint64:length, uint64:to, int64:first_rel, int64:rel_count) never fails {
+// Copy a record of `length` bytes from offset `from` of an input section to `to` in the file.
+func:copy_record = NIL(Session->:s, uint8[]:img, SecId:sec_id, uint64:from, uint64:length, uint64:to) never fails {
     InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
     int64:src = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (from =>! int64);
-    drop bytes_copy(img, (eh.file_off + to) =>! int64, s.raw_bytes, src, length =>! int64);
+    drop bytes_copy(img, to =>! int64, s.raw_bytes, src, length =>! int64);
+    pass NIL;
+};
+
+// Write the records of .eh_frame that stay, with zeros behind the last one. Their
+// relocations still have to be applied.
+pub func:copy_records = NIL(Session->:s, uint8[]:img) never fails {
+    if (!(raw has_made(s, Made.EhFrame))) { pass NIL; }
+    uint64:base = (raw made_pos(s, Made.EhFrame)) =>! uint64;
+    for (int64:ci in 0i64...s.eh_cies.count) {
+        EhCie:c = s.eh_cies[ci];
+        if (c.live && c.canon_cie == ci) { drop copy_record(s, img, c.sec, c.offset, c.length, base + c.out_offset); }
+    }
+    for (int64:fi in 0i64...s.eh_fdes.len) {
+        EhFde:fde = s.eh_fdes[fi];
+        if (!fde.live) { continue; }
+        drop copy_record(s, img, fde.sec, fde.offset, fde.length, base + fde.out_offset);
+        // The CIE pointer is the distance from itself back to the CIE.
+        uint64:id_pos = fde.out_offset + (is (fde.is_64bit_len) : 12u64 : 4u64);
+        uint64:cie_pos = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
+        drop patch_u32(img, (base + id_pos) =>! int64, (id_pos - cie_pos) =>! uint32);
+    }
+    pass NIL;
+};
+
+// Apply the relocations of a record of `length` bytes, which went from offset `from` of an
+// input section to offset `to` of .eh_frame.
+func:relocate_record = bool(Session->:s, uint8[]:img, EhPlace:eh, uint64:got_base, SecId:sec_id,
+                            uint64:from, uint64:length, uint64:to, int64:first_rel, int64:rel_count) never fails {
+    InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
     bool:ok = true;
     for (int64:ri in first_rel...(first_rel + rel_count)) {
         uint64:off = raw reloc_offset(s, sec, ri);
@@ -202,11 +228,12 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
     uint64:got_base = raw got_base_vaddr(s);
     bool:ok = true;
 
+    drop copy_records(s, img);
     for (int64:ci in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[ci];
         if (!c.live || c.canon_cie != ci) { continue; }
-        if (!(raw emit_record(s, img, eh_os, got_base, c.sec, c.offset, c.length, c.out_offset,
-                              c.first_rel, c.rel_count))) { ok = false; }
+        if (!(raw relocate_record(s, img, eh_os, got_base, c.sec, c.offset, c.length, c.out_offset,
+                                  c.first_rel, c.rel_count))) { ok = false; }
     }
 
     // The FDEs, by the address of the code they describe. If that's no code at all, one
@@ -215,19 +242,13 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
     for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
-        if (!(raw emit_record(s, img, eh_os, got_base, fde.sec, fde.offset, fde.length, fde.out_offset,
-                              fde.first_rel, fde.rel_count))) { ok = false; }
-        // The CIE pointer is the distance from itself back to the CIE.
-        uint64:id_pos = fde.out_offset + (is (fde.is_64bit_len) : 12u64 : 4u64);
-        uint64:cie_pos = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
-        drop patch_u32(img, (eh_os.file_off + id_pos) =>! int64, (id_pos - cie_pos) =>! uint32);
+        if (!(raw relocate_record(s, img, eh_os, got_base, fde.sec, fde.offset, fde.length, fde.out_offset,
+                                  fde.first_rel, fde.rel_count))) { ok = false; }
         if (fde.empty) { continue; }
         uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
         drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr +% fde.out_offset) =>! int64 });
     }
 
-    // 4-byte 0 terminator at end of .eh_frame.
-    drop patch_u32(img, (eh_os.file_off + (raw made_size(s, Made.EhFrame)) - 4u64) =>! int64, 0u32);
     if (!(raw has_made(s, Made.EhFrameHdr))) { pass ok; }
     uint64:hdr_va = raw made_vaddr(s, Made.EhFrameHdr);
 

@@ -1,55 +1,92 @@
 // The .note.gnu.property of the output, made from those of the inputs (plan doc
 // 03 section 1).
 //
-// Two properties go out. Shadow stack support holds for the output only if every
-// object has it, or if -z shstk says so. The instruction sets that some object
-// needs, the output needs.
+// The number of a property says how those of several objects are joined: some hold
+// only if every object has them, others if one does.
+// An image says two things. Shadow stack support holds if every object has it, or if
+// -z shstk says so, and the instruction sets that some object needs, the image needs.
 // Indirect branch tracking is never claimed, because the stubs of the PLT don't
-// begin with ENDBR64.
+// begin with ENDBR64. An object that is made of others (-r) says all that holds for them.
 
 mod:property_note;
 
 use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
+use "../io/sort.npk".*;
 use "./made_secs.npk".*;
 
+fixed uint32:STACK_SIZE             = 1u32;
+fixed uint32:NO_COPY_ON_PROTECTED   = 2u32;
 fixed uint32:X86_FEATURE_1_AND      = 0C0000002hexu32;
 fixed uint32:X86_ISA_1_NEEDED       = 0C0008002hexu32;
 fixed uint32:FEATURE_SHSTK          = 2u32;
 fixed uint32:GNU_NAME               = 000554E47hexu32; // "GNU\0"
 
+// How what several objects say is joined.
 #[derive(Copy)]
-struct:Properties = {
-    uint32:features;
-    uint32:isa_needed;
+enum:Rule = {
+    Unknown;             // nobody can tell, so it's dropped
+    Greatest;
+    Mark;                // there is no value: it holds if one object has it
+    BitsOfAll;
+    BitsOfAny;
+    BitsIfAll;           // those of any, but only if every object has the property
+};
+
+func:rule_for = Rule(uint32:kind) pure never fails {
+    if (kind == STACK_SIZE) { pass Rule.Greatest; }
+    if (kind == NO_COPY_ON_PROTECTED) { pass Rule.Mark; }
+    // These are for all processors, and the ones below for x86.
+    if (kind >= 0B0000000hexu32 && kind <= 0B0007FFFhexu32) { pass Rule.BitsOfAll; }
+    if (kind >= 0B0008000hexu32 && kind <= 0B000FFFFhexu32) { pass Rule.BitsOfAny; }
+    if (kind >= 0C0000002hexu32 && kind <= 0C0007FFFhexu32) { pass Rule.BitsOfAll; }
+    if (kind >= 0C0008000hexu32 && kind <= 0C000FFFFhexu32) { pass Rule.BitsOfAny; }
+    if (kind >= 0C0010000hexu32 && kind <= 0C0017FFFhexu32) { pass Rule.BitsIfAll; }
+    pass Rule.Unknown;
+};
+
+func:value_size = int64(Rule:rule) pure never fails {
+    if (rule == Rule.Greatest) { pass 8i64; }
+    pass is (rule == Rule.Mark) : 0i64 : 4i64;
+};
+
+// What one object says.
+#[derive(Copy)]
+struct:Claim = {
+    uint32:kind;
+    uint64:value;
+    int64:object;
 };
 
 // Add the properties in the notes between `at` and `stop` of the input bytes. What
 // doesn't fit its note ends the reading: a damaged note claims nothing.
-func:read_notes = NIL(Session->:s, int64:at, int64:stop, Properties->:out) never fails {
+func:read_notes = NIL(Session->:s, int64:at, int64:stop, int64:object, List<Claim>->:out) never fails {
     int64:note = at;
     while ((note + 16i64) <= stop) decreases stop - note {
         uint32:name_size = raw load_u32(s.raw_bytes, note);
         int64:desc_size = (raw load_u32(s.raw_bytes, note + 4i64)) => int64;
-        uint32:kind = raw load_u32(s.raw_bytes, note + 8i64);
+        uint32:note_type = raw load_u32(s.raw_bytes, note + 8i64);
         uint32:name = raw load_u32(s.raw_bytes, note + 12i64);
         int64:p = note + 16i64;
         if (name_size != 4u32 || desc_size > (stop - p)) { pass NIL; }
         int64:desc_stop = p + desc_size;
-        if (kind == NT_GNU_PROPERTY_TYPE_0 && name == GNU_NAME) {
+        if (note_type == NT_GNU_PROPERTY_TYPE_0 && name == GNU_NAME) {
             while ((p + 8i64) <= desc_stop) decreases desc_stop - p {
-                uint32:property = raw load_u32(s.raw_bytes, p);
+                uint32:kind = raw load_u32(s.raw_bytes, p);
                 int64:size = (raw load_u32(s.raw_bytes, p + 4i64)) => int64;
                 if (size > (desc_stop - p - 8i64)) { pass NIL; }
-                if (size == 4i64) {
-                    uint32:value = raw load_u32(s.raw_bytes, p + 8i64);
-                    if (property == X86_FEATURE_1_AND) { out.features = out.features | value; }
-                    if (property == X86_ISA_1_NEEDED) { out.isa_needed = out.isa_needed | value; }
+                Rule:rule = raw rule_for(kind);
+                if (rule != Rule.Unknown && size == (raw value_size(rule))) {
+                    uint64:value = 1u64;
+                    if (size == 4i64) { value = (raw load_u32(s.raw_bytes, p + 8i64)) => uint64; }
+                    if (size == 8i64) { value = raw load_u64(s.raw_bytes, p + 8i64); }
+                    drop list_push(out, Claim{ kind: kind, value: value, object: object });
                 }
                 p = p + 8i64 + ((size + 7i64) & (~7i64));
             }
@@ -59,45 +96,97 @@ func:read_notes = NIL(Session->:s, int64:at, int64:stop, Properties->:out) never
     pass NIL;
 };
 
+func:either = uint64(Rule:rule, uint64:a, uint64:b) pure never fails {
+    if (rule == Rule.Greatest) { pass is (a > b) : a : b; }
+    pass a | b;
+};
+
+// What the claims about one property, sorted[first ... stop), come to for all `objects`.
+func:join_claims = Property(List<Claim>->:claims, List<SortItem>->:sorted, int64:first, int64:stop,
+                            int64:objects) never fails {
+    uint32:kind = (<-claims)[(<-sorted)[first].val].kind;
+    Rule:rule = raw rule_for(kind);
+    uint64:value = 0u64;
+    int64:have_it = 0i64;
+    int64:k = first;
+    while (k < stop) decreases stop - k {
+        // An object with several notes says all that they do.
+        int64:object = (<-claims)[(<-sorted)[k].val].object;
+        uint64:own = 0u64;
+        while (k < stop && (<-claims)[(<-sorted)[k].val].object == object) decreases stop - k {
+            own = raw either(rule, own, (<-claims)[(<-sorted)[k].val].value);
+            k = k + 1i64;
+        }
+        value = is (rule == Rule.BitsOfAll && have_it > 0i64) : (value & own) : (raw either(rule, value, own));
+        have_it = have_it + 1i64;
+    }
+    if ((rule == Rule.BitsOfAll || rule == Rule.BitsIfAll) && have_it < objects) { value = 0u64; }
+    pass Property{ kind: kind, value: value };
+};
+
+// The part of a property that an image has.
+func:value_for_image = uint64(Property:p) pure never fails {
+    if (p.kind == X86_FEATURE_1_AND) { pass p.value & (FEATURE_SHSTK => uint64); }
+    pass is (p.kind == X86_ISA_1_NEEDED) : p.value : 0u64;
+};
+
+func:claim_shadow_stack = NIL(Session->:s) never fails {
+    int64:at = 0i64;
+    while (at < s.properties.count && s.properties[at].kind < X86_FEATURE_1_AND) decreases s.properties.count - at {
+        at = at + 1i64;
+    }
+    if (at == s.properties.count || s.properties[at].kind != X86_FEATURE_1_AND) {
+        drop list_insert(@s.properties, at, Property{ kind: X86_FEATURE_1_AND, value: 0u64 });
+    }
+    s.properties[at].value = s.properties[at].value | (FEATURE_SHSTK => uint64);
+    pass NIL;
+};
+
 // Take the property notes from the inputs, which don't go out themselves.
 pub func:combine_property_notes = NIL(Session->:s) never fails {
-    uint32:features = FEATURE_SHSTK;
-    uint32:isa_needed = 0u32;
-    bool:objects = false;
+    List<Claim>:claims = raw list_init::<Claim>(16i64);
+    int64:objects = 0i64;
     for (int64:fi in 0i64...s.files.count) {
         InputFile:f = s.files[fi];
         if (f.kind != InputFileKind.ObjFile) { continue; }
-        objects = true;
-        Properties:own = Properties{ features: 0u32, isa_needed: 0u32 };
+        objects = objects + 1i64;
         for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
             InputSec:sec = s.input_secs[i];
             if (sec.discarded || sec.sh_type != SHT_NOTE) { continue; }
             if (!(raw str_eq_lit(s, sec.name, ".note.gnu.property"))) { continue; }
             int64:at = f.data_off + (sec.sh_offset =>! int64);
-            drop read_notes(s, at, at + (sec.sh_size =>! int64), @own);
+            drop read_notes(s, at, at + (sec.sh_size =>! int64), objects, @claims);
             s.input_secs[i].discarded = true;
         }
-        features = features & own.features;
-        isa_needed = isa_needed | own.isa_needed;
     }
-    s.x86_features = is (s.opts.shstk) : FEATURE_SHSTK : (is (objects) : features : 0u32);
-    s.isa_needed = isa_needed;
+    List<SortItem>:sorted = raw list_init::<SortItem>(claims.count + 1i64);
+    for (int64:i in 0i64...claims.count) {
+        drop list_push(@sorted, SortItem{ key: claims[i].kind => uint64, val: i });
+    }
+    drop sort_items(@sorted);
+    int64:first = 0i64;
+    while (first < sorted.count) decreases sorted.count - first {
+        int64:stop = first + 1i64;
+        while (stop < sorted.count && sorted[stop].key == sorted[first].key) decreases sorted.count - stop { stop = stop + 1i64; }
+        Property:p = raw join_claims(@claims, @sorted, first, stop, objects);
+        if (s.opts.mode != LinkMode.Relocatable) { p.value = raw value_for_image(p); }
+        if (p.value != 0u64) { drop list_push(@s.properties, p); }
+        first = stop;
+    }
+    if (s.opts.shstk) { drop claim_shadow_stack(s); }
     pass NIL;
 };
 
-pub func:property_note_size = uint64(Session->:s) never fails {
-    uint64:n = 0u64;
-    if (s.x86_features != 0u32) { n = n + 16u64; }
-    if (s.isa_needed != 0u32) { n = n + 16u64; }
-    pass is (n == 0u64) : 0u64 : (16u64 + n);
+func:property_size = uint64(uint32:kind) pure never fails {
+    int64:size = raw value_size(raw rule_for(kind));
+    pass (8i64 + ((size + 7i64) & (~7i64))) =>! uint64;
 };
 
-func:put_property = int64(uint8[]:img, int64:at, uint32:property, uint32:value) never fails {
-    if (value == 0u32) { pass at; }
-    drop patch_u32(img, at, property);
-    drop patch_u32(img, at + 4i64, 4u32);
-    drop patch_u32(img, at + 8i64, value);
-    pass at + 16i64;
+pub func:property_note_size = uint64(Session->:s) never fails {
+    if (s.properties.count == 0i64) { pass 0u64; }
+    uint64:n = 16u64;
+    for (int64:i in 0i64...s.properties.count) { n = n + (raw property_size(s.properties[i].kind)); }
+    pass n;
 };
 
 pub func:emit_property_note = NIL(Session->:s, uint8[]:img) never fails {
@@ -107,8 +196,15 @@ pub func:emit_property_note = NIL(Session->:s, uint8[]:img) never fails {
     drop patch_u32(img, at + 4i64, ((raw property_note_size(s)) - 16u64) =>! uint32);
     drop patch_u32(img, at + 8i64, NT_GNU_PROPERTY_TYPE_0);
     drop patch_u32(img, at + 12i64, GNU_NAME);
-    // In the order of their numbers, as readers expect.
-    at = raw put_property(img, at + 16i64, X86_FEATURE_1_AND, s.x86_features);
-    discard(raw put_property(img, at, X86_ISA_1_NEEDED, s.isa_needed));
+    at = at + 16i64;
+    for (int64:i in 0i64...s.properties.count) { // in the order of their numbers, as readers expect
+        Property:p = s.properties[i];
+        int64:size = raw value_size(raw rule_for(p.kind));
+        drop patch_u32(img, at, p.kind);
+        drop patch_u32(img, at + 4i64, size =>! uint32);
+        if (size == 4i64) { drop patch_u32(img, at + 8i64, p.value =>! uint32); }
+        if (size == 8i64) { drop patch_u64(img, at + 8i64, p.value); }
+        at = at + ((raw property_size(p.kind)) =>! int64);
+    }
     pass NIL;
 };

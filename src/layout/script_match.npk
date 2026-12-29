@@ -165,15 +165,23 @@ func:home_of = int64(Session->:s, Matcher->:m, int64:si) never fails {
     pass HOME_NONE;
 };
 
-// Match all sections once. Unwind records count too: whether they stay is decided
-// by their own sections, even though the output has them in another one.
+// Whether a pattern may take a section. Unwind records count too: whether they stay is
+// decided by their own sections, even though the output has them in another one. So does what
+// an object has in another form than its parts (layout/object_layout.npk).
+func:can_be_taken = bool(Session->:s, InputSec->:sec) never fails {
+    bool:relocatable = s.opts.mode == LinkMode.Relocatable;
+    if (relocatable && sec.sh_type == SHT_GROUP) { pass true; }
+    if (sec.discarded) { pass false; }
+    if (sec.body == SecBody.Records || (raw goes_out(s, sec))) { pass true; }
+    pass relocatable && (raw str_eq_lit(s, sec.name, ".note.GNU-stack"));
+};
+
+// Match all sections once.
 func:match_all = NIL(Session->:s) never fails {
     Matcher:m = raw new_matcher(s);
     drop list_clear(@s.script.homes);
     for (int64:i in 0i64...s.input_secs.len) {
-        bool:counts = !s.input_secs[i].discarded &&
-                      (s.input_secs[i].body == SecBody.Records || (raw goes_out(s, @s.input_secs[i])));
-        int64:home = is (counts) : (raw home_of(s, @m, i)) : HOME_NONE;
+        int64:home = is (raw can_be_taken(s, @s.input_secs[i])) : (raw home_of(s, @m, i)) : HOME_NONE;
         drop list_push(@s.script.homes, home);
     }
     pass NIL;
@@ -197,6 +205,21 @@ func:first_violated = int64(Session->:s) never fails {
     pass 0i64 - 1i64;
 };
 
+// True for a section that the script has no place for: no pattern takes it, or it has to
+// stay on its own.
+pub func:is_orphan = bool(Session->:s, int64:si) never fails {
+    int64:home = s.script.homes[si];
+    if (home == HOME_DISCARD) { pass false; }
+    if (home != HOME_NONE && !(raw stands_alone(s, @s.input_secs[si]))) { pass false; }
+    if (s.input_secs[si].body == SecBody.Records) { pass s.input_secs[si].live && !s.input_secs[si].discarded; }
+    pass raw goes_out(s, @s.input_secs[si]);
+};
+
+// Whether --orphan-handling has something to say. Without a script, nothing is missing in it.
+pub func:minds_orphans = bool(Session->:s, OrphanMode:how) never fails {
+    pass s.opts.orphan_handling == how && (s.script.given || s.script.built_in);
+};
+
 // Match the sections of the inputs, and drop those that go to /DISCARD/.
 pub func:match_inputs = NIL(Session->:s) never fails {
     if (!s.script.has_sections) { pass NIL; }
@@ -210,16 +233,16 @@ pub func:match_inputs = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.script.homes.count) {
         int64:home = s.script.homes[i];
         if (home < 0i64) {
-            bool:orphan = !s.input_secs[i].discarded &&
+            bool:orphan = !s.input_secs[i].discarded && !(raw stands_alone(s, @s.input_secs[i])) &&
                           (s.input_secs[i].body == SecBody.Records || (raw goes_out(s, @s.input_secs[i])));
-            if (orphan && s.opts.orphan_handling == OrphanMode.OrphanDiscard) { s.input_secs[i].discarded = true; }
+            if (orphan && (raw minds_orphans(s, OrphanMode.OrphanDiscard))) { s.input_secs[i].discarded = true; }
             continue;
         }
         ScrOutSec:o = s.script.out_secs[s.script.pats[home].out];
         if (o.thrown_out) {
             s.input_secs[i].discarded = true;
             s.script.homes[i] = HOME_DISCARD;
-        } else if (o.unloaded) {
+        } else if (o.unloaded && !(raw stands_alone(s, @s.input_secs[i]))) {
             s.input_secs[i].sh_flags = s.input_secs[i].sh_flags & (~SHF_ALLOC);
         }
     }

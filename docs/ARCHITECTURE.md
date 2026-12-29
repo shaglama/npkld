@@ -11,6 +11,7 @@ What a linker has to do, down to single bytes, is written down in [the specifica
 - [Symbols](#symbols)
 - [Relocations](#relocations)
 - [Layout](#layout)
+- [Joined objects](#joined-objects)
 - [When a link runs twice](#when-a-link-runs-twice)
 - [Errors](#errors)
 - [Rules the code keeps](#rules-the-code-keeps)
@@ -48,6 +49,8 @@ command line                                              driver/cli
   ▼  build ID, map, dependency file                       emit/build_id, map_file, dep_file
 output file
 ```
+
+`-r` leaves this way behind "what stays?" and goes [one of its own](#joined-objects).
 
 The scan of the relocations decides everything that changes a size: which slots and stubs there are, which instructions get shorter. So the usual layout runs once, and nothing after it changes a size. Only a linker script needs several rounds, because its expressions may speak of things that stand further down.
 
@@ -125,6 +128,17 @@ Whatever writes an address, asks `src/reloc/addresses.npk` for it: contents, the
 
 `-Ttext`, `--section-start` and the like use the same way, with a script that is built in (`src/input/default_script.npk`).
 
+## Joined objects
+
+`-r` makes an object, which has no addresses and nothing for a loader. It shares the reading, the names, `--gc-sections`, and the way of linker scripts with all other links. In place of the scan, the usual layout and the application of relocations, the function `join_objects` in `src/npkld.npk` does this:
+
+1. `src/layout/object_layout.npk` finds an output section for each section that no script places: one with the same name and of the same kind, or a new one. Section groups stay groups, and each of their members an output section of its own.
+2. `layout_object` in `src/layout/script_layout.npk` gives every section its place in its output section. If there's no script, that's as if there were an empty one.
+3. `src/emit/object_relocs.npk` goes over all relocations, first to count them and to find out which symbols they need, and later to write them. Each one moves with its section, and refers to its symbol or to a place in an output section.
+4. `src/emit/object_syms.npk` writes the symbols in between, and `src/emit/object_out.npk` puts the file together.
+
+Linking the object has to give what linking its parts gives. So what depends on which file a section came from is decided here, as the next link sees only one file, and everything else is left to that link. The rules are in [the specification](../roadmap/plan/03-SEGMENT-LAYOUT-DYNAMIC-TABLES-RELRO-AND-UNWIND-SPEC.md), section 7.
+
 ## When a link runs twice
 
 Some decisions are made before the layout and can turn out not to suit it:
@@ -151,7 +165,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## The source files
 
-About 19,500 lines, all in `src/`. Every file begins with a comment that says more.
+About 21,000 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -224,6 +238,7 @@ About 19,500 lines, all in `src/`. Every file begins with a comment that says mo
 | --- | --- |
 | `src/layout/made_secs.npk` | the sections that the linker makes |
 | `src/layout/sec_group.npk` | output sections and their order |
+| `src/layout/object_layout.npk` | output sections of an object that is made of others |
 | `src/layout/segments.npk` | addresses, file offsets, program headers |
 | `src/layout/script_match.npk` | which pattern of a script takes a section |
 | `src/layout/script_group.npk` | the order that a script asks for, and the sections it doesn't mention |
@@ -254,6 +269,9 @@ About 19,500 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/writer.npk` | contents, headers, and the order of writing |
 | `src/emit/symtab_out.npk` | `.symtab` |
 | `src/emit/str_table.npk` | `.strtab` and `.shstrtab` |
+| `src/emit/object_out.npk` | the file for `-r` |
+| `src/emit/object_relocs.npk` | its relocations |
+| `src/emit/object_syms.npk` | its symbol table |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |
 | `src/emit/memory_usage.npk` | `--print-memory-usage` |

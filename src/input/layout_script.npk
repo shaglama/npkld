@@ -771,7 +771,9 @@ enum:Level = {
 func:read_format = NIL(Session->:s, string:src, Lex->:lx) never fails {
     discard(raw expect(s, src, lx, 40u8, "behind OUTPUT_FORMAT"));
     string:name = raw next_name(src, lx);
-    if (raw str_eq(name, "binary")) {
+    if (raw str_eq(name, "binary") && s.opts.mode == LinkMode.Relocatable) {
+        drop lex_fail(s, lx, SCR_BAD_FORMAT, "binary with -r");
+    } else if (raw str_eq(name, "binary")) {
         s.opts.oformat_binary = true;
         s.opts.mode = LinkMode.FlatBinary;
     } else if (!(raw str_eq(name, "elf64-x86-64"))) {

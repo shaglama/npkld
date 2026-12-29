@@ -85,10 +85,10 @@ def end_of_a_group_that_never_began(t):
     refuses(t, "NPKLD-CLI-001", "-(", "x.o", "-)", "-)", also="--end-group")
 
 
-@case(differs={"lld": "makes a relocatable file", "bfd": "makes a relocatable file"})
+@case(differs={"lld": "joins equal functions"})
 def unsupported_option(t):
-    """-r is refused rather than ignored."""
-    refuses(t, "NPKLD-CLI-003", "-r", t.obj("a.c", MAIN))
+    """An option that other linkers have is refused rather than ignored."""
+    refuses(t, "NPKLD-CLI-003", "--icf=all", t.obj("a.c", MAIN))
 
 
 @case

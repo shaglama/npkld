@@ -269,6 +269,8 @@ VALUES = {
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),
             "end-group": ("--start-group", None), ")": ("-(", None)}
+# With these, a shared library is an error.
+ONLY_STATIC = {"r", "i", "relocatable", "Ur"}
 
 NO_EFFECT, REFUSED = "Accepted without effect", "Refused"
 
@@ -302,7 +304,8 @@ def check_options(links):
         first, last = PARTNERS.get(option.name, (None, None))
         before = [first] if first else []
         for number, words_ in enumerate(spellings(option, value)):
-            for kind in links.inputs if same else ["static", "dynamic"] if number == 0 else ["static"]:
+            both = number == 0 and option.name not in ONLY_STATIC
+            for kind in links.inputs if same else ["static", "dynamic"] if both else ["static"]:
                 result = links.link(kind, words_ + ([last] if last else []), before)
                 messages = result.stderr
                 if option.name == "json-diag" and messages.startswith("{") and not json.loads(messages)["diagnostics"]:

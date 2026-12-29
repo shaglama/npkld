@@ -128,6 +128,7 @@ pub fixed int64:REL_BAD_SYM         = REL + 7i64;
 pub fixed int64:REL_RELAX_DEFECT    = REL + 8i64;
 pub fixed int64:REL_DISCARDED       = REL + 9i64;
 pub fixed int64:REL_SPLIT_STACK     = REL + 10i64;
+pub fixed int64:REL_MIXED_STACKS    = REL + 11i64;
 
 // TLS
 pub fixed int64:TLS_BAD_SEQ         = TLS + 2i64;  // doc 02 section 4: NPKLD-TLS-002
@@ -234,6 +235,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_RELAX_DEFECT)    { pass "shortened load isn't the instruction it was"; }
     if (code == REL_DISCARDED)       { pass "relocation refers to a symbol in a discarded section"; }
     if (code == REL_SPLIT_STACK)     { pass "a function that checks its stack calls one that doesn't, and can't be made to ask for more"; }
+    if (code == REL_MIXED_STACKS)    { pass "functions that check their stack and others can't be in one object"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
     if (code == TLS_TPOFF_IN_DSO)    { pass "a shared library cannot use the local-exec TLS model"; }
     if (code == LAY_CTORS)           { pass "non-empty .ctors/.dtors sections are not supported"; }

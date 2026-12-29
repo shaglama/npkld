@@ -12,6 +12,9 @@ Every damaged input runs with bounded time and output size:
     ask for anything, so what it lays out isn't audited)
   - exit 2 is allowed ONLY when the output is over the limit, 256 MiB
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
+
+Every tenth one is also joined with -r, by the same rules. The object that comes out must then
+link or fail as the input itself did.
 """
 
 import argparse
@@ -32,6 +35,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CC = os.path.join(LLVM_BIN, "clang")
 KEPT = ROOT / "build/malformed"
 AUDIT_MEMORY = 2 << 30
+BINARIES = (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>")
 
 
 # Something of everything that an object can ask of a linker.
@@ -246,16 +250,26 @@ def damaged(seeds: list, number: int) -> tuple:
     return bytes(base), rng.random() < 0.5
 
 
-def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path: pathlib.Path) -> str:
-    """What is wrong with how npkld took this input, or "" if nothing is."""
+def npkld(corpus: str, *args) -> subprocess.CompletedProcess:
+    """Scripts find other files from the corpus. A file that gets too long is an error and not
+    a signal, as in Python itself."""
+    return subprocess.run([NPKLD, *map(str, args)], cwd=corpus, capture_output=True, timeout=10, restore_signals=False)
+
+
+def bad_exit(r: subprocess.CompletedProcess) -> str:
+    """What is wrong with how npkld ended, or "" if nothing is."""
     if r.returncode == 1:
         return "" if b"NPKLD-" in r.stderr else f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}"
-    if r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr:
+    if r.returncode == 0 or (r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr):
         return ""
-    if r.returncode != 0:
-        return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
-    if data[:7] not in (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>"):
-        return ""
+    return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
+
+
+def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path: pathlib.Path) -> str:
+    """What is wrong with how npkld took this input, or "" if nothing is."""
+    why = bad_exit(r)
+    if why or r.returncode != 0 or data[:7] not in BINARIES:
+        return why
     # An output with absurd sizes mustn't cost the machine its memory.
     limits = resource.getrlimit(resource.RLIMIT_AS)
     resource.setrlimit(resource.RLIMIT_AS, (AUDIT_MEMORY, limits[1]))
@@ -272,6 +286,17 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, static: bool, out_path:
     return f"exit 0 failed audit: {bad}" if bad else ""
 
 
+def verdict_on_join(corpus: str, data: bytes, static: list, in_path: pathlib.Path, alone: int) -> str:
+    """What is wrong with how -r takes this input, which ended with the exit code `alone` before."""
+    joined = in_path.with_name("joined.o")
+    r = npkld(corpus, "-r", "-u", "_start", "-o", joined, in_path)
+    why = bad_exit(r)
+    if why or r.returncode != 0 or data[:7] not in BINARIES:
+        return why and f"-r: {why}"
+    r = npkld(corpus, *static, "-o", in_path.with_name("from_joined"), joined)
+    return "" if r.returncode == alone else f"exit {r.returncode} after -r, {alone} without: {r.stderr[:160]!r}"
+
+
 def run_worker(args_tuple):
     first, count, seeds, work_base, corpus = args_tuple
     limit = 256 << 20
@@ -286,12 +311,11 @@ def run_worker(args_tuple):
     for number in range(first, first + count):
         data, static = damaged(seeds, number)
         in_path.write_bytes(data)
-        command = [NPKLD, *["-static"] * static, "-o", str(out_path), str(in_path)]
         try:
-            # Scripts find other files from the corpus. A file that gets too long is an
-            # error and not a signal, as in Python itself.
-            r = subprocess.run(command, cwd=corpus, capture_output=True, timeout=10, restore_signals=False)
+            r = npkld(corpus, *["-static"] * static, "-o", out_path, in_path)
             why = verdict(r, data, static, out_path)
+            if not why and number % 10 == 0:
+                why = verdict_on_join(corpus, data, ["-static"] * static, in_path, r.returncode)
             linked += r.returncode == 0
         except subprocess.TimeoutExpired:
             why = "TIMEOUT"

@@ -20,7 +20,8 @@
         "DynamicExec",
         "PieExec",
         "SharedDso",
-        "FlatBinary"
+        "FlatBinary",
+        "Relocatable"
       ]
     },
     "TlsRelaxKind": {

@@ -130,6 +130,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 pass false;
             }
             // 0-length terminator ends the .eh_frame section (doc 03 section 5.1).
+            s.eh_has_end = true;
             break;
         }
         bool:is64 = false;

@@ -17,7 +17,7 @@
 6. `-lgcc --as-needed -lgcc_s --no-as-needed -lc -lgcc`, or for static programs and musl `--start-group -lgcc -lgcc_eh -lc --end-group`.
 7. `crtendS.o` or `crtend.o`, and `crtn.o`.
 
-Users, and the projects of `../npkcee/tests/projects.sh`, add `-E`, `-s`, `-l:FILE`, `-soname`, `-rpath`, `--gc-sections`, `-z relro`, `-z now` and `-z noexecstack`. `npkcee -r` and `-gz` ask for `-r` and `--compress-debug-sections`, which `npkld` refuses (doc 05 §5).
+Users, and the projects of `../npkcee/tests/projects.sh`, add `-E`, `-s`, `-l:FILE`, `-soname`, `-rpath`, `--gc-sections`, `-z relro`, `-z now` and `-z noexecstack`. `npkcee -r` asks for `-r`. `npkcee -gz` asks for `--compress-debug-sections`, which `npkld` refuses (doc 05 §5).
 
 GCC and Clang pass much the same, and builds of other projects pass a lot more. [docs/OPTIONS.md](../../docs/OPTIONS.md) has every option that is taken, and every known one that is refused.
 
@@ -39,6 +39,8 @@ The state is one `Session` full of flat tables, whose rows refer to each other b
 
 The scan decides everything that changes a size (doc 02 §2.3). So the standard layout runs once, and nothing after it changes a size. A linker script is gone through until a round changes nothing, 16 times at most, because its expressions may speak of what comes later. If the layout then turns out not to suit what the scan has decided, the link is done once more from the start without it: without changed GOT loads and without packed relocations. There's no loop beyond that.
 
+With `-r` the way ends differently: behind "what stays", the sections are joined and written with their relocations and symbols, and nothing is scanned, applied or given an address (doc 03 §7).
+
 - **Exit codes.** 0: the output is there. 1: something is wrong with the inputs, such as an undefined symbol or a relocation out of range. 2: something is wrong with the command line, or a file can't be read or written, and nothing worse. 3: an invariant of `npkld` doesn't hold, or memory is used up (`failsafe`). The seed program's own exit codes, 81 to 99, aren't part of this list.
 - The output is written beside its final name and renamed. So a failed link leaves no new file, and an older one is still there.
 
@@ -52,9 +54,10 @@ The scan decides everything that changes a size (doc 02 §2.3). So the standard 
 | `PieExec` | `-pie` | 0 | yes | no, the loader does |
 | `SharedDso` | `-shared` | 0 | no | no, the loader does |
 | `FlatBinary` | `--oformat=binary`, or `OUTPUT_FORMAT(binary)` in a script | 0x400000, or the script's | no | no |
+| `Relocatable` | `-r` | none | no | no, it isn't linked yet |
 
 - `--image-base` and a linker script put the image elsewhere.
-- Of `-pie` and `-no-pie` the last one counts. Nothing takes `-static` back. `-shared` with `-pie` is an error (`NPKLD-CLI-007`).
+- Of `-pie` and `-no-pie` the last one counts. Nothing takes `-static` back. `-shared` with `-pie` is an error (`NPKLD-CLI-007`), and so is `-r` with either, with `--oformat=binary` or with an option that gives an address.
 - `-n` (`--nmagic`) takes only archives for `-l`, and nothing is protected after the start.
 - When the inputs are read, a `DynamicExec` without any shared library becomes a `StaticExec`: there's nothing for a loader to do. A `StaticExec` or `StaticPie` with one, which stands in front of `-static` then, becomes a `DynamicExec` or `PieExec`.
 

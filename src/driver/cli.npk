@@ -28,6 +28,7 @@ struct:Parse = {
     bool:is_static;
     bool:pie;            // the last of -pie and -no-pie counts
     bool:shared;
+    bool:relocatable;
     bool:has_interp;
     bool:done;           // --version or --help said all there is to say
     int64:groups;        // begun with --start-group and not ended
@@ -72,7 +73,7 @@ func:takes_value = bool(string:name) pure never fails {
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("d dc dp g EL demangle no-demangle no-ld-generated-unwind-info", name) ||
+    pass raw one_of("g EL demangle no-demangle no-ld-generated-unwind-info", name) ||
          raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
@@ -88,10 +89,10 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("r i relocatable q emit-relocs N omagic", name) ||
+    pass raw one_of("q emit-relocs N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
-         raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name) ||
+         raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
          raw one_of("start-lib end-lib cref default-script dT", name);
 };
 
@@ -110,7 +111,7 @@ func:print_version = NIL() never fails {
 
 func:print_help = NIL() never fails {
     string:t = "Usage: npkld [options] file...\n\n";
-    t = string_concat(t, "Output:   -o FILE  -static  -pie  -shared  -T SCRIPT  --oformat=binary\n");
+    t = string_concat(t, "Output:   -o FILE  -static  -pie  -shared  -r  -T SCRIPT  --oformat=binary\n");
     t = string_concat(t, "Inputs:   -lNAME  -LDIR  --as-needed  --whole-archive  -Bstatic  -Bdynamic\n");
     t = string_concat(t, "Symbols:  -e NAME  -u NAME  --defsym=NAME=VALUE  --wrap=NAME  -E  --version-script=FILE\n");
     t = string_concat(t, "Dynamic:  -soname NAME  -rpath DIR  -dynamic-linker FILE  -Bsymbolic  -z now|lazy|relro|defs\n");
@@ -136,8 +137,11 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "norelro")) { s.opts.relro = false; pass Applied.Yes; }
     if (raw str_eq(a, "now")) { s.opts.bind_now = true; pass Applied.Yes; }
     if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
-    if (raw str_eq(a, "execstack")) { s.opts.execstack = true; pass Applied.Yes; }
-    if (raw str_eq(a, "noexecstack")) { s.opts.execstack = false; pass Applied.Yes; }
+    if (raw one_of("execstack noexecstack", a)) {
+        s.opts.execstack = raw str_eq(a, "execstack");
+        s.opts.stack_given = true;
+        pass Applied.Yes;
+    }
     if (raw str_eq(a, "shstk")) { s.opts.shstk = true; pass Applied.Yes; }
     if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
     if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
@@ -534,6 +538,9 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw one_of("pie pic-executable", name)) { ps.pie = true; pass Applied.Yes; }
     if (raw one_of("no-pie nopie", name)) { ps.pie = false; pass Applied.Yes; }
     if (raw one_of("shared Bshareable", name)) { ps.shared = true; pass Applied.Yes; }
+    if (raw one_of("r relocatable i Ur", name)) { ps.relocatable = true; pass Applied.Yes; }
+    if (raw one_of("d dc dp", name)) { s.opts.define_common = true; pass Applied.Yes; }
+    if (raw str_eq(name, "force-group-allocation")) { s.opts.join_groups = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
     // Programs that aren't mapped page by page are for no loader either.
     if (raw one_of("n nmagic", name)) { s.opts.nmagic = true; ps.state.bstatic = true; pass Applied.Yes; }
@@ -698,9 +705,33 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
     pass raw refuse(s, CLI_OPTION, a);
 };
 
+// The first of the options that make no sense for an object, or "": it's neither loaded nor
+// has addresses. Others about loading are ignored, because compilers pass them anyway.
+func:only_for_images = string(Session->:s, Parse->:ps) never fails {
+    if (ps.shared) { pass "-shared"; }
+    if (ps.pie) { pass "-pie"; }
+    if (s.opts.oformat_binary) { pass "--oformat=binary"; }
+    if (s.opts.has_image_base) { pass "--image-base"; }
+    if (s.opts.section_starts.count > 0i64) { pass "--section-start"; }
+    pass "";
+};
+
+func:choose_relocatable = bool(Session->:s, Parse->:ps) never fails {
+    string:other = raw only_for_images(s, ps);
+    if (other.len > 0i64) {
+        discard(raw diag_simple(s, CLI_CONFLICT, string_concat("-r and ", other)));
+        pass false;
+    }
+    s.opts.mode = LinkMode.Relocatable;
+    s.opts.eh_frame_hdr = false;
+    if (!s.opts.entry_given) { s.opts.entry = ""; }
+    pass true;
+};
+
 // Work out the kind of output, as far as the options tell. The inputs have a say as
 // well (npkld.npk, doc 00 section 2).
 func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
+    if (ps.relocatable) { pass raw choose_relocatable(s, ps); }
     if (ps.shared && ps.pie) {
         discard(raw diag_simple(s, CLI_CONFLICT, "-shared and -pie ask for different files"));
         pass false;
@@ -722,7 +753,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     List<string>:args = raw list_init::<string>(argv.count + 1i64);
     drop expand_responses(argv, @args, 8i64);
     Parse:ps = Parse{
-        is_static: false, pie: false, shared: false, has_interp: false,
+        is_static: false, pie: false, shared: false, relocatable: false, has_interp: false,
         done: false, groups: 0i64, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)

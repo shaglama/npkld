@@ -37,6 +37,9 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `-pie`, `--pic-executable` | A program that can be loaded at any address. |
 | `-no-pie`, `--nopie` | A program at a fixed address. This is the default. |
 | `-shared`, `-Bshareable` | A shared library. It can't be combined with `-pie`. |
+| `-r`, `-i`, `--relocatable`, `-Ur` | One object made of all the inputs, to be linked again later. See [joined objects](#joined-objects). |
+| `--force-group-allocation` | With `-r`: turn section groups into ordinary sections. |
+| `-d`, `-dc`, `-dp` | With `-r`: give common symbols their place in `.bss`. Other outputs do that anyway. |
 | `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). |
 | `-m EMULATION` | Only `elf_x86_64` is there. |
 | `-I FILE`, `--dynamic-linker=FILE` | The loader of a dynamic program. Default: `/lib64/ld-linux-x86-64.so.2`. |
@@ -46,6 +49,20 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `--no-nmagic` | Take `-n` back. |
 
 Whether a program without `-pie` is static or dynamic follows from its inputs. If there is no shared library among them, it's static and needs no loader. If there is one, it's dynamic, even if `-static` stands behind that library.
+
+### Joined objects
+
+`-r` joins objects into one. Linking that one gives what linking its parts would give:
+
+- Only sections of the same name and kind are joined. Relocations, common symbols, section groups and mergeable strings stay what they are, so that the last link can still work with them.
+- Undefined symbols are no error. Archives give what the objects ask for, as in other links. Shared libraries are refused, because an object can't say that it needs one.
+- `--gc-sections` needs to know where to start: from `-e`, `-u` or `--require-defined`, or from `ENTRY` or `EXTERN` in a script.
+- `-s`, `-x` and `-X` leave out local symbols, except those that relocations refer to. Global symbols always stay; without them nothing could be linked to the object.
+- A [linker script](LINKER-SCRIPTS.md) can join, order, rename and discard sections, add data and define symbols, as the one for the Linux kernel's modules does. The addresses and regions in it have no effect: every section of an object begins at 0.
+- The object says that it needs an executable stack if one of its parts does. `-z execstack` and `-z noexecstack` decide otherwise.
+- `--defsym`, `--wrap`, `-u`, `--build-id`, `-Map` and `--dependency-file` work as in other links.
+
+`-r` can't be combined with `-shared`, `-pie`, `--oformat=binary`, `--image-base`, `-Ttext`, `--section-start` and the like. What else is about programs, such as `--eh-frame-hdr` or `-z now`, has no effect, as compilers pass it anyway.
 
 ## Inputs
 
@@ -182,7 +199,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--no-gc-sections` | The default. |
 | `--print-gc-sections` | Name the sections that were left out, on standard output. |
 | `--no-print-gc-sections` | The default. |
-| `-s`, `--strip-all` | Leave out debug sections and the symbol table. |
+| `-s`, `--strip-all` | Leave out debug sections and the symbol table. [An object](#joined-objects) keeps its global symbols. |
 | `-S`, `--strip-debug` | Leave out debug sections only. |
 | `-x`, `--discard-all` | Leave out all local symbols. |
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
@@ -269,7 +286,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | Option | Why |
 |---|---|
 | `-O LEVEL` | There are no levels: mergeable sections are always merged. |
-| `-g`, `-EL`, `-d`, `-dc`, `-dp`, `--no-omagic`, `--no-icf-sections` | This is how npkld works anyway. |
+| `-g`, `-EL`, `--no-omagic`, `--no-icf-sections` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
 | `--plugin=FILE`, `--plugin-opt=TEXT`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
@@ -295,7 +312,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do |
 |---|---|
-| `-r`, `-i`, `--relocatable`, `-Ur` | Join objects into one object. |
 | `-q`, `--emit-relocs` | Keep the relocations in the output. |
 | `-N`, `--omagic` | Make the code writable. |
 | `-b FORMAT`, `--format=FORMAT` | Read inputs in another format, for instance any file as data. |

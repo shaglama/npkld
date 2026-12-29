@@ -126,6 +126,7 @@ pub struct:Piece = {
 #[derive(Copy)]
 pub struct:ComdatGroup = {
     GroupId:id;
+    StrId:name;          // its signature: of COMDAT groups with one name, one is kept
     SecId:sec;           // the section that lists its members
     uint32:flags;
     int64:members_at;    // their numbers in their file, in Session.raw_bytes
@@ -140,6 +141,7 @@ pub fixed uint8:NEED_ADDR    = 4u8;  // an address fixed at link time: a copy of
 pub fixed uint8:NEED_TLSGD   = 8u8;  // a module and offset pair
 pub fixed uint8:NEED_TLSIE   = 16u8; // a slot with its offset from the thread pointer
 pub fixed uint8:NEED_TLSDESC = 32u8; // a descriptor: a function that returns that offset, and its argument
+pub fixed uint8:NEED_ENTRY   = 64u8; // its name, in the symbol table of an object
 
 // Global symbol table entry (doc 02 section 1.1).
 // References, definition, and archive candidate are tracked separately.
@@ -235,6 +237,14 @@ pub struct:OutSec = {
     int64:rank;          // its place in the image (layout/sec_group.npk)
     int64:first_member;  // range in Session.members
     int64:member_count;
+    int64:last_pool;     // in Session.pools: the last one made for it, or -1
+};
+
+// A section for the pieces of mergeable ones that go to one output section.
+#[derive(Copy)]
+pub struct:Pool = {
+    SecId:sec;
+    int64:before;        // the one that was made before it for the same output section, or -1
 };
 
 // One program header entry.
@@ -419,6 +429,13 @@ pub struct:EhFde = {
     bool:empty;          // the code it describes has no bytes
     bool:live;
     uint64:out_offset;
+};
+
+// Something that .note.gnu.property says about the code (layout/property_note.npk).
+#[derive(Copy)]
+pub struct:Property = {
+    uint32:kind;
+    uint64:value;
 };
 
 // Archive metadata & lazy member tracking (WP-12, PORT-05).

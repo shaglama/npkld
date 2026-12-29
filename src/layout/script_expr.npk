@@ -14,6 +14,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
+use "../resolve/cli_syms.npk".*;
 use "../resolve/synth_syms.npk".*;
 use "../resolve/script_syms.npk".*;
 use "../reloc/addresses.npk".*;
@@ -103,6 +104,10 @@ func:object_symbol = ScrVal(Session->:s, Eval->:ev, SymId:sid, StrId:name) never
     if (g.is_synth) {
         Spot:p = raw synth_address(s, name);
         pass raw address(p.vaddr, p.sec);
+    }
+    if (g.def == DefKind.CommonDef) {
+        drop script_error(s, ev, SYM_UNDEFINED, string_concat(raw str_text(s, name), raw no_place_yet()));
+        pass raw number(0u64);
     }
     if (g.def_sec.i <= 0i64) { pass raw number(g.def_value); }
     if (s.input_secs[g.def_sec.i - 1i64].discarded) { pass raw undefined(s, ev, name); }

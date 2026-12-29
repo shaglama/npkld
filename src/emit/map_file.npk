@@ -153,6 +153,12 @@ func:put_other_symbols = NIL(Session->:s, TextBuf->:t) never fails {
             drop text_put(t, "          IMPORT ");
             drop text_put(t, name);
             drop put_name_line(t, " from ", raw str_text(s, s.files[g.def_file.i - 1i64].soname));
+        } else if (g.def == DefKind.CommonDef) {
+            drop text_put(t, "          COMMON ");
+            drop text_put(t, name);
+            drop text_put(t, " of ");
+            drop text_dec(t, g.def_size, 0i64);
+            drop text_put(t, " bytes\n");
         } else {
             drop text_hex(t, g.final_vaddr, 16i64);
             drop put_name_line(t, is (g.def_shndx == SEC_ABS) : " ABS " : " SYNTH ", name);

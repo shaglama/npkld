@@ -523,6 +523,21 @@ pub func:drop_descriptions = NIL(Session->:s, int64:first_sec, int64:sec_count) 
     pass NIL;
 };
 
+// The section that a group lists as its member number `k`, by its place in
+// Session.input_secs.
+pub func:group_member = int64(Session->:s, ComdatGroup->:g, int64:k) never fails {
+    int64:first_sec = g.sec.i - 1i64 - s.input_secs[g.sec.i - 1i64].shndx;
+    pass first_sec + ((raw load_u32(s.raw_bytes, g.members_at + (k * 4i64))) => int64);
+};
+
+// What a group's signature symbol says. For a section symbol that's the name of the section.
+func:signature_name = StrId(Session->:s, InputSym->:isym) never fails {
+    if (isym.typ == STT_SECTION && isym.sec.i > 0i64) { pass s.input_secs[isym.sec.i - 1i64].name; }
+    if (isym.version.i <= 0i64) { pass isym.name; }
+    string:version = string_concat(is (isym.ver_default) : "@@" : "@", raw str_text(s, isym.version));
+    pass raw intern_str(s, string_concat(raw str_text(s, isym.name), version));
+};
+
 // Read the SHT_GROUP sections and drop the members of every COMDAT group whose
 // signature an earlier file already brought (doc 01 section 1.2).
 func:read_groups = bool(Session->:s, FileScan->:fs) {
@@ -536,11 +551,7 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
         if ((gs.sh_link => int64) != fs.symtab || (gs.sh_info => int64) >= fs.sym_count) {
             pass raw refuse(s, fs, ELF_BAD_GROUP, "SHT_GROUP sh_link/sh_info out of range");
         }
-        InputSym:sig_sym = s.input_syms[fs.first_sym + (gs.sh_info => int64)];
-        StrId:sig = sig_sym.name;
-        if (sig_sym.typ == STT_SECTION && sig_sym.sec.i > 0i64) {
-            sig = s.input_secs[sig_sym.sec.i - 1i64].name;
-        }
+        StrId:sig = raw signature_name(s, @s.input_syms[fs.first_sym + (gs.sh_info => int64)]);
         uint32:flags = relay cur_u32(s, fs.cur, gs.sh_offset);
         GroupId:grp = GroupId{ i: s.groups.count + 1i64 };
         GroupId:kept = NO_GROUP; // one that came before
@@ -550,8 +561,8 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
         }
         int64:words = (gs.sh_size / 4u64) =>! int64;
         drop list_push(@s.groups, ComdatGroup{
-            id: grp, sec: gs.id, flags: flags, members_at: fs.cur.base + (gs.sh_offset =>! int64) + 4i64,
-            member_count: words - 1i64, instead: kept
+            id: grp, name: sig, sec: gs.id, flags: flags,
+            members_at: fs.cur.base + (gs.sh_offset =>! int64) + 4i64, member_count: words - 1i64, instead: kept
         });
         for (int64:wi in 1i64...words) {
             uint32:member = relay cur_u32(s, fs.cur, gs.sh_offset + ((wi =>! uint64) * 4u64));
@@ -566,7 +577,8 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
             s.input_secs[fs.first_sec + mi].group = grp;
             if (kept.i > 0i64) { s.input_secs[fs.first_sec + mi].discarded = true; }
         }
-        // The SHT_GROUP section itself never reaches the output.
+        // A linked file has no groups. An object that is made of others gets its own list of
+        // the members that are left (layout/object_layout.npk).
         s.input_secs[fs.first_sec + gi].discarded = true;
     }
     drop drop_descriptions(s, fs.first_sec, fs.sec_count);

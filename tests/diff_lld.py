@@ -4,7 +4,10 @@
     diff_lld.py [--first N] [--count N] [--workers N] [--keep]
 
 The jobs are numbered, and a number always gives the same one. With --keep the inputs stay,
-and the command of a job that fails can be repeated.
+and the commands of a job that fails can be repeated.
+
+In every fourth job npkld joins some of the inputs with -r first. That must change nothing,
+whichever linker goes on with the object.
 """
 
 import argparse
@@ -244,8 +247,18 @@ def make_job(idx: int, pool: dict) -> dict:
     }
 
 
-def link_arguments(job: dict) -> list:
-    return job["flags"] + job["head"] + job["objs"] + job["tail"]
+def join_first(job: dict, out: str) -> tuple:
+    """A command that joins some of the inputs, or none, and the arguments of the link after it."""
+    inputs = job["head"] + job["objs"]
+    if job["idx"] % 4 != 3 or not job["should_link"]:
+        return [], [*job["flags"], *inputs, *job["tail"]]
+    rng = random.Random(job["idx"])
+    first, stop = sorted(rng.sample(range(len(inputs) + 1), 2))
+    if any(name.endswith(".a") for name in inputs[first:stop]):
+        first = 0  # what an archive has to add depends on all the inputs before it
+    options = rng.choice([[], ["-x"], ["-S"], ["--build-id"], ["--force-group-allocation"]])
+    return ([NPKLD, "-r", *options, "-o", out, *inputs[first:stop]],
+            [*job["flags"], *inputs[:first], out, *inputs[stop:], *job["tail"]])
 
 
 def run_batch(args_tuple):
@@ -255,11 +268,17 @@ def run_batch(args_tuple):
     wdir.mkdir(parents=True, exist_ok=True)
     out_npk = str(wdir / "out_npk")
     out_lld = str(wdir / "out_lld")
+    joined = str(wdir / "joined.o")
 
     passed = 0
     failures = []
     for job in batch_jobs:
-        common = link_arguments(job)
+        join, common = join_first(job, joined)
+        if join:
+            r = subprocess.run(join, capture_output=True, text=True)
+            if r.returncode or r.stderr:
+                failures.append((job["idx"], job["scen"], f"npkld -r failed ({r.returncode}): {r.stderr[:160]}"))
+                continue
         r_npk = subprocess.run([NPKLD, "-o", out_npk] + common, capture_output=True, text=True)
         r_lld = subprocess.run([LLD, "-o", out_lld] + common, capture_output=True, text=True)
 
@@ -325,7 +344,10 @@ def main():
             for item in all_fail[:10]:
                 print(" ", item, file=sys.stderr)
                 if args.keep:
-                    print("   ", shlex.join([NPKLD, *link_arguments(by_number[item[0]])]), file=sys.stderr)
+                    join, link = join_first(by_number[item[0]], str(td / "joined.o"))
+                    for command in (join, [NPKLD, "-o", str(td / "out"), *link]):
+                        if command:
+                            print("   ", shlex.join(command), file=sys.stderr)
             sys.exit(1)
         print(f"AT-24 pass: {total_pass}/{args.count} seeded differential link+run jobs match generator & ld.lld 20.1.8 (0 failures)")
     finally:

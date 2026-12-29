@@ -22,7 +22,7 @@ use "./str_table.npk".*;
 // --- which symbols -----------------------------------------------------------
 
 // True if the output has the section, and the piece of it at `value`.
-func:is_in_output = bool(Session->:s, SecId:id, uint64:value) never fails {
+pub func:is_in_output = bool(Session->:s, SecId:id, uint64:value) never fails {
     InputSec->:sec = @s.input_secs[id.i - 1i64];
     if (sec.discarded) { pass false; }
     if (sec.body == SecBody.Records) { pass true; }
@@ -43,6 +43,7 @@ pub func:is_listed_local = bool(Session->:s, InputSym->:isym) never fails {
     if (s.opts.locals == LocalSyms.LocalsAll || !(raw str_starts_lit(s, isym.name, ".L"))) { pass true; }
     // Assemblers drop their own labels, except where a mergeable section needs them.
     if (s.opts.locals == LocalSyms.LocalsNoTemps || isym.sec.i <= 0i64) { pass false; }
+    if (s.opts.mode == LinkMode.Relocatable) { pass true; } // the last link will drop them
     pass (s.input_secs[isym.sec.i - 1i64].sh_flags & SHF_MERGE) == 0u64;
 };
 
@@ -52,9 +53,16 @@ func:is_private = bool(Session->:s, Symbol->:g) never fails {
     pass s.opts.mode == LinkMode.SharedDso && !g.is_exported;
 };
 
+// True if an object that is made of others leaves this symbol to the last link.
+func:is_still_wanted = bool(Session->:s, Symbol->:g) never fails {
+    if ((g.needs & NEED_ENTRY) != 0u8 || (raw ref_has_cli(g.refs))) { pass true; }
+    pass !s.opts.gc_sections && (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) != 0u8;
+};
+
 // True for a global symbol that the table lists.
 pub func:is_listed_global = bool(Session->:s, Symbol->:g) never fails {
     if (g.is_local) { pass false; }
+    if (g.def == DefKind.None && s.opts.mode == LinkMode.Relocatable) { pass raw is_still_wanted(s, g); }
     if (g.def == DefKind.None || (g.def == DefKind.SharedDef && !g.needs_copy)) {
         // What nothing in the output refers to any more isn't worth a mention.
         if (g.visibility != STV_DEFAULT || (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) == 0u8) { pass false; }

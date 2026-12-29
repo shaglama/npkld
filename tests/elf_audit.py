@@ -59,6 +59,8 @@ SHF_EXECINSTR = 0x4
 SHF_MERGE = 0x10
 SHF_STRINGS = 0x20
 SHF_TLS = 0x400
+SHF_COMPRESSED = 0x800
+SHF_X86_64_LARGE = 0x10000000
 SHF_EXCLUDE = 0x80000000
 
 STB_LOCAL = 0
@@ -495,7 +497,8 @@ def check_relro(elf: ElfFile, zf: dict) -> dict:
 
     must_be_in = {".dynamic", ".got", ".preinit_array", ".init_array", ".fini_array", ".data.rel.ro", ".bss.rel.ro"}
     for sh in elf.shdrs[1:]:
-        if sh["sh_size"] == 0 or not (sh["sh_flags"] & SHF_ALLOC):
+        # What can't be written anyway needs no protection, and large data gets none.
+        if sh["sh_size"] == 0 or sh["sh_flags"] & (SHF_ALLOC | SHF_WRITE | SHF_X86_64_LARGE) != SHF_ALLOC | SHF_WRITE:
             continue
         nm = sh["name"]
         in_relro = (sh["sh_addr"] >= relro_lo and (sh["sh_addr"] + sh["sh_size"]) <= relro_hi)

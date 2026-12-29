@@ -15,7 +15,7 @@ use "./layout_script.npk".*;
 // A library or file to read in the place of the script.
 #[derive(Copy)]
 pub struct:ImplicitItem = {
-    bool:is_lib;         // -lNAME, to be searched for
+    bool:is_lib;         // -lNAME or -l:FILE, to be searched for
     StrId:value;
     bool:as_needed;
 };

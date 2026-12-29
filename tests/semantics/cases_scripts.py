@@ -975,6 +975,20 @@ def commands_name_inputs_and_output(t):
 
 
 @case
+def scripts_can_name_a_library_by_its_file(t):
+    """INPUT(-l:FILE) searches the -L directories for this file name, in every kind of script."""
+    (t.dir / "libs").mkdir()
+    a = t.obj("a.s", RET + " call one\n")
+    t.obj("one.s", ".text\n.globl one\none: ret\n")
+    t.ar("libs/odd-name.a", "one.o")
+    names = t.file("names.ld", "GROUP(-l:odd-name.a)\n")
+    for how in ([a, names], [a, "-T", names]):
+        t.ld("p", "-Llibs", *how)
+        expect("one" in t.elf("p").sym_names(), True, f"one is there with {how}")
+    expect(t.ld_try("-o", "p", a, names).rc != 0, True, "refused without the directory")
+
+
+@case
 def inputs_can_be_scripts(t):
     """A text file among the inputs can assign symbols, name other files and choose the entry."""
     a = t.obj("a.s", ".text\n.globl begin\nbegin: .quad mmio, one, maybe\n")

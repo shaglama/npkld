@@ -447,7 +447,9 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
         string:vstr = raw str_text(s, it.value);
         string:resolved = "";
         if (it.is_lib) {
-            resolved = raw resolve_library(s, vstr, false, bstatic);
+            bool:by_file = vstr.len > 1i64 && vstr.ptr[0i64] == 58u8; // -l:FILE
+            if (by_file) { vstr = raw str_slice_safe(vstr, 1i64, vstr.len); }
+            resolved = raw resolve_library(s, vstr, by_file, bstatic);
         } else {
             resolved = raw resolve_script_file(s, path, vstr);
         }

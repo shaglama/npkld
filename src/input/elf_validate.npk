@@ -9,6 +9,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
 
 #[derive(Copy)]
 pub struct:ValidatedElfHdr = {
@@ -27,12 +28,21 @@ func:bad_hdr = ValidatedElfHdr() pure never fails {
     };
 };
 
+// The file is LLVM's own code and no object, as clang -flto writes it.
+pub func:is_bitcode = bool(Session->:s, int64:off, int64:len) never fails {
+    pass len >= 4i64 && (raw load_u32(s.raw_bytes, off)) == 0DEC04342hexu32;
+};
+
 func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
     relay cur_check(cur, 0u64, 64u64);
     uint8:m0 = relay cur_u8(s, cur, 0u64);
     uint8:m1 = relay cur_u8(s, cur, 1u64);
     uint8:m2 = relay cur_u8(s, cur, 2u64);
     uint8:m3 = relay cur_u8(s, cur, 3u64);
+    if (raw is_bitcode(s, cur.base, cur.len)) {
+        discard(raw diag_record(s, ELF_LTO_ONLY, "compile it without -flto", fp));
+        pass raw bad_hdr();
+    }
     if (m0 != ELFMAG0 || m1 != ELFMAG1 || m2 != ELFMAG2 || m3 != ELFMAG3) {
         discard(raw diag_record(s, ELF_BAD_MAGIC, "missing \\x7fELF magic", fp));
         pass raw bad_hdr();

@@ -21,6 +21,12 @@ use "../io/diag_json.npk".*;
 // How many further places a message names.
 fixed int64:MAX_PLACES = 3i64;
 
+// Whether a symbol that nothing defines is an error. The last option about it counts.
+pub func:reports_undefined = bool(Session->:s, UndefCheck:check) never fails {
+    if (check == UndefCheck.UndefByMode) { pass s.opts.mode != LinkMode.SharedDso; }
+    pass check == UndefCheck.UndefReport;
+};
+
 pub func:note_undefined = NIL(Session->:s, SymId:sym, SecId:sec, int64:rel) never fails {
     drop list_push(@s.undef_uses, UndefUse{ sym: sym, sec: sec, rel: rel });
     pass NIL;
@@ -71,6 +77,20 @@ pub func:report_undefined = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// The undefined symbols that a program is allowed to have become weak. Then the loader
+// starts it without a definition, but takes one if a library turns out to have it. What
+// a library leaves undefined is up to the program that uses it.
+pub func:forgive_undefined = NIL(Session->:s) never fails {
+    bool:allowed = s.opts.warn_undefined || !(raw reports_undefined(s, s.opts.undefined));
+    if (!allowed || s.opts.mode == LinkMode.SharedDso) { pass NIL; }
+    for (int64:i in 0i64...s.symbols.len) {
+        Symbol->:g = @s.symbols[i];
+        if (g.def != DefKind.None || !(raw ref_has_strong(g.refs))) { continue; }
+        g.refs = RefFlags{ bits: (g.refs.bits & (~REF_STRONG_OBJ)) | REF_WEAK_OBJ };
+    }
+    pass NIL;
+};
+
 // --- shared libraries --------------------------------------------------------
 
 func:flags_by_name = List<bool>(Session->:s) never fails {
@@ -92,11 +112,7 @@ func:has_its_needs = bool(Session->:s, InputFile:f, List<bool>->:loaded) never f
 // stops when that is used. Whoever makes a library doesn't know yet what will be
 // there, so by default only programs are checked.
 pub func:check_shared_libraries = NIL(Session->:s) never fails {
-    ShlibCheck:check = s.opts.shlib_undefined;
-    if (check == ShlibCheck.ShlibCheckDefault) {
-        check = is (s.opts.mode == LinkMode.SharedDso) : ShlibCheck.ShlibCheckOff : ShlibCheck.ShlibCheckOn;
-    }
-    if (check == ShlibCheck.ShlibCheckOff) { pass NIL; }
+    if (!(raw reports_undefined(s, s.opts.shlib_undefined))) { pass NIL; }
     List<bool>:loaded = raw flags_by_name(s);
     List<bool>:defined = raw flags_by_name(s); // by any library, in any version
     for (int64:i in 0i64...s.files.count) {

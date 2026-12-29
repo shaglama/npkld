@@ -447,24 +447,27 @@ def check_sections(elf: ElfFile) -> dict:
     tls_phdrs = [p for p in elf.phdrs if p["p_type"] == PT_TLS]
     if tls_phdrs:
         examined += 1
+        # The segment is the thread-local sections, whatever their names: first those with
+        # contents, then those without.
         tp = tls_phdrs[0]
-        tdata = elf.section_by_name(".tdata")
-        tbss = elf.section_by_name(".tbss")
-        exp_al = max(tdata["sh_addralign"] if tdata else 1, tbss["sh_addralign"] if tbss else 1)
+        parts = [sh for sh in elf.shdrs if sh["sh_flags"] & SHF_TLS and sh["sh_flags"] & SHF_ALLOC]
+        exp_al = max((sh["sh_addralign"] or 1 for sh in parts), default=1)
         if tp["p_align"] != exp_al:
             findings.append(f"PT_TLS p_align {tp['p_align']} != expected {exp_al}")
         if (tp["p_vaddr"] % tp["p_align"]) != 0:
             findings.append(f"PT_TLS p_vaddr {tp['p_vaddr']:#x} not aligned to {tp['p_align']}")
-        if tdata:
-            if tp["p_vaddr"] != tdata["sh_addr"] or tp["p_filesz"] != tdata["sh_size"]:
-                findings.append("PT_TLS does not match .tdata vaddr/filesz")
-        elif tp["p_filesz"] != 0:
-            findings.append("PT_TLS p_filesz != 0 without .tdata")
-        if tbss:
-            tb_start = align_up(tp["p_vaddr"] + tp["p_filesz"], tbss["sh_addralign"] or 1)
-            exp_memsz = (tb_start + tbss["sh_size"]) - tp["p_vaddr"]
-            if tp["p_memsz"] != exp_memsz:
-                findings.append(f"PT_TLS p_memsz {tp['p_memsz']:#x} != expected {exp_memsz:#x}")
+        filled = [sh for sh in parts if sh["sh_type"] != SHT_NOBITS]
+        file_end = max((sh["sh_addr"] + sh["sh_size"] for sh in filled), default=tp["p_vaddr"])
+        if parts and tp["p_vaddr"] != min(sh["sh_addr"] for sh in parts):
+            findings.append("PT_TLS does not start with the first thread-local section")
+        if tp["p_filesz"] != file_end - tp["p_vaddr"]:
+            findings.append(f"PT_TLS p_filesz {tp['p_filesz']:#x} != expected {file_end - tp['p_vaddr']:#x}")
+        mem_end = file_end
+        for sh in parts:
+            if sh["sh_type"] == SHT_NOBITS:
+                mem_end = align_up(mem_end, sh["sh_addralign"] or 1) + sh["sh_size"]
+        if tp["p_memsz"] != mem_end - tp["p_vaddr"]:
+            findings.append(f"PT_TLS p_memsz {tp['p_memsz']:#x} != expected {mem_end - tp['p_vaddr']:#x}")
 
     res = "Passed" if not findings else "Failed"
     out = {"name": "Sections", "result": res, "examined": examined}
@@ -861,6 +864,7 @@ LINKONCE = {
 NOT_IN_OUTPUT = {
     SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_REL, SHT_GROUP, SHT_SYMTAB_SHNDX,
     0x6FFF4C01, 0x6FFF4C03, 0x6FFF4C04, 0x6FFF4C09,  # notes from LLVM to the linker
+    0x6FFFFFF4,  # .sframe, which can't be joined
 }
 
 

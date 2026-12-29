@@ -27,6 +27,7 @@ pub struct:Region = {
     int64:cap;       // address space reserved
     int64:mapped;    // end of the mapped part, a multiple of the page size
     int64:used;      // end of the part in use
+    int64:files_end; // end of the last file mapped into it, which can't be written
 };
 
 func:page_up = int64(int64:n) pure never fails {
@@ -71,13 +72,19 @@ pub func:address_room = int64() never fails {
 pub func:region_reserve = Region(int64:cap) never fails {
     int64:at = 0i64;
     if (!(raw reserve(cap + HUGE_PAGE, @at))) {
-        pass Region{ base: 0i64, cap: 0i64, mapped: 0i64, used: 0i64 };
+        pass Region{ base: 0i64, cap: 0i64, mapped: 0i64, used: 0i64, files_end: 0i64 };
     }
-    pass Region{ base: raw huge_up(at), cap: raw page_up(cap), mapped: 0i64, used: 0i64 };
+    pass Region{ base: raw huge_up(at), cap: raw page_up(cap), mapped: 0i64, used: 0i64, files_end: 0i64 };
 };
 
 pub func:region_view = uint8[](Region:r) never fails {
     pass #wild_slice<uint8>(#wild_ptr<uint8>(r.base), r.used);
+};
+
+func:want_huge_pages = NIL(int64:at, int64:n) never fails {
+    Result<int64>:advised = sys(raw NR_MADVISE(), at, n, 14i64); // MADV_HUGEPAGE
+    if (advised.is_error) { } // it was a wish
+    pass NIL;
 };
 
 // Map memory for at least `need` more bytes. A region that gets long asks for
@@ -97,10 +104,7 @@ func:region_extend = bool(Region->:r, int64:need) never fails {
                      (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_FIXED, 0i64 - 1i64, @at))) {
         pass false;
     }
-    if (is_long) {
-        Result<int64>:advised = sys(raw NR_MADVISE(), at, more, 14i64); // MADV_HUGEPAGE
-        if (advised.is_error) { } // it was a wish
-    }
+    if (is_long) { drop want_huge_pages(at, more); }
     r.mapped = r.mapped + more;
     pass true;
 };
@@ -130,6 +134,7 @@ pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never f
             int64:at = 0i64;
             if (raw map_at(r.base + off, len, PROT_READ, MAP_PRIVATE | MAP_FIXED, file, @at)) {
                 r.mapped = off + (raw page_up(len));
+                r.files_end = r.mapped;
                 r.used = off + len;
                 (<-out_len) = len;
                 pass off;
@@ -161,6 +166,32 @@ pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never f
     r.used = got;
     (<-out_len) = got - off;
     pass off;
+};
+
+// Room for `n` bytes to write behind all that was loaded. What is in them may be
+// anything. Returns the offset of the first, or -1.
+pub func:region_room = int64(Region->:r, int64:n) never fails {
+    int64:off = is (r.used < r.files_end) : r.files_end : r.used;
+    if (n < 0i64 || n > (r.cap - off)) { pass 0i64 - 1i64; }
+    int64:more = (raw page_up(off + n)) - r.mapped;
+    if (more > 0i64) {
+        int64:at = 0i64;
+        if (!(raw map_at(r.base + r.mapped, more, PROT_READ | PROT_WRITE,
+                         (MAP_PRIVATE | MAP_ANONYMOUS) | MAP_FIXED, 0i64 - 1i64, @at))) {
+            pass 0i64 - 1i64;
+        }
+        if (more >= (2i64 * HUGE_PAGE)) { drop want_huge_pages(at, more); }
+        r.mapped = r.mapped + more;
+    }
+    r.used = off + n;
+    pass off;
+};
+
+// Give back everything from `end_off` on.
+pub func:region_cut = NIL(Region->:r, int64:end_off) never fails {
+    if (end_off < 0i64 || end_off > r.used) { !!! OutOfBounds; }
+    r.used = end_off;
+    pass NIL;
 };
 
 pub error:NoProgress;
@@ -250,6 +281,50 @@ pub func:bytes_put_list = NIL(uint8[]:dst, int64:dst_off, List<uint8>->:src) nev
     drop check_range(dst.len, dst_off, n);
     if (n == 0i64) { pass NIL; }
     drop copy_block((@dst[dst_off]) =>! wild uint8->, (@(<-src)[0i64]) =>! wild uint8->, n);
+    pass NIL;
+};
+
+// Copy `n` bytes inside `b`, beginning with the first. When the two ranges overlap and
+// `to` comes later, bytes that were just written are copied again: a pattern repeats.
+pub func:bytes_copy_in = NIL(uint8[]:b, int64:to, int64:from, int64:n) never fails {
+    drop check_range(b.len, to, n);
+    drop check_range(b.len, from, n);
+    if (n == 0i64) { pass NIL; }
+    wild uint8->:d = (@b[to]) =>! wild uint8->;
+    wild uint8->:p = (@b[from]) =>! wild uint8->;
+    int64:k = 0i64;
+    if (from > to || (to - from) >= 8i64) {
+        wild uint64->:dw = d =>! wild uint64->;
+        wild uint64->:pw = p =>! wild uint64->;
+        int64:words = n / 8i64;
+        while (k < words) decreases words - k {
+            dw[k] = pw[k];
+            k = k + 1i64;
+        }
+        k = words * 8i64;
+    }
+    while (k < n) decreases n - k {
+        d[k] = p[k];
+        k = k + 1i64;
+    }
+    pass NIL;
+};
+
+// The same in whole words, for many short copies: up to 7 bytes behind the last one may
+// change, and as many may be read behind the last one to copy. They have to be there.
+pub func:bytes_copy_words_in = NIL(uint8[]:b, int64:to, int64:from, int64:n) never fails {
+    if (from <= to && (to - from) < 8i64) { pass raw bytes_copy_in(b, to, from, n); }
+    int64:words = (n + 7i64) / 8i64;
+    drop check_range(b.len, to, words * 8i64);
+    drop check_range(b.len, from, words * 8i64);
+    if (words == 0i64) { pass NIL; }
+    wild uint64->:d = (@b[to]) =>! wild uint64->;
+    wild uint64->:p = (@b[from]) =>! wild uint64->;
+    int64:k = 0i64;
+    while (k < words) decreases words - k {
+        d[k] = p[k];
+        k = k + 1i64;
+    }
     pass NIL;
 };
 

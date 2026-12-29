@@ -21,6 +21,7 @@ use "./io/region.npk".*;
 use "./io/cursor.npk".*;
 use "./io/diag_json.npk".*;
 use "./driver/cli.npk".*;
+use "./driver/trace.npk".*;
 use "./driver/search_paths.npk".*;
 use "./input/elf_reader.npk".*;
 use "./input/eh_split.npk".*;
@@ -53,39 +54,46 @@ func:read_option_file = bool(Session->:s, string:path, string->:out) never fails
     pass false;
 };
 
-// Read the script that -T names, which may be in a -L directory.
-func:read_layout_script = bool(Session->:s) never fails {
-    string:path = raw resolve_script_file(s, "", s.opts.script_file);
-    if (path.len == 0i64) { path = raw str_copy(s.opts.script_file); }
-    string:text = "";
-    if (!(raw read_option_file(s, path, @text))) { pass false; }
-    if (!(raw parse_layout_script(s, path, text))) { pass false; }
+// Read the scripts that -T names, which may be in a -L directory. They count as one.
+func:read_layout_scripts = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.opts.script_files.count) {
+        string:name = raw str_copy(s.opts.script_files[i]);
+        string:path = raw resolve_script_file(s, "", name);
+        if (path.len == 0i64) { path = move(name); }
+        string:text = "";
+        if (!(raw read_option_file(s, path, @text))) { pass false; }
+        if (!(raw parse_layout_script(s, path, text))) { pass false; }
+    }
     if (s.opts.inputs.count == 0i64) { discard(raw diag_simple(s, CLI_NO_INPUTS, "")); }
     pass s.opts.inputs.count > 0i64;
 };
 
-// Read the -T script, the version script, and the lists of names to export.
+// Read the lists of names to export that one of the options names.
+func:read_name_lists = bool(Session->:s, List<string>->:files) never fails {
+    for (int64:i in 0i64...files.count) {
+        string:path = raw str_copy((<-files)[i]);
+        string:text = "";
+        if (!(raw read_option_file(s, path, @text))) { pass false; }
+        if (!(raw parse_dynamic_list_text(s, text, path))) { pass false; }
+    }
+    pass true;
+};
+
+// Read the -T scripts, the version scripts, and the lists of names to export.
 func:read_option_files = bool(Session->:s) never fails {
-    if (s.opts.script_file.len > 0i64 && !(raw read_layout_script(s))) { pass false; }
+    if (!(raw read_layout_scripts(s))) { pass false; }
     for (int64:i in 0i64...s.opts.defsym_texts.count) {
         string:text = raw str_copy(s.opts.defsym_texts[i]);
         if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
     }
-    if (s.opts.version_script.len > 0i64) {
+    for (int64:i in 0i64...s.opts.version_scripts.count) {
+        string:path = raw str_copy(s.opts.version_scripts[i]);
         string:text = "";
-        if (!(raw read_option_file(s, s.opts.version_script, @text))) { pass false; }
-        if (!(raw parse_version_script_text(s, text, s.opts.version_script))) { pass false; }
+        if (!(raw read_option_file(s, path, @text))) { pass false; }
+        if (!(raw parse_version_script_text(s, text, path))) { pass false; }
     }
-    if (s.opts.dynamic_list.len > 0i64) {
-        string:text = "";
-        if (!(raw read_option_file(s, s.opts.dynamic_list, @text))) { pass false; }
-        if (!(raw parse_dynamic_list_text(s, text, s.opts.dynamic_list))) { pass false; }
-    }
-    if (s.opts.export_list.len > 0i64) {
-        string:text = "";
-        if (!(raw read_option_file(s, s.opts.export_list, @text))) { pass false; }
-        if (!(raw parse_dynamic_list_text(s, text, s.opts.export_list))) { pass false; }
-    }
+    if (!(raw read_name_lists(s, @s.opts.dynamic_lists))) { pass false; }
+    if (!(raw read_name_lists(s, @s.opts.export_lists))) { pass false; }
     for (int64:i in 0i64...s.opts.export_syms.count) {
         string:pattern = raw str_text(s, s.opts.export_syms[i]);
         drop list_push(@s.export_rules, raw name_rule(s, pattern, false, false, 0i64 - 1i64));
@@ -120,6 +128,7 @@ func:check_script = bool(Session->:s) never fails {
         if (!s.script.has_sections) {
             string:text = raw default_script(s);
             if (!(raw parse_layout_script(s, "<built-in script>", text))) { pass false; }
+            s.script.built_in = true;
         }
         drop apply_section_starts(s);
     }
@@ -130,6 +139,16 @@ func:check_script = bool(Session->:s) never fails {
     if (s.script.phdrs.count == 0i64 || s.script.has_sections) { pass true; }
     discard(raw diag_simple(s, SCR_PHDRS, "PHDRS without SECTIONS"));
     pass false;
+};
+
+// Without a shared library there is nothing for a loader to do, and with one it's needed
+// even if -static stands somewhere behind it.
+func:settle_mode = NIL(Session->:s) never fails {
+    bool:shared = raw has_shared_library(s);
+    if (s.opts.mode == LinkMode.DynamicExec && !shared) { s.opts.mode = LinkMode.StaticExec; }
+    else if (s.opts.mode == LinkMode.StaticExec && shared) { s.opts.mode = LinkMode.DynamicExec; }
+    else if (s.opts.mode == LinkMode.StaticPie && shared) { s.opts.mode = LinkMode.PieExec; }
+    pass NIL;
 };
 
 func:load_inputs = bool(Session->:s) never fails {
@@ -151,8 +170,7 @@ func:load_inputs = bool(Session->:s) never fails {
     drop refer_to_entry(s);
     if (!(raw take_wanted_members(s))) { pass false; }
     if (!(raw refer_to_provided(s))) { pass false; }
-    // Without a library there is nothing for a loader to do.
-    if (s.opts.mode == LinkMode.DynamicExec && !(raw has_shared_library(s))) { s.opts.mode = LinkMode.StaticExec; }
+    drop settle_mode(s);
     pass s.error_count == 0i64;
 };
 
@@ -169,7 +187,9 @@ func:lay_out = bool(Session->:s) never fails {
 // been recorded.
 func:link = bool(Session->:s) never fails {
     if (!(raw read_option_files(s))) { pass false; }
-    if (!(raw load_inputs(s))) { pass false; }
+    bool:loaded = raw load_inputs(s);
+    drop trace_symbols(s); // above all when something is wrong with them
+    if (!loaded) { pass false; }
     if (!(raw split_all_eh_frames(s))) { pass false; }
 
     // What every name means.
@@ -179,6 +199,7 @@ func:link = bool(Session->:s) never fails {
     drop define_cli_numbers(s);
     drop match_inputs(s);
     drop register_script_symbols(s);
+    drop trace_script_symbols(s);
     drop register_synth_symbols(s);
     if (!(raw define_cli_aliases(s))) { pass false; }
     if (!(raw check_required_symbols(s))) { pass false; }
@@ -224,6 +245,7 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
         s.opts.no_relax = true;
         s.opts.pack_relative = false;
         s.opts.trace = false; // this has been said already
+        drop list_truncate(@s.opts.trace_syms, 0i64);
         s.opts.print_gc = false;
     }
     if (ok) { ok = raw link(@s); }

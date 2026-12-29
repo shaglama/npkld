@@ -8,7 +8,7 @@ import json
 import os
 import struct
 
-from harness import case, expect, expect_in, expect_not_in, Failed
+from harness import DT_NEEDED, LLVM_BIN, case, expect, expect_in, expect_not_in, Failed
 
 # Offsets of the fields of a section header.
 TYPE, FLAGS, ADDR, OFFSET, SIZE, LINK, INFO, ALIGN, ENTSIZE = 4, 8, 16, 24, 32, 40, 44, 48, 56
@@ -76,6 +76,13 @@ def unknown_option(t):
 def option_without_value(t):
     """An option at the end that needs a value."""
     refuses(t, "NPKLD-CLI-001", "x.o", "-soname")
+
+
+@case
+def end_of_a_group_that_never_began(t):
+    """--end-group and -) need a --start-group."""
+    refuses(t, "NPKLD-CLI-001", "x.o", "--end-group", also="--end-group")
+    refuses(t, "NPKLD-CLI-001", "-(", "x.o", "-)", "-)", also="--end-group")
 
 
 @case(differs={"lld": "makes a relocatable file", "bfd": "makes a relocatable file"})
@@ -214,12 +221,29 @@ def damaged_group(t):
     refuses(t, "NPKLD-ELF-006", damage(t, a, ".group", at=4, value=0x7000), "-e", "main")
 
 
-@case(differs={"lld": "unpacks it", "bfd": "unpacks it"})
-def compressed_debug_sections(t):
-    """Compressed input sections aren't supported."""
+@case
+def damaged_compressed_section(t):
+    """Compressed debug information whose method is unknown, or whose data is damaged."""
     a = t.obj("a.c", MAIN, "-g", "-gz=zlib")
-    r = refuses(t, "NPKLD-ELF-007", a, "-e", "main")
-    expect_in(".debug_", r.err)
+    refuses(t, "NPKLD-ELF-007", damage(t, a, ".debug_info", at=0, value=7), "-e", "main", also="unknown method 7")
+    bad = damage(t, a, ".debug_info", at=60, value=0xFFFFFFFF)
+    refuses(t, "NPKLD-ELF-007", bad, "-e", "main", also=".debug_info: ")
+    t.link("p", bad, "-Wl,-S")
+    expect(t.run("p").rc, 0, "exit code without debug information")
+
+
+@case
+def shared_library_in_a_static_link(t):
+    """-static, -Bstatic, -n and flat images rule out shared libraries, also when they're named directly."""
+    t.ld("libx.so", t.obj("x.c", "int x(void){ return 3; }", "-fPIC"), "-shared")
+    a = t.obj("a.c", "int x(void); int main(void){ return x(); }")
+    for args in (("-static", a, "libx.so"), (a, "-Bstatic", "libx.so"), ("-n", a, "libx.so"),
+                 ("-static", "-shared", a, "libx.so"), ("--oformat=binary", a, "libx.so")):
+        refuses(t, "NPKLD-ELF-012", *args, "-e", "main", also="libx.so")
+    t.file("libs.ld", "INPUT(libx.so)\n")
+    refuses(t, "NPKLD-ELF-012", "-static", a, "libs.ld", "-e", "main", also="libx.so")
+    t.ld("p", a, "-Bstatic", "-Bdynamic", "libx.so", "-e", "main")
+    expect(t.elf("p").dynamic_strings(DT_NEEDED), ["libx.so"], "a library behind -Bdynamic")
 
 
 @case
@@ -282,6 +306,27 @@ def short_version_table(t):
     use = t.obj("b.c", "int f(void); int main(void) { return f(); }")
     b = damage(t, versioned_library(t), ".gnu.version", SIZE, 2)
     refuses(t, "NPKLD-ELF-010", use, b, "-e", "main")
+
+
+@case
+def code_for_link_time_optimization(t):
+    """GCC's slim LTO objects have no code in them, which the message says. Fat ones do."""
+    a = t.obj("a.c", "int f(void); int main(void) { return f(); }")
+    source = "int f(void) { return 0; }"
+    refuses(t, "NPKLD-ELF-011", a, t.obj("slim.c", source, "-flto", "-fno-fat-lto-objects"), "-e", "main", also="slim.o")
+    t.link("p", a, t.obj("fat.c", source, "-flto", "-ffat-lto-objects"))
+    expect(t.run("p").rc, 0, "exit code of a program with a fat object")
+
+
+@case(differs={"lld": "compiles it"})
+def llvm_bitcode(t):
+    """clang -flto writes LLVM's own code instead of an object, also into archives."""
+    t.file("b.c", "int f(void) { return 0; }")
+    t.must([os.path.join(LLVM_BIN, "clang"), "-flto", "-c", "b.c"])
+    a = t.obj("a.c", "int f(void); int main(void) { return f(); }")
+    refuses(t, "NPKLD-ELF-011", a, "b.o", "-e", "main", also="b.o")
+    t.must([os.path.join(LLVM_BIN, "llvm-ar"), "rcs", "libb.a", "b.o"])
+    refuses(t, "NPKLD-ELF-011", a, "libb.a", "-e", "main", also="libb.a(b.o)")
 
 
 # --- archives -----------------------------------------------------------------
@@ -434,7 +479,15 @@ def broken_version_script(t):
     a = t.obj("a.c", VERSIONED, "-fPIC")
     t.file("v.map", "V1 {\n  global: f\n  local: *; };\n")
     r = refuses(t, "NPKLD-SCR-011", "-shared", a, "--version-script=v.map")
-    expect_in("v.map", r.err)
+    expect_in("v.map: version script syntax error: line 3:" if t.npkld else "v.map:3:", r.err, "message")
+
+
+@case(differs={"lld": "writes the version twice"})
+def version_declared_twice(t):
+    """A second version of the same name would never be found."""
+    a = t.obj("a.c", VERSIONED, "-fPIC")
+    t.file("v.map", "V1 { global: f; };\nV1 { local: *; };\n")
+    refuses(t, "NPKLD-SCR-011", "-shared", a, "--version-script=v.map", also="V1")
 
 
 @case(differs={"lld": "supports it", "bfd": "supports it"})

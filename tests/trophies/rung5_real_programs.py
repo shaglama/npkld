@@ -180,16 +180,12 @@ def run_zlib_and_libpng(td, cc, env):
 def run_chibicc(td, cc, env):
     cd = td / "chibicc"
     shutil.copytree(SUITES / "chibicc", cd, ignore=shutil.ignore_patterns(".git"))
-    # chibicc itself invokes `ld` and `as -c` (binutils 2.46 treats -c as --compress-debug-sections;
-    # npkld refuses SHF_COMPRESSED per doc 01 §1.1). Route `ld` directly to OUR npkld while keeping
-    # ld.lld/ld.bfd/ld.gold/ld.mold poisoned, and disable DWARF compression in GNU as.
+    # chibicc itself invokes `ld` and `as -c`, which compresses debug sections. Route `ld`
+    # directly to OUR npkld while keeping ld.lld/ld.bfd/ld.gold/ld.mold poisoned.
     cbin = td / "chibicc_bin"
     cbin.mkdir()
     os.symlink(NPKLD, str(cbin / "ld"))
     os.symlink(str(cc), str(cbin / "cc"))
-    as_w = cbin / "as"
-    as_w.write_text('#!/bin/sh\nexec /usr/bin/as "$@" --nocompress-debug-sections\n')
-    as_w.chmod(0o755)
     c_env = dict(env, PATH=f"{cbin}:{env['PATH']}")
     r = run_cmd(["make", "-C", str(cd), "-j8", f"CC={cc}", "test-all"], env=c_env, timeout=240)
     assert r.returncode == 0 and "stage2/test/vla.exe" in (r.stdout + r.stderr), (

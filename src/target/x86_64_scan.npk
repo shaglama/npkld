@@ -29,6 +29,7 @@ struct:Scan = {
     bool:dso;
     bool:writable;
     bool:may_drop;       // may refer to dropped sections: unwind data and its tables
+    bool:strict;         // a symbol that nothing defines is an error
     FileId:file;
     int64:first_sym;     // of its file
 };
@@ -267,8 +268,8 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     }
     if (t.undefined) {
         Symbol->:g = @s.symbols[t.sym.i - 1i64];
-        bool:by_loader = m.dso && !s.opts.z_defs && g.visibility == STV_DEFAULT;
-        if ((raw ref_has_strong(g.refs)) && !by_loader && !s.opts.ignore_undefined) {
+        // No other module can define a symbol that isn't visible there.
+        if ((raw ref_has_strong(g.refs)) && (m.strict || g.visibility != STV_DEFAULT)) {
             drop note_undefined(s, t.sym, sec.id, ri);
             if (!s.opts.warn_undefined) { pass false; }
         }
@@ -345,6 +346,7 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
         pic: raw link_mode_is_pic(s.opts.mode), dso: s.opts.mode == LinkMode.SharedDso,
         writable: (sec.sh_flags & SHF_WRITE) != 0u64 && !unwind,
         may_drop: unwind || (raw str_starts_lit(s, sec.name, ".gcc_except_table")),
+        strict: raw reports_undefined(s, s.opts.undefined),
         file: sec.file, first_sym: s.files[sec.file.i - 1i64].first_sym
     };
     bool:ok = true;
@@ -380,6 +382,7 @@ pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
         if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + f.length))) { ok = false; }
     }
     drop report_undefined(s);
+    drop forgive_undefined(s);
     if (ok) { drop allocate_slots(s); }
     pass ok;
 };

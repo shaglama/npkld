@@ -1,0 +1,74 @@
+// -y NAME (--trace-symbol): which files define a symbol, and which refer to it.
+
+mod:trace;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+
+func:is_traced = bool(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.opts.trace_syms.count) {
+        if (s.opts.trace_syms[i].i == name.i) { pass true; }
+    }
+    pass false;
+};
+
+func:say = NIL(string:file, string:what, string:name) never fails {
+    drop print_out(string_concat(file, string_concat(what, string_concat(name, "\n"))));
+    pass NIL;
+};
+
+// A name with the version that a library or .symver gives it.
+func:full_name = string(Session->:s, InputSym:sym) never fails {
+    string:name = raw str_copy(raw str_text(s, sym.name));
+    if (sym.version.i == 0i64) { pass name; }
+    string:at = "@";
+    if (sym.ver_default) { at = "@@"; }
+    pass string_concat(name, string_concat(at, raw str_text(s, sym.version)));
+};
+
+// Go through everything that was read, in the order in which it was.
+pub func:trace_symbols = NIL(Session->:s) never fails {
+    if (s.opts.trace_syms.count == 0i64) { pass NIL; }
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        for (int64:i in f.first_sym...(f.first_sym + f.sym_count)) {
+            InputSym:sym = s.input_syms[i];
+            if (sym.bind == STB_LOCAL || !(raw is_traced(s, sym.name))) { continue; }
+            string:what = ": definition of ";
+            if (sym.shndx == SHN_UNDEF) { what = ": reference to "; }
+            else if (f.kind == InputFileKind.SharedFile) { what = ": shared definition of "; }
+            else if (sym.shndx == SHN_COMMON) { what = ": common definition of "; }
+            drop say(raw file_name_text(s, f.id), what, raw full_name(s, sym));
+        }
+    }
+    // What archives have to offer that wasn't wanted.
+    for (int64:i in 0i64...s.archive_offers.count) {
+        ArchiveOffer:offer = s.archive_offers[i];
+        ArchiveMember:mem = s.archive_members[offer.member];
+        if (mem.extracted || !(raw is_traced(s, offer.name))) { continue; }
+        Place:at = raw no_place();
+        at.file = s.archives[mem.archive_idx].path;
+        at.member = mem.name;
+        drop say(raw format_place_text(s, at), ": unused definition of ", raw str_text(s, offer.name));
+    }
+    pass NIL;
+};
+
+// The same for the names that --defsym and linker scripts define.
+pub func:trace_script_symbols = NIL(Session->:s) never fails {
+    if (s.opts.trace_syms.count == 0i64) { pass NIL; }
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        StrId:name = s.opts.defsyms[i].name;
+        if (raw is_traced(s, name)) { drop say("--defsym", ": definition of ", raw str_text(s, name)); }
+    }
+    for (int64:i in 0i64...s.script.syms.count) {
+        StrId:name = s.symbols[s.script.syms[i].sym.i - 1i64].name;
+        if (raw is_traced(s, name)) { drop say("linker script", ": definition of ", raw str_text(s, name)); }
+    }
+    pass NIL;
+};

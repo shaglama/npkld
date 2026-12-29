@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 NPKLD = ROOT / "build/npkld"
 UNITS = ROOT / "build/test_stage1_units"
 LLVM_BIN = Path(os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin"))
-JSONSCHEMA = os.environ.get("JSONSCHEMA", "/home/randy/.cache/npkmake-tools/jsonschema/bin/python")
+
+sys.path.insert(0, str(ROOT / "tests"))
+from tool_paths import python_with_jsonschema  # noqa: E402
 
 
 def run(cmd, check=True, cwd=None):
@@ -243,12 +245,11 @@ def test_at03(td: Path):
         assert res.returncode == 2, f"bad CLI #{idx} ({args}): got exit {res.returncode}, want 2; stderr={res.stderr}"
         diags_to_validate.append(jf)
 
-    if Path(JSONSCHEMA).exists():
-        run([
-            JSONSCHEMA, "-c",
-            "import json, sys, jsonschema; s=json.load(open('roadmap/plan/npkld-contracts.schema.json')); "
-            "[jsonschema.validate(json.load(open(p)), s) for p in sys.argv[1:]]",
-        ] + [str(p) for p in diags_to_validate], cwd=ROOT)
+    run([
+        python_with_jsonschema(), "-c",
+        "import json, sys, jsonschema; s=json.load(open('roadmap/plan/npkld-contracts.schema.json')); "
+        "[jsonschema.validate(json.load(open(p)), s) for p in sys.argv[1:]]",
+    ] + [str(p) for p in diags_to_validate], cwd=ROOT)
     print(f"AT-03 pass: npkcee/Nitpick CLI lists + {len(bad_clilists)} invalid CLI refusals (schema-validated)")
 
 

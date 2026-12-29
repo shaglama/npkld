@@ -19,7 +19,7 @@ from elf_audit import ElfFile  # noqa: E402
 
 LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 LINKERS = {
-    "npkld": os.environ.get("NPKLD", str(ROOT / "build/npkld")),
+    "npkld": os.path.abspath(os.environ.get("NPKLD", str(ROOT / "build/npkld"))),
     "lld": os.path.join(LLVM_BIN, "ld.lld"),
     "bfd": shutil.which("ld.bfd") or "/usr/bin/ld",
 }

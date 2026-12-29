@@ -227,6 +227,36 @@ def property_notes_are_merged(t):
             expect(properties(elf).get(0xC0000002), None, f"features with {other}")
 
 
+@case(differs={"lld": "doesn't know the old form, .zdebug_info"})
+def compressed_debug_sections(t):
+    """Compressed debug sections are unpacked, and then merged and relocated like others."""
+    source = """
+        struct pair { int left; double right; };
+        double half(struct pair *p){ return p->right / 2 + p->left; }
+        int main(void){ struct pair p = {1, 2}; return half(&p) != 2; }"""
+    plain = t.elf(t.link("p", t.obj("a.c", source, "-g")))
+    names = [name for name in plain.section_names() if name.startswith(".debug_")]
+    expect({".debug_info", ".debug_str", ".debug_line"} <= set(names), True, "debug sections")
+    for form in ("zlib", "zstd", "zlib-gnu"):
+        a = t.obj("a.c", source, "-g", f"-Wa,--compress-debug-sections={form}")
+        elf = t.elf(t.link("p", a))
+        for name in names:
+            expect(elf.content(name) == plain.content(name), True, f"{name} from {form}")
+        t.prints("p", "")
+
+
+@case(differs={"lld": "puts them behind each other, so that only the first is found", "bfd": "makes one of them"})
+def tables_of_stack_frames_are_left_out(t):
+    """.sframe tables can't just be put behind each other. .eh_frame has all that they say."""
+    a = t.obj("a.c", "int f(int); int main(void) { return f(1); }", "-Wa,--gsframe")
+    b = t.obj("b.c", "int f(int x) { return x - 1; }", "-Wa,--gsframe")
+    expect_in(".sframe", t.elf(a).section_names(), "the object")
+    t.link("p", a, b)
+    expect(t.run("p").rc, 0, "exit code")
+    names = t.elf("p").section_names()
+    expect((".sframe" in names, ".eh_frame" in names), (False, True), "tables")
+
+
 @case
 def read_only_after_relocation(t):
     """Constant data with addresses is read-only once the program runs, and data beside it isn't."""

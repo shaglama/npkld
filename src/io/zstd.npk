@@ -1,0 +1,707 @@
+// Unpacking Zstandard data (RFC 8878), the newer format of compressed debug
+// sections.
+//
+// A frame is a row of blocks. A compressed block has literals, which are bytes to
+// copy, and sequences: so many literals, then so many bytes from so far back. The
+// literals are Huffman codes or plain. The three numbers of a sequence come from
+// three state machines ("FSE"), which take turns with one stream of bits that is
+// read from its end.
+
+mod:zstd;
+
+use "./region.npk".*;
+
+fixed uint32:FRAME_MAGIC = 0FD2FB528hexu32;
+fixed uint32:SKIP_MAGIC = 0184D2A50hexu32;  // to ...5F: a frame of something else
+
+// The most that one block unpacks to, and so the most literals it has.
+fixed int64:BLOCK_MAX = 131072i64;
+
+// What unzstd() needs behind the unpacked data: room for these literals, with a gap in
+// front and behind, because short copies are done in whole words.
+fixed int64:GAP = 16i64;
+pub fixed int64:ZSTD_ROOM = 131104i64;
+
+// --- bits --------------------------------------------------------------------
+
+// A stream of bits. Those before its start count as zeros.
+struct:BitStream = {
+    int64:from;
+    int64:stop;
+    int64:left;      // how many bits are still to come, when it's read from its end
+};
+
+func:top_bit = uint64(uint64:v) pure never fails {
+    uint64:n = 0u64;
+    uint64:x = v >> 1u64;
+    while (x > 0u64) decreases x {
+        x = x >> 1u64;
+        n = n + 1u64;
+    }
+    pass n;
+};
+
+// The `n` bits (at most 56) from bit `at` on.
+func:bits_at = uint64(uint8[]:b, BitStream->:r, int64:at, uint64:n) never fails {
+    if (n == 0u64) { pass 0u64; }
+    int64:first = at;
+    uint64:missing = 0u64;
+    if (at < 0i64) {
+        missing = (0i64 - at) =>! uint64;
+        if (missing >= n) { pass 0u64; }
+        first = 0i64;
+    }
+    int64:byte_at = r.from + (first >> 3i64);
+    uint64:w = 0u64;
+    if ((byte_at + 8i64) <= r.stop) { w = raw load_u64(b, byte_at); }
+    else {
+        for (int64:k in 0i64...(r.stop - byte_at)) {
+            w = w | ((b[byte_at + k] => uint64) << ((k * 8i64) =>! uint64));
+        }
+    }
+    w = w >> ((first & 7i64) =>! uint64);
+    pass (w & ((1u64 << (n - missing)) - 1u64)) << missing;
+};
+
+// The next `n` bits of a stream that's read from its end.
+inline func:take_back = uint64(uint8[]:b, BitStream->:r, uint64:n) never fails {
+    r.left = r.left - (n =>! int64);
+    pass raw bits_at(b, r, r.left, n);
+};
+
+// Open a stream that's read from its end: its last byte has a 1 above the last bit.
+func:open_back = bool(uint8[]:b, BitStream->:r, int64:from, int64:stop) never fails {
+    if (stop <= from || b[stop - 1i64] == 0u8) { pass false; }
+    r.from = from;
+    r.stop = stop;
+    r.left = ((stop - from - 1i64) * 8i64) + ((raw top_bit(b[stop - 1i64] => uint64)) =>! int64);
+    pass true;
+};
+
+// --- state machines ----------------------------------------------------------
+//
+// All tables stand in one slice. A state is its symbol, the number of bits that lead
+// to the next one shifted by 8, and what is added to those bits shifted by 16.
+
+fixed int64:T_LITERALS = 0i64;      // how many literals: up to 512 states
+fixed int64:T_BACKS = 512i64;       // how far back: up to 256
+fixed int64:T_MATCHES = 768i64;     // how many bytes from there: up to 512
+fixed int64:T_WEIGHTS = 1280i64;    // weights of Huffman codes: up to 64
+fixed int64:T_HUFFMAN = 1344i64;    // symbol and length for the next 11 bits
+fixed int64:TABLES_SIZE = 3392i64;
+
+// What stays from one block to the next.
+struct:Machines = {
+    uint64:literals_log;    // log2 of the number of states, NO_TABLE before the first
+    uint64:backs_log;
+    uint64:matches_log;
+    uint64:huffman_bits;    // length of the longest code, 0 before the first
+    int64:back1;            // the last three distances
+    int64:back2;
+    int64:back3;
+};
+
+fixed uint64:NO_TABLE = 99u64;
+
+// Make the table at `base` for symbols 0 to n - 1. `share` says one more than how many
+// of the states a symbol has; 0 stands for one that's rarer than one state in all,
+// and it gets one at the end. The states add up to 1 << log.
+func:make_states = bool(uint32[]:t, int64:base, uint16[]:share, int64:n, uint64:log) never fails {
+    int64:size = 1i64 << (log =>! int64);
+    int64:top = size;
+    uint16[256]:next = [];
+    for (int64:i in 0i64...n) {
+        if (share[i] == 0u16) {
+            top = top - 1i64;
+            t[base + top] = i =>! uint32;
+            next[i] = 1u16;
+        } else {
+            next[i] = share[i] - 1u16;
+        }
+    }
+    int64:step = (size >> 1i64) + (size >> 3i64) + 3i64;
+    int64:at = 0i64;
+    for (int64:i in 0i64...n) {
+        for (int64:k in 1i64...(share[i] => int64)) {
+            t[base + at] = i =>! uint32;
+            at = (at + step) & (size - 1i64);
+            while (at >= top) unbounded { at = (at + step) & (size - 1i64); }
+        }
+    }
+    if (at != 0i64) { pass false; }
+    for (int64:i in 0i64...size) {
+        uint32:sym = t[base + i];
+        uint64:turn = next[sym => int64] => uint64;
+        next[sym => int64] = next[sym => int64] + 1u16;
+        uint64:bits = log - (raw top_bit(turn));
+        uint64:add = (turn << bits) - (size =>! uint64);
+        t[base + i] = sym | ((bits =>! uint32) << 8u32) | ((add =>! uint32) << 16u32);
+    }
+    pass true;
+};
+
+// Read the shares of up to `most` symbols from the front of a stream and make their
+// table. Returns how many bytes they took, or -1.
+func:read_states = int64(uint8[]:b, int64:from, int64:stop, uint32[]:t, int64:base, uint64:max_log,
+                         int64:most, uint64->:out_log) never fails {
+    if (from >= stop) { pass 0i64 - 1i64; }
+    BitStream:r = BitStream{ from: from, stop: stop, left: 0i64 };
+    uint64:log = (raw bits_at(b, @r, 0i64, 4u64)) + 5u64;
+    if (log > max_log) { pass 0i64 - 1i64; }
+    int64:pos = 4i64;
+    int64:end_pos = (stop - from) * 8i64;
+    uint64:rest = 1u64 << log;    // states that no symbol has yet
+    uint16[256]:share = [];
+    int64:n = 0i64;
+    while (rest > 0u64) unbounded {
+        if (n >= most || pos >= end_pos) { pass 0i64 - 1i64; }
+        // One of the numbers 0 to rest + 1, of which the first few take a bit less.
+        uint64:bits = (raw top_bit(rest + 1u64)) + 1u64;
+        uint64:v = raw bits_at(b, @r, pos, bits);
+        uint64:half = 1u64 << (bits - 1u64);
+        uint64:short_ones = (2u64 * half) - 2u64 - rest;
+        uint64:low = v & (half - 1u64);
+        if (low < short_ones) {
+            v = low;
+            pos = pos + ((bits =>! int64) - 1i64);
+        } else {
+            if (v >= half) { v = v - short_ones; }
+            pos = pos + (bits =>! int64);
+        }
+        share[n] = v =>! uint16;
+        n = n + 1i64;
+        rest = rest - (is (v == 0u64) : 1u64 : v - 1u64);
+        if (v != 1u64) { continue; }
+        // Behind a symbol without states: how many more follow, 3 at a time.
+        uint64:more = 3u64;
+        while (more == 3u64) unbounded {
+            if (pos >= end_pos) { pass 0i64 - 1i64; }
+            more = raw bits_at(b, @r, pos, 2u64);
+            pos = pos + 2i64;
+            for (uint64:k in 0u64...more) {
+                if (n >= most) { pass 0i64 - 1i64; }
+                share[n] = 1u16;
+                n = n + 1i64;
+            }
+        }
+    }
+    int64:used = (pos + 7i64) / 8i64;
+    if (used > (stop - from)) { pass 0i64 - 1i64; }
+    if (!(raw make_states(t, base, share[0i64...256i64], n, log))) { pass 0i64 - 1i64; }
+    (<-out_log) = log;
+    pass used;
+};
+
+// --- literals ----------------------------------------------------------------
+
+// Make the table of the Huffman codes. A symbol of weight w has 1 << (w - 1) of its
+// entries, and the last symbol's weight fills it up. Returns the length of the
+// longest code, or 0 when there's no such table.
+func:make_huffman = uint64(uint32[]:t, uint8[]:weights, int64:n) never fails {
+    uint64:sum = 0u64;
+    for (int64:i in 0i64...n) {
+        if (weights[i] > 11u8) { pass 0u64; }
+        if (weights[i] > 0u8) { sum = sum + (1u64 << ((weights[i] - 1u8) => uint64)); }
+    }
+    if (sum == 0u64) { pass 0u64; }
+    uint64:bits = (raw top_bit(sum)) + 1u64;
+    if (bits > 11u64) { pass 0u64; }
+    uint64:rest = (1u64 << bits) - sum;
+    if ((rest & (rest - 1u64)) != 0u64) { pass 0u64; }
+    weights[n] = ((raw top_bit(rest)) + 1u64) =>! uint8;
+    int64:at = T_HUFFMAN;
+    for (uint64:w in 1u64...(bits + 1u64)) {
+        for (int64:i in 0i64...(n + 1i64)) {
+            if ((weights[i] => uint64) != w) { continue; }
+            uint32:entry = (i =>! uint32) | (((bits + 1u64 - w) =>! uint32) << 8u32);
+            for (uint64:k in 0u64...(1u64 << (w - 1u64))) {
+                t[at] = entry;
+                at = at + 1i64;
+            }
+        }
+    }
+    pass bits;
+};
+
+// Read the weights of the Huffman codes at `from` and make the table. Returns how
+// many bytes they took, or -1.
+func:read_huffman = int64(uint8[]:b, int64:from, int64:stop, uint32[]:t, Machines->:m) never fails {
+    if (from >= stop) { pass 0i64 - 1i64; }
+    int64:head = b[from] => int64;
+    uint8[256]:weights = [];
+    int64:n = 0i64;
+    int64:bytes = head;
+    if (head >= 128i64) {
+        // Four bits each.
+        n = head - 127i64;
+        bytes = (n + 1i64) / 2i64;
+        if (bytes > (stop - from - 1i64)) { pass 0i64 - 1i64; }
+        for (int64:i in 0i64...n) {
+            uint8:two = b[from + 1i64 + (i / 2i64)];
+            weights[i] = is ((i % 2i64) == 0i64) : (two >> 4u8) : (two & 15u8);
+        }
+    } else {
+        // From two states that take turns, until the bits run out.
+        int64:end_at = from + 1i64 + head;
+        if (end_at > stop) { pass 0i64 - 1i64; }
+        uint64:log = 0u64;
+        int64:used = raw read_states(b, from + 1i64, end_at, t, T_WEIGHTS, 6u64, 256i64, @log);
+        if (used < 0i64) { pass 0i64 - 1i64; }
+        BitStream:r = BitStream{ from: 0i64, stop: 0i64, left: 0i64 };
+        if (!(raw open_back(b, @r, from + 1i64 + used, end_at))) { pass 0i64 - 1i64; }
+        uint64:one = raw take_back(b, @r, log);
+        uint64:other = raw take_back(b, @r, log);
+        while (r.left >= 0i64) unbounded {
+            if (n >= 254i64) { pass 0i64 - 1i64; }
+            uint32:state = t[T_WEIGHTS + (one =>! int64)];
+            weights[n] = (state & 255u32) =>! uint8;
+            n = n + 1i64;
+            uint64:bits = ((state >> 8u32) & 255u32) => uint64;
+            uint64:after = ((state >> 16u32) => uint64) + (raw take_back(b, @r, bits));
+            one = other;
+            other = after;
+        }
+        // `one` had its turn next.
+        weights[n] = (t[T_WEIGHTS + (one =>! int64)] & 255u32) =>! uint8;
+        n = n + 1i64;
+    }
+    m.huffman_bits = raw make_huffman(t, weights[0i64...256i64], n);
+    if (m.huffman_bits == 0u64) { pass 0i64 - 1i64; }
+    pass 1i64 + bytes;
+};
+
+// Unpack `n` literals from the stream of codes at `from`.
+func:huffman_stream = bool(uint8[]:b, int64:from, int64:stop, int64:to, int64:n, uint32[]:t, uint64:bits) never fails {
+    BitStream:r = BitStream{ from: 0i64, stop: 0i64, left: 0i64 };
+    if (!(raw open_back(b, @r, from, stop))) { pass false; }
+    int64:wide = bits =>! int64;
+    int64:k = 0i64;
+    // One load is good for 57 bits, and so for five codes.
+    while ((n - k) >= 5i64 && r.left >= 64i64) decreases n - k {
+        int64:bytes = (r.left + 7i64) / 8i64;
+        uint64:w = (raw load_u64(b, from + bytes - 8i64)) << (((bytes * 8i64) - r.left) =>! uint64);
+        for (int64:i in 0i64...5i64) {
+            uint32:entry = t[T_HUFFMAN + ((w >> (64u64 - bits)) =>! int64)];
+            b[to + k + i] = (entry & 255u32) =>! uint8;
+            w = w << ((entry >> 8u32) => uint64);
+            r.left = r.left - ((entry >> 8u32) => int64);
+        }
+        k = k + 5i64;
+    }
+    while (k < n) decreases n - k {
+        uint32:entry = t[T_HUFFMAN + ((raw bits_at(b, @r, r.left - wide, bits)) =>! int64)];
+        b[to + k] = (entry & 255u32) =>! uint8;
+        r.left = r.left - ((entry >> 8u32) => int64);
+        k = k + 1i64;
+    }
+    pass r.left == 0i64;
+};
+
+// The literals of a block, once they're unpacked.
+struct:Literals = {
+    int64:at;
+    int64:n;
+    int64:next;     // the first byte behind them in the packed data
+    int64:readable; // up to where whole words may be read
+};
+
+func:read_literals = bool(uint8[]:b, int64:from, int64:stop, int64:room, uint32[]:t, Machines->:m,
+                          Literals->:lits) never fails {
+    if (from >= stop) { pass false; }
+    BitStream:head = BitStream{ from: from, stop: stop, left: 0i64 };
+    uint64:kind = raw bits_at(b, @head, 0i64, 2u64);
+    uint64:form = raw bits_at(b, @head, 2i64, 2u64);
+    if (kind <= 1u64) {
+        // As they are, or one byte many times.
+        int64:size = 1i64;
+        uint64:n = raw bits_at(b, @head, 3i64, 5u64);
+        if (form == 1u64) { size = 2i64; n = raw bits_at(b, @head, 4i64, 12u64); }
+        else if (form == 3u64) { size = 3i64; n = raw bits_at(b, @head, 4i64, 20u64); }
+        lits.n = n =>! int64;
+        lits.at = from + size;
+        lits.readable = stop;
+        if (lits.n > BLOCK_MAX) { pass false; }
+        lits.next = lits.at + (is (kind == 0u64) : lits.n : 1i64);
+        if (lits.next > stop) { pass false; }
+        if (kind == 1u64) {
+            uint8:c = b[lits.at];
+            for (int64:k in 0i64...lits.n) { b[room + k] = c; }
+            lits.at = room;
+            lits.readable = room + BLOCK_MAX + GAP;
+        }
+        pass true;
+    }
+
+    // Huffman codes in one stream or in four.
+    uint64:wide = 10u64;
+    int64:size = 3i64;
+    if (form == 2u64) { wide = 14u64; size = 4i64; }
+    else if (form == 3u64) { wide = 18u64; size = 5i64; }
+    if (size > (stop - from)) { pass false; }
+    lits.n = (raw bits_at(b, @head, 4i64, wide)) =>! int64;
+    int64:packed = (raw bits_at(b, @head, 4i64 + (wide =>! int64), wide)) =>! int64;
+    int64:at = from + size;
+    if (lits.n > BLOCK_MAX || packed > (stop - at)) { pass false; }
+    int64:end_at = at + packed;
+    lits.at = room;
+    lits.next = end_at;
+    lits.readable = room + BLOCK_MAX + GAP;
+    if (kind == 2u64) {
+        int64:used = raw read_huffman(b, at, end_at, t, m);
+        if (used < 0i64) { pass false; }
+        at = at + used;
+    }
+    if (m.huffman_bits == 0u64) { pass false; }
+    if (form == 0u64) { pass raw huffman_stream(b, at, end_at, room, lits.n, t, m.huffman_bits); }
+
+    if ((end_at - at) < 6i64) { pass false; }
+    int64:each = (lits.n + 3i64) / 4i64;
+    int64:from_here = at + 6i64;
+    int64:to = room;
+    int64:rest = lits.n;
+    for (int64:i in 0i64...4i64) {
+        int64:until = end_at;
+        int64:n = rest;
+        if (i < 3i64) {
+            until = from_here + ((raw load_u16(b, at + (i * 2i64))) => int64);
+            n = each;
+        }
+        if (until > end_at || n > rest) { pass false; }
+        if (!(raw huffman_stream(b, from_here, until, to, n, t, m.huffman_bits))) { pass false; }
+        from_here = until;
+        to = to + n;
+        rest = rest - n;
+    }
+    pass true;
+};
+
+// --- sequences ---------------------------------------------------------------
+
+fixed uint32[36]:LITERALS_BASE = [
+    0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32,
+    16u32, 18u32, 20u32, 22u32, 24u32, 28u32, 32u32, 40u32, 48u32, 64u32, 128u32, 256u32, 512u32,
+    1024u32, 2048u32, 4096u32, 8192u32, 16384u32, 32768u32, 65536u32
+];
+fixed uint8[36]:LITERALS_BITS = [
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8
+];
+// For the codes from 32 on. Below, the length is the code and 3.
+fixed uint32[21]:MATCHES_BASE = [
+    35u32, 37u32, 39u32, 41u32, 43u32, 47u32, 51u32, 59u32, 67u32, 83u32, 99u32, 131u32, 259u32, 515u32,
+    1027u32, 2051u32, 4099u32, 8195u32, 16387u32, 32771u32, 65539u32
+];
+fixed uint8[21]:MATCHES_BITS = [
+    1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 4u8, 5u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8
+];
+
+// The tables a block uses when it brings none, in the way of make_states().
+fixed uint16[36]:LITERALS_SHARE = [
+    5u16, 4u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 3u16, 3u16,
+    3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 4u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16
+];
+fixed uint16[29]:BACKS_SHARE = [
+    2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
+    2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16, 0u16
+];
+fixed uint16[53]:MATCHES_SHARE = [
+    2u16, 5u16, 4u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
+    2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16,
+    2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 2u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16
+];
+
+// Make one of the three tables as the block says: the usual one, a single symbol,
+// one that stands at `from`, or the last one again. Returns the bytes used, or -1.
+func:choose_states = int64(uint8[]:b, int64:from, int64:stop, uint32[]:t, int64:base, uint64:mode,
+                           uint64:max_log, int64:most, uint64->:log) never fails {
+    if (mode == 0u64) {
+        uint16[53]:share = [];
+        int64:n = 36i64;
+        (<-log) = 6u64;
+        if (base == T_BACKS) {
+            n = 29i64;
+            (<-log) = 5u64;
+        } else if (base == T_MATCHES) { n = 53i64; }
+        for (int64:i in 0i64...n) {
+            if (base == T_LITERALS) { share[i] = LITERALS_SHARE[i]; }
+            else if (base == T_BACKS) { share[i] = BACKS_SHARE[i]; }
+            else { share[i] = MATCHES_SHARE[i]; }
+        }
+        if (!(raw make_states(t, base, share[0i64...53i64], n, <-log))) { pass 0i64 - 1i64; }
+        pass 0i64;
+    }
+    if (mode == 1u64) {
+        if (from >= stop || (b[from] => int64) >= most) { pass 0i64 - 1i64; }
+        t[base] = b[from] => uint32;
+        (<-log) = 0u64;
+        pass 1i64;
+    }
+    if (mode == 2u64) { pass raw read_states(b, from, stop, t, base, max_log, most, log); }
+    pass is ((<-log) == NO_TABLE) : (0i64 - 1i64) : 0i64;
+};
+
+// How far back a sequence copies from. The numbers 1 to 3 stand for the last three
+// distances, shifted by one for a sequence without literals. 0 when there is none.
+func:distance = int64(Machines->:m, uint64:number, bool:no_literals) never fails {
+    if (number > 3u64) {
+        m.back3 = m.back2;
+        m.back2 = m.back1;
+        m.back1 = (number - 3u64) =>! int64;
+        pass m.back1;
+    }
+    uint64:which = number - (is (no_literals) : 0u64 : 1u64);
+    if (which == 0u64) { pass m.back1; }
+    int64:back = m.back2;
+    if (which == 2u64) { back = m.back3; }
+    else if (which == 3u64) { back = m.back1 - 1i64; }
+    if (which != 1u64) { m.back3 = m.back2; }
+    m.back2 = m.back1;
+    m.back1 = back;
+    pass back;
+};
+
+// Unpack one compressed block. Returns the end of what it unpacked to, or -1.
+func:unpack_block = int64(uint8[]:b, int64:from, int64:stop, int64:start, int64:out_at, int64:out_stop,
+                          int64:room, uint32[]:t, Machines->:m) never fails {
+    int64:fail_at = 0i64 - 1i64;
+    Literals:lits = Literals{ at: 0i64, n: 0i64, next: 0i64, readable: 0i64 };
+    if (!(raw read_literals(b, from, stop, room, t, m, @lits))) { pass fail_at; }
+    int64:at = lits.next;
+    int64:out = out_at;
+    int64:lits_end = lits.at + lits.n;
+    if (at >= stop) { pass fail_at; }
+
+    int64:sequences = b[at] => int64;
+    at = at + 1i64;
+    if (sequences >= 128i64) {
+        int64:more = is (sequences == 255i64) : 2i64 : 1i64;
+        if (more > (stop - at)) { pass fail_at; }
+        if (more == 1i64) { sequences = ((sequences - 128i64) * 256i64) + (b[at] => int64); }
+        else { sequences = ((raw load_u16(b, at)) => int64) + 32512i64; }
+        at = at + more;
+    }
+
+    if (sequences > 0i64) {
+        if (at >= stop) { pass fail_at; }
+        uint64:modes = b[at] => uint64;
+        at = at + 1i64;
+        if ((modes & 3u64) != 0u64) { pass fail_at; }
+        uint64:log = m.literals_log;
+        int64:used = raw choose_states(b, at, stop, t, T_LITERALS, modes >> 6u64, 9u64, 36i64, @log);
+        if (used < 0i64) { pass fail_at; }
+        m.literals_log = log;
+        at = at + used;
+        log = m.backs_log;
+        used = raw choose_states(b, at, stop, t, T_BACKS, (modes >> 4u64) & 3u64, 8u64, 32i64, @log);
+        if (used < 0i64) { pass fail_at; }
+        m.backs_log = log;
+        at = at + used;
+        log = m.matches_log;
+        used = raw choose_states(b, at, stop, t, T_MATCHES, (modes >> 2u64) & 3u64, 9u64, 53i64, @log);
+        if (used < 0i64) { pass fail_at; }
+        m.matches_log = log;
+        at = at + used;
+
+        BitStream:r = BitStream{ from: 0i64, stop: 0i64, left: 0i64 };
+        if (!(raw open_back(b, @r, at, stop))) { pass fail_at; }
+        uint64:s1 = raw take_back(b, @r, m.literals_log);
+        uint64:s2 = raw take_back(b, @r, m.backs_log);
+        uint64:s3 = raw take_back(b, @r, m.matches_log);
+        for (int64:i in 0i64...sequences) {
+            uint32:e1 = t[T_LITERALS + (s1 =>! int64)];
+            uint32:e2 = t[T_BACKS + (s2 =>! int64)];
+            uint32:e3 = t[T_MATCHES + (s3 =>! int64)];
+
+            // The distance, then what the two lengths have on top.
+            uint64:wide = (e2 & 255u32) => uint64;
+            uint64:number = (1u64 << wide) + (raw take_back(b, @r, wide));
+            int64:mi = (e3 & 255u32) => int64;
+            int64:copied = mi + 3i64;
+            uint64:m_bits = 0u64;
+            if (mi >= 32i64) {
+                copied = MATCHES_BASE[mi - 32i64] => int64;
+                m_bits = MATCHES_BITS[mi - 32i64] => uint64;
+            }
+            int64:li = (e1 & 255u32) => int64;
+            int64:plain = LITERALS_BASE[li] => int64;
+            uint64:l_bits = LITERALS_BITS[li] => uint64;
+            if ((m_bits + l_bits) > 0u64) {
+                uint64:both = raw take_back(b, @r, m_bits + l_bits);
+                copied = copied + ((both >> l_bits) =>! int64);
+                plain = plain + ((both & ((1u64 << l_bits) - 1u64)) =>! int64);
+            }
+            if (r.left < 0i64) { pass fail_at; }
+
+            if (plain > (lits_end - lits.at) || plain > (out_stop - out)) { pass fail_at; }
+            if ((lits.at + plain + 8i64) <= lits.readable) { drop bytes_copy_words_in(b, out, lits.at, plain); }
+            else { drop bytes_copy_in(b, out, lits.at, plain); }
+            lits.at = lits.at + plain;
+            out = out + plain;
+            int64:back = raw distance(m, number, plain == 0i64);
+            if (back <= 0i64 || back > (out - start) || copied > (out_stop - out)) { pass fail_at; }
+            drop bytes_copy_words_in(b, out, out - back, copied);
+            out = out + copied;
+
+            if ((i + 1i64) == sequences) { break; }
+            uint64:b1 = ((e1 >> 8u32) & 255u32) => uint64;
+            uint64:b2 = ((e2 >> 8u32) & 255u32) => uint64;
+            uint64:b3 = ((e3 >> 8u32) & 255u32) => uint64;
+            uint64:all = raw take_back(b, @r, b1 + b2 + b3);    // that of s1 first, then s3's
+            s1 = ((e1 >> 16u32) => uint64) + (all >> (b2 + b3));
+            s3 = ((e3 >> 16u32) => uint64) + ((all >> b2) & ((1u64 << b3) - 1u64));
+            s2 = ((e2 >> 16u32) => uint64) + (all & ((1u64 << b2) - 1u64));
+        }
+        if (r.left != 0i64) { pass fail_at; }
+    }
+    else if (at != stop) { pass fail_at; }
+
+    int64:rest = lits_end - lits.at;
+    if (rest > (out_stop - out)) { pass fail_at; }
+    drop bytes_copy_in(b, out, lits.at, rest);
+    pass out + rest;
+};
+
+// --- frames ------------------------------------------------------------------
+
+fixed uint64:PRIME1 = (09E3779B1hexu64 << 32u64) | 085EBCA87hexu64;
+fixed uint64:PRIME2 = (0C2B2AE3Dhexu64 << 32u64) | 027D4EB4Fhexu64;
+fixed uint64:PRIME3 = (0165667B1hexu64 << 32u64) | 09E3779F9hexu64;
+fixed uint64:PRIME4 = (085EBCA77hexu64 << 32u64) | 0C2B2AE63hexu64;
+fixed uint64:PRIME5 = (027D4EB2Fhexu64 << 32u64) | 0165667C5hexu64;
+
+func:turn_left = uint64(uint64:x, uint64:n) pure never fails {
+    pass (x << n) | (x >> (64u64 - n));
+};
+
+func:mixed = uint64(uint64:w) pure never fails {
+    pass (raw turn_left(w *% PRIME2, 31u64)) *% PRIME1;
+};
+
+// The checksum a frame may end in: XXH64.
+func:xxh64 = uint64(uint8[]:b, int64:from, int64:n) never fails {
+    int64:at = from;
+    int64:end_at = from + n;
+    uint64:h = PRIME5;
+    if (n >= 32i64) {
+        uint64[4]:v = [];
+        v[0i64] = PRIME1 +% PRIME2;
+        v[1i64] = PRIME2;
+        v[3i64] = 0u64 -% PRIME1;
+        while ((end_at - at) >= 32i64) decreases end_at - at {
+            for (int64:i in 0i64...4i64) {
+                uint64:w = raw load_u64(b, at + (i * 8i64));
+                v[i] = (raw turn_left(v[i] +% (w *% PRIME2), 31u64)) *% PRIME1;
+            }
+            at = at + 32i64;
+        }
+        h = (raw turn_left(v[0i64], 1u64)) +% (raw turn_left(v[1i64], 7u64)) +%
+            (raw turn_left(v[2i64], 12u64)) +% (raw turn_left(v[3i64], 18u64));
+        for (int64:i in 0i64...4i64) { h = ((h ^ (raw mixed(v[i]))) *% PRIME1) +% PRIME4; }
+    }
+    h = h +% (n =>! uint64);
+    while ((end_at - at) >= 8i64) decreases end_at - at {
+        h = ((raw turn_left(h ^ (raw mixed(raw load_u64(b, at))), 27u64)) *% PRIME1) +% PRIME4;
+        at = at + 8i64;
+    }
+    if ((end_at - at) >= 4i64) {
+        uint64:w = (raw load_u32(b, at)) => uint64;
+        h = ((raw turn_left(h ^ (w *% PRIME1), 23u64)) *% PRIME2) +% PRIME3;
+        at = at + 4i64;
+    }
+    while (at < end_at) decreases end_at - at {
+        h = (raw turn_left(h ^ ((b[at] => uint64) *% PRIME5), 11u64)) *% PRIME1;
+        at = at + 1i64;
+    }
+    h = (h ^ (h >> 33u64)) *% PRIME2;
+    h = (h ^ (h >> 29u64)) *% PRIME3;
+    pass h ^ (h >> 32u64);
+};
+
+struct:Progress = {
+    int64:at;       // in the packed data
+    int64:out;      // in the unpacked data
+};
+
+// One frame. Its first four bytes were seen.
+func:unpack_frame = bool(uint8[]:b, int64:stop, int64:out_stop, int64:room, uint32[]:t, Progress->:p) never fails {
+    int64:at = p.at + 4i64;
+    if (at >= stop) { pass false; }
+    int64:head = b[at] => int64;
+    at = at + 1i64;
+    bool:one_segment = (head & 32i64) != 0i64;
+    bool:has_sum = (head & 4i64) != 0i64;
+    if ((head & 8i64) != 0i64) { pass false; }
+    // The window, the dictionary (none may be needed) and the length, which the header
+    // of the section has as well.
+    int64:dictionary = head & 3i64;
+    if (dictionary == 3i64) { dictionary = 4i64; }
+    int64:length = 1i64 << (head >> 6i64);
+    if (length == 1i64 && !one_segment) { length = 0i64; }
+    int64:skip = (is (one_segment) : 0i64 : 1i64);
+    if ((skip + dictionary + length) > (stop - at)) { pass false; }
+    for (int64:i in 0i64...dictionary) {
+        if (b[at + skip + i] != 0u8) { pass false; }
+    }
+    at = at + skip + dictionary + length;
+
+    Machines:m = Machines{ literals_log: NO_TABLE, backs_log: NO_TABLE, matches_log: NO_TABLE, huffman_bits: 0u64,
+                           back1: 1i64, back2: 4i64, back3: 8i64 };
+    int64:start = p.out;
+    int64:out = start;
+    bool:last = false;
+    while (!last) unbounded {
+        if ((stop - at) < 3i64) { pass false; }
+        int64:block = (b[at] => int64) | ((b[at + 1i64] => int64) << 8i64) | ((b[at + 2i64] => int64) << 16i64);
+        at = at + 3i64;
+        last = (block & 1i64) != 0i64;
+        int64:kind = (block >> 1i64) & 3i64;
+        int64:size = block >> 3i64;
+        if (kind == 3i64 || size > BLOCK_MAX) { pass false; }
+        int64:packed = is (kind == 1i64) : 1i64 : size;
+        if (packed > (stop - at)) { pass false; }
+        if (kind == 2i64) {
+            out = raw unpack_block(b, at, at + size, start, out, out_stop, room, t, @m);
+            if (out < 0i64) { pass false; }
+        } else {
+            if (size > (out_stop - out)) { pass false; }
+            if (kind == 0i64) { drop bytes_copy_in(b, out, at, size); }
+            else {
+                uint8:c = b[at];
+                for (int64:k in 0i64...size) { b[out + k] = c; }
+            }
+            out = out + size;
+        }
+        at = at + packed;
+    }
+    if (has_sum) {
+        if ((stop - at) < 4i64) { pass false; }
+        uint32:sum = ((raw xxh64(b, start, out - start)) & 0FFFFFFFFhexu64) =>! uint32;
+        if ((raw load_u32(b, at)) != sum) { pass false; }
+        at = at + 4i64;
+    }
+    p.at = at;
+    p.out = out;
+    pass true;
+};
+
+// Unpack the `n` bytes at `from` into the `size` bytes at `to`, which ZSTD_ROOM bytes to
+// work in follow. False when they're damaged, or don't make up `size` bytes.
+pub func:unzstd = bool(uint8[]:b, int64:from, int64:n, int64:to, int64:size) never fails {
+    uint32[3392]:t = [];
+    int64:stop = from + n;
+    Progress:p = Progress{ at: from, out: to };
+    while (p.at < stop) unbounded {
+        if ((stop - p.at) < 4i64) { pass false; }
+        uint32:magic = raw load_u32(b, p.at);
+        if ((magic & 0FFFFFFF0hexu32) == SKIP_MAGIC) {
+            if ((stop - p.at) < 8i64) { pass false; }
+            int64:skip = 8i64 + ((raw load_u32(b, p.at + 4i64)) => int64);
+            if (skip > (stop - p.at)) { pass false; }
+            p.at = p.at + skip;
+            continue;
+        }
+        if (magic != FRAME_MAGIC) { pass false; }
+        if (!(raw unpack_frame(b, stop, to + size, to + size + GAP, t[0i64...TABLES_SIZE], @p))) { pass false; }
+    }
+    pass p.out == to + size;
+};

@@ -8,17 +8,18 @@ linking (doc 04 section 4).
 
 import os
 import pathlib
-import stat
 import subprocess
-import tempfile
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from tool_paths import MUSL_ROOT  # noqa: E402
+
 REPOS = ROOT.parent
 NPKLD = str(ROOT / "build/npkld")
 AUDIT = str(ROOT / "tests/elf_audit.py")
 LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 NPKCEE = str(REPOS / "npkcee/build/npkcee")
-MUSL_ROOT = pathlib.Path("/home/randy/.local/musl")
 MUSL_LIB = MUSL_ROOT / "usr/lib/x86_64-linux-musl"
 MUSL_INC = MUSL_ROOT / "usr/include/x86_64-linux-musl"
 

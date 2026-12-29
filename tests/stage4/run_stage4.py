@@ -15,11 +15,11 @@ AUDIT = str(ROOT / "tests/elf_audit.py")
 LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
 CC = os.path.join(LLVM_BIN, "clang")
 LLD = os.path.join(LLVM_BIN, "ld.lld")
-JSONSCHEMA_PY = "/home/randy/.cache/npkmake-tools/jsonschema/bin/python"
 SCHEMA_PATH = str(ROOT / "roadmap/plan/npkld-contracts.schema.json")
 
 sys.path.insert(0, str(ROOT / "tests"))
 import elf_audit
+from tool_paths import python_with_jsonschema
 
 
 def crt(name: str) -> str:
@@ -724,7 +724,7 @@ w_local: .quad 5
     # Schema-validate representative reports across all 5 LinkModes with jsonschema!
     sample_file = d / "audit_samples.json"
     sample_file.write_text(json.dumps([reports[0], reports[1], reports[2], reports[3], reports[4]]))
-    sv = run_cmd([JSONSCHEMA_PY, "-c", f"""
+    sv = run_cmd([python_with_jsonschema(), "-c", f"""
 import json, jsonschema
 schema = json.load(open({SCHEMA_PATH!r}))
 sub = {{"$defs": schema["$defs"], "$ref": "#/$defs/ElfAuditReportV1"}}

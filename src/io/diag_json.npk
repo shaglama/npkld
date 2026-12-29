@@ -141,7 +141,7 @@ func:put_name = NIL(Session->:s, TextBuf->:t, bool->:first, string:key, StrId:na
     pass NIL;
 };
 
-func:format_place_text = string(Session->:s, Place:p) never fails {
+pub func:format_place_text = string(Session->:s, Place:p) never fails {
     string:out = "";
     if (p.file.i > 0i64) {
         out = raw str_text(s, p.file);

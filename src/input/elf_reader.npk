@@ -20,8 +20,9 @@ use "../io/cursor.npk".*;
 use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "./elf_validate.npk".*;
+use "./unpack.npk".*;
 
-func:file_place = Place(StrId:path_id, StrId:member_id) pure never fails {
+pub func:file_place = Place(StrId:path_id, StrId:member_id) pure never fails {
     pass Place{ file: path_id, member: member_id, section: NO_STR,
                 offset: 0i64 - 1i64, symbol: NO_STR };
 };
@@ -116,6 +117,7 @@ struct:FileScan = {
     int64:versym;
     int64:verdef;
     bool:has_groups;
+    bool:has_packed;
     bool:has_gnu_stack;
     bool:gnu_stack_exec;
     bool:has_code;
@@ -150,9 +152,14 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         // Nothing asks for the name of a relocation section, and there are many.
         StrId:sname = NO_STR;
         if (si > 0i64 && sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
+        // Tables of stack frames can't be joined by putting them behind each other, and
+        // .eh_frame has all that they say.
+        bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe");
         if (!fs.is_dso) {
-            if ((sh_flags & SHF_COMPRESSED) != 0u64) {
-                pass raw refuse(s, fs, ELF_COMPRESSED, raw str_text(s, sname));
+            if ((sh_flags & SHF_COMPRESSED) != 0u64 || raw str_starts_lit(s, sname, ".zdebug_")) {
+                unwanted = (s.opts.strip_all || s.opts.strip_debug) &&
+                           (raw str_starts_lit(s, sname, ".debug_") || raw str_starts_lit(s, sname, ".zdebug_"));
+                fs.has_packed = fs.has_packed || !unwanted;
             }
             if (sh_type == SHT_REL) {
                 pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)");
@@ -178,6 +185,8 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
                 if ((sh_flags & SHF_EXECINSTR) != 0u64) { fs.gnu_stack_exec = true; }
             }
         }
+        // What isn't loaded has no copy for each thread.
+        if ((sh_flags & SHF_ALLOC) == 0u64) { sh_flags = sh_flags & (~SHF_TLS); }
         if (sh_type == SHT_SYMTAB) { fs.symtab = si; }
         else if (sh_type == SHT_SYMTAB_SHNDX) { fs.symtab_shndx = si; }
         else if (sh_type == SHT_DYNSYM) { fs.dynsym = si; }
@@ -201,7 +210,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
         sec.sh_info = raw load_u32(raw_b, hdr + 44i64);
         sec.sh_addralign = align;
         sec.sh_entsize = raw load_u64(raw_b, hdr + 56i64);
-        sec.discarded = si == 0i64 || fs.is_dso;
+        sec.discarded = si == 0i64 || fs.is_dso || unwanted;
         s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
     }
     pass true;
@@ -452,6 +461,9 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
         uint32:shndx = (raw load_u16(raw_b, at + 6i64)) => uint32;
         SecId:sec = NO_SEC;
         if (!(raw locate_symbol(s, fs, xindex, k, value, size, @shndx, @sec))) { pass false; }
+        if (shndx == SHN_COMMON && raw str_eq_lit(s, nm, "__gnu_lto_slim")) { // GCC's mark for it
+            pass raw refuse(s, fs, ELF_LTO_ONLY, "compile it without -flto, or with -ffat-lto-objects");
+        }
         s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
             name: nm, version: ver, ver_default: ver_def,
             bind: bind, typ: raw elf64_st_type(st_info),
@@ -563,7 +575,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
-        has_groups: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        has_groups: false, has_packed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
         relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count
     };
     if (!(relay read_sections(s, @fs, vh))) { pass NO_FILE; }
@@ -578,6 +590,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     } else {
         if (!(relay read_symbols(s, @fs))) { pass NO_FILE; }
         if (!(relay read_groups(s, @fs))) { pass NO_FILE; }
+        if (fs.has_packed && !(raw unpack_sections(s, fp, data_off, fs.first_sec, fs.sec_count))) { pass NO_FILE; }
         if (!(relay read_relocs(s, @fs))) { pass NO_FILE; }
     }
     drop list_push(@s.files, InputFile{

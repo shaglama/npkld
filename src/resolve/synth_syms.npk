@@ -71,6 +71,18 @@ pub func:output_name = StrId(Session->:s, int64:si) never fails {
     pass s.script.out_secs[s.script.pats[s.script.homes[si]].out].name;
 };
 
+// The names of the output sections that the kept input sections go to, by StrId.
+func:note_sections = NIL(Session->:s, List<bool>->:is_section) never fails {
+    drop list_reserve(is_section, s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(is_section, false); }
+    for (int64:i in 0i64...s.input_secs.len) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        (<-is_section)[(raw output_name(s, i)).i] = true;
+    }
+    pass NIL;
+};
+
 // __start_NAME and __stop_NAME for every kept section whose name is a C
 // identifier.
 func:make_start_stop = NIL(Session->:s) never fails {
@@ -81,18 +93,28 @@ func:make_start_stop = NIL(Session->:s) never fails {
         if (!(raw is_missing(s, sid))) { continue; }
         StrId:section = raw start_stop_section(s, s.symbols[i].name);
         if (section.i <= 0i64) { continue; }
-        if (is_section.count == 0i64) {
-            // Names interned from here on aren't those of any section.
-            drop list_reserve(@is_section, s.strings.len);
-            for (int64:k in 0i64...s.strings.len) { drop list_push(@is_section, false); }
-            for (int64:k in 0i64...s.input_secs.len) {
-                InputSec->:sec = @s.input_secs[k];
-                if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
-                is_section[(raw output_name(s, k)).i] = true;
-            }
-        }
-        if (section.i >= is_section.count) { continue; }
+        if (is_section.count == 0i64) { drop note_sections(s, @is_section); }
+        if (section.i >= is_section.count) { continue; } // no section's name
         if (is_section[section.i]) { drop make_symbol(s, sid, STV_PROTECTED); }
+    }
+    pass NIL;
+};
+
+// Forget the names of sections that --gc-sections has thrown away altogether. Whatever
+// still refers to one of them gets what an undefined symbol gives.
+pub func:forget_start_stop = NIL(Session->:s) never fails {
+    List<bool>:is_section = raw list_init::<bool>(0i64);
+    for (int64:i in 0i64...s.synth_syms.count) {
+        Symbol->:g = @s.symbols[s.synth_syms[i].i - 1i64];
+        StrId:section = raw start_stop_section(s, g.name);
+        if (section.i <= 0i64 || !g.is_synth) { continue; }
+        if (is_section.count == 0i64) { drop note_sections(s, @is_section); }
+        if (section.i < is_section.count && is_section[section.i]) { continue; }
+        drop forget_definition(g);
+        g.is_synth = false;
+        g.is_exported = false;
+        if (g.visibility == STV_PROTECTED) { g.visibility = STV_DEFAULT; } // from make_start_stop
+        g.preemptible = g.visibility == STV_DEFAULT && (raw has_loader(s));
     }
     pass NIL;
 };
@@ -240,6 +262,8 @@ func:tls_spot = Spot(Session->:s, Spot:otherwise) never fails {
 func:synth_spot = Spot(Session->:s, StrId:id, Spot:start, ImageEnds:ends) never fails {
     string:n = raw str_text(s, id);
     if (raw str_eq(n, "_DYNAMIC")) { pass raw start_of_made(s, Made.Dynamic, start); }
+    // Programs look for the headers there, unless the address is 0.
+    if (raw str_eq(n, "__ehdr_start")) { pass Spot{ vaddr: s.headers_vaddr, sec: start.sec }; }
     if (raw str_eq(n, "_TLS_MODULE_BASE_")) { pass raw tls_spot(s, start); }
     if (raw str_eq(n, "_GLOBAL_OFFSET_TABLE_")) {
         pass raw start_of_made(s, Made.GotPlt, raw start_of_made(s, Made.Got, start));
@@ -262,7 +286,7 @@ func:synth_spot = Spot(Session->:s, StrId:id, Spot:start, ImageEnds:ends) never 
     if (section.i > 0i64) {
         pass raw section_edge(s, raw str_text(s, section), raw str_starts(n, "__stop_"), start);
     }
-    pass start; // __ehdr_start, __executable_start, __dso_handle
+    pass start; // __executable_start, __dso_handle
 };
 
 // Where one of these names stands as far as layout has got, for a linker script.

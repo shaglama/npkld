@@ -58,6 +58,7 @@ pub fixed uint32:SHT_PREINIT_ARRAY  = 16u32;
 pub fixed uint32:SHT_GROUP          = 17u32;
 pub fixed uint32:SHT_SYMTAB_SHNDX   = 18u32;
 pub fixed uint32:SHT_RELR           = 19u32;
+pub fixed uint32:SHT_GNU_SFRAME     = 06FFFFFF4hexu32;
 pub fixed uint32:SHT_GNU_HASH       = 06FFFFFF6hexu32;
 pub fixed uint32:SHT_GNU_VERDEF     = 06FFFFFFDhexu32;
 pub fixed uint32:SHT_GNU_VERNEED    = 06FFFFFFEhexu32;
@@ -191,11 +192,14 @@ pub fixed uint64:DF_STATIC_TLS = 010hexu64;
 pub fixed uint64:DF_1_NOW       = 01hexu64;
 pub fixed uint64:DF_1_GLOBAL    = 02hexu64;
 pub fixed uint64:DF_1_NODELETE  = 08hexu64;
+pub fixed uint64:DF_1_LOADFLTR  = 010hexu64;
 pub fixed uint64:DF_1_INITFIRST = 020hexu64;
 pub fixed uint64:DF_1_NOOPEN    = 040hexu64;
 pub fixed uint64:DF_1_ORIGIN    = 080hexu64;
 pub fixed uint64:DF_1_INTERPOSE = 0400hexu64;
 pub fixed uint64:DF_1_NODEFLIB  = 0800hexu64;
+pub fixed uint64:DF_1_NODUMP    = 01000hexu64;
+pub fixed uint64:DF_1_GLOBAUDIT = 01000000hexu64;
 pub fixed uint64:DF_1_PIE       = 08000000hexu64;
 
 // GNU symbol version flags & special indices
@@ -209,6 +213,8 @@ pub fixed uint16:VER_FLG_WEAK   = 2u16;
 pub fixed uint32:NT_GNU_ABI_TAG         = 1u32;
 pub fixed uint32:NT_GNU_BUILD_ID        = 3u32;
 pub fixed uint32:NT_GNU_PROPERTY_TYPE_0 = 5u32;
+pub fixed uint32:NT_FDO_PACKAGING_METADATA = 0CAFE1A7Ehexu32;
+pub fixed uint32:FDO_NAME               = 0004F4446hexu32; // "FDO\0"
 
 // x86-64 relocations 0..42 (doc 02 section 2.1: 27 accepted, 14 refused, 2 reserved)
 pub fixed uint32:R_X86_64_NONE            = 0u32;

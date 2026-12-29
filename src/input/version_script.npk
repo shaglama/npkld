@@ -20,6 +20,7 @@ use "../io/diag_json.npk".*;
 
 struct:VerLex = {
     int64:pos;
+    int64:start;         // of the last word
     bool:ok;             // false after an unclosed comment or string
     bool:quoted;         // the last word stood in quotes
 };
@@ -59,8 +60,9 @@ func:skip_blank = NIL(string:src, VerLex->:lx) never fails {
 func:next_word = string(string:src, VerLex->:lx) never fails {
     drop skip_blank(src, lx);
     lx.quoted = false;
-    if (!lx.ok || lx.pos >= src.len) { pass ""; }
     int64:start = lx.pos;
+    lx.start = start;
+    if (!lx.ok || start >= src.len) { pass ""; }
     if (raw is_punct(src.ptr[start])) {
         lx.pos = start + 1i64;
         pass raw str_slice_safe(src, start, start + 1i64);
@@ -166,15 +168,20 @@ pub func:glob_match = bool(string:pat, string:txt) never fails {
     pass (pi == plen && ti == tlen);
 };
 
-func:bad_script = bool(Session->:s, Place:at, string:why) never fails {
-    discard(raw diag_record(s, SCR_VER_SYNTAX, why, at));
+func:bad_script = bool(Session->:s, string:src, VerLex->:lx, Place:at, string:why) never fails {
+    int64:line = 1i64;
+    for (int64:i in 0i64...lx.start) {
+        if (src.ptr[i] == 10u8) { line = line + 1i64; }
+    }
+    string:what = string_concat(string_concat("line ", int_to_string(line)), string_concat(": ", why));
+    discard(raw diag_record(s, SCR_VER_SYNTAX, what, at));
     pass false;
 };
 
 func:expect = bool(Session->:s, string:src, VerLex->:lx, Place:at, string:mark, string:context) never fails {
     if ((raw str_eq(raw next_word(src, lx), mark)) && !lx.quoted) { pass true; }
     string:why = string_concat("expected '", string_concat(mark, string_concat("' ", context)));
-    pass raw bad_script(s, at, why);
+    pass raw bad_script(s, src, lx, at, why);
 };
 
 // Read names and patterns up to the '}' that closes the block, whose '{' has been
@@ -200,7 +207,7 @@ func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labe
                 pass false;
             }
             if (!(raw str_eq(lang, "C"))) {
-                pass raw bad_script(s, at, string_concat("unknown language: extern ", lang));
+                pass raw bad_script(s, src, lx, at, string_concat("unknown language: extern ", lang));
             }
             if (!(raw expect(s, src, lx, at, "{", "after extern \"C\""))) { pass false; }
             in_extern = true;
@@ -211,7 +218,7 @@ func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labe
             if (raw str_eq(raw next_word(src, lx), ":")) {
                 is_local = raw str_eq(w, "local");
                 if (!is_local && !(raw str_eq(w, "global"))) {
-                    pass raw bad_script(s, at, string_concat("unknown visibility label: ", w));
+                    pass raw bad_script(s, src, lx, at, string_concat("unknown visibility label: ", w));
                 }
                 continue;
             }
@@ -220,7 +227,7 @@ func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labe
         drop list_push(rules, raw name_rule(s, w, quoted, is_local, node));
         if (!(raw expect(s, src, lx, at, ";", string_concat("after ", w)))) { pass false; }
     }
-    pass raw bad_script(s, at, "unterminated version block");
+    pass raw bad_script(s, src, lx, at, "unterminated version block");
 };
 
 func:script_place = Place(Session->:s, string:path) never fails {
@@ -232,14 +239,19 @@ func:script_place = Place(Session->:s, string:path) never fails {
 // Parse a version script into Session.ver_nodes and Session.ver_rules.
 pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_path) never fails {
     Place:at = raw script_place(s, file_path);
-    VerLex:lx = VerLex{ pos: 0i64, ok: true, quoted: false };
+    VerLex:lx = VerLex{ pos: 0i64, start: 0i64, ok: true, quoted: false };
     while (true) unbounded { // every round reads a version or ends
         string:w = raw next_word(src, @lx);
-        if (!lx.ok) { pass raw bad_script(s, at, "unterminated comment or string"); }
+        if (!lx.ok) { pass raw bad_script(s, src, @lx, at, "unterminated comment or string"); }
         if (w.len == 0i64) { pass true; }
         StrId:name = NO_STR;
         if (!(raw str_eq(w, "{"))) {
             name = raw intern_str(s, w);
+            for (int64:i in 0i64...s.ver_nodes.count) {
+                if (s.ver_nodes[i].name.i == name.i) {
+                    pass raw bad_script(s, src, @lx, at, string_concat("a second declaration of version ", w));
+                }
+            }
             if (!(raw expect(s, src, @lx, at, "{", string_concat("after ", w)))) { pass false; }
         }
         int64:node = s.ver_nodes.count;
@@ -251,11 +263,11 @@ pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_p
         StrId:parent = NO_STR;
         string:after = raw next_word(src, @lx);
         if (!(raw str_eq(after, ";"))) {
-            if (after.len == 0i64) { pass raw bad_script(s, at, "expected ';' after '}'"); }
+            if (after.len == 0i64) { pass raw bad_script(s, src, @lx, at, "expected ';' after '}'"); }
             parent = raw intern_str(s, after);
             bool:known = false;
             for (int64:i in 0i64...node) { known = known || s.ver_nodes[i].name.i == parent.i; }
-            if (!known) { pass raw bad_script(s, at, string_concat("unknown parent version ", after)); }
+            if (!known) { pass raw bad_script(s, src, @lx, at, string_concat("unknown parent version ", after)); }
             if (!(raw expect(s, src, @lx, at, ";", "after the parent version"))) { pass false; }
         }
         drop list_push(@s.ver_nodes, VerNode{
@@ -269,12 +281,12 @@ pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_p
 // Parse a dynamic list, `{ name; pattern; };`, into Session.export_rules.
 pub func:parse_dynamic_list_text = bool(Session->:s, string:src, string:file_path) never fails {
     Place:at = raw script_place(s, file_path);
-    VerLex:lx = VerLex{ pos: 0i64, ok: true, quoted: false };
+    VerLex:lx = VerLex{ pos: 0i64, start: 0i64, ok: true, quoted: false };
     while (true) unbounded { // every round reads a list or ends
         string:w = raw next_word(src, @lx);
-        if (!lx.ok) { pass raw bad_script(s, at, "unterminated comment or string"); }
+        if (!lx.ok) { pass raw bad_script(s, src, @lx, at, "unterminated comment or string"); }
         if (w.len == 0i64) { pass true; }
-        if (!(raw str_eq(w, "{"))) { pass raw bad_script(s, at, "a dynamic list must start with '{'"); }
+        if (!(raw str_eq(w, "{"))) { pass raw bad_script(s, src, @lx, at, "a dynamic list must start with '{'"); }
         List<VerRule>:rules = raw list_init::<VerRule>(16i64);
         if (!(raw read_block(s, src, @lx, at, false, 0i64 - 1i64, @rules))) { pass false; }
         for (int64:i in 0i64...rules.count) { drop list_push(@s.export_rules, rules[i]); }

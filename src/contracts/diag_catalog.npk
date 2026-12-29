@@ -73,6 +73,8 @@ pub fixed int64:ELF_COMPRESSED      = ELF + 7i64;
 pub fixed int64:ELF_BAD_SYMBOL      = ELF + 8i64;
 pub fixed int64:ELF_BAD_RELOC_SEC   = ELF + 9i64;
 pub fixed int64:ELF_BAD_VERSION     = ELF + 10i64;
+pub fixed int64:ELF_LTO_ONLY        = ELF + 11i64;
+pub fixed int64:ELF_STATIC_LIBRARY  = ELF + 12i64;
 
 // Archives
 pub fixed int64:ARC_BAD_HEADER      = ARC + 1i64;
@@ -113,6 +115,7 @@ pub fixed int64:SYM_BACKREF         = SYM + 7i64;
 pub fixed int64:SYM_REQUIRE_DEF     = SYM + 8i64;
 pub fixed int64:SYM_NO_VERSION      = SYM + 9i64;
 pub fixed int64:SYM_SHLIB_UNDEFINED = SYM + 10i64;
+pub fixed int64:SYM_VERSION_NAME    = SYM + 11i64;
 
 // Relocations
 pub fixed int64:REL_UNSUPPORTED     = REL + 1i64;
@@ -179,10 +182,12 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == ELF_BAD_SHNDX)       { pass "invalid section index or SHT_SYMTAB_SHNDX"; }
     if (code == ELF_NO_SECTIONS)     { pass "ELF file has no section headers"; }
     if (code == ELF_BAD_GROUP)       { pass "invalid SHT_GROUP section"; }
-    if (code == ELF_COMPRESSED)      { pass "compressed input sections are not supported"; }
+    if (code == ELF_COMPRESSED)      { pass "a compressed section cannot be unpacked"; }
     if (code == ELF_BAD_SYMBOL)      { pass "invalid symbol table entry"; }
     if (code == ELF_BAD_RELOC_SEC)   { pass "invalid relocation section"; }
     if (code == ELF_BAD_VERSION)     { pass "invalid GNU symbol version table"; }
+    if (code == ELF_LTO_ONLY)        { pass "the file holds code for link-time optimization only, which is not supported"; }
+    if (code == ELF_STATIC_LIBRARY)  { pass "a shared library cannot be linked statically"; }
     if (code == ARC_BAD_HEADER)      { pass "invalid archive member header"; }
     if (code == ARC_NO_INDEX)        { pass "archive has object members but no symbol index"; }
     if (code == ARC_BSD_INDEX)       { pass "BSD archive index not supported; run ranlib"; }
@@ -217,6 +222,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SYM_REQUIRE_DEF)     { pass "symbol required by --require-defined is not defined"; }
     if (code == SYM_NO_VERSION)      { pass "the version script has no such version"; }
     if (code == SYM_SHLIB_UNDEFINED) { pass "undefined symbol of a shared library"; }
+    if (code == SYM_VERSION_NAME)    { pass "a version script names a symbol that isn't defined"; }
     if (code == REL_UNSUPPORTED)     { pass "refused relocation type"; }
     if (code == REL_RESERVED)        { pass "reserved relocation type"; }
     if (code == REL_TEXTREL)         { pass "dynamic relocation in non-writable section (-z text)"; }

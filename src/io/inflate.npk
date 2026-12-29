@@ -1,0 +1,410 @@
+// Unpacking zlib data (RFC 1950 and 1951), in which compilers and assemblers
+// compress debug sections unless they're asked for Zstandard.
+
+mod:inflate;
+
+use "./region.npk".*;
+
+// Packed bytes, taken from the lowest bit up.
+struct:BitSource = {
+    int64:at;        // next byte to take
+    int64:stop;      // end of the packed bytes
+    uint64:bits;     // bits taken and not used yet
+    uint64:count;    // how many there are
+};
+
+// Where unpacked bytes go.
+struct:Unpacked = {
+    int64:start;
+    int64:at;
+    int64:stop;
+};
+
+// Take bytes until there are at least 56 bits, or none are left.
+func:refill = NIL(uint8[]:b, BitSource->:r) never fails {
+    if ((r.at + 8i64) <= r.stop) {
+        // The bits of the last byte that don't fit are the same when it's taken again.
+        r.bits = r.bits | ((raw load_u64(b, r.at)) << r.count);
+        uint64:more = (63u64 - r.count) >> 3u64;
+        r.at = r.at + (more =>! int64);
+        r.count = r.count + (more * 8u64);
+        pass NIL;
+    }
+    while (r.count <= 55u64 && r.at < r.stop) decreases r.stop - r.at {
+        r.bits = r.bits | ((b[r.at] => uint64) << r.count);
+        r.at = r.at + 1i64;
+        r.count = r.count + 8u64;
+    }
+    pass NIL;
+};
+
+// The next `n` bits as a number, or -1.
+func:take = int64(BitSource->:r, uint64:n) never fails {
+    if (n > r.count) { pass 0i64 - 1i64; }
+    uint64:v = r.bits & ((1u64 << n) - 1u64);
+    r.bits = r.bits >> n;
+    r.count = r.count - n;
+    pass v =>! int64;
+};
+
+// --- codes -------------------------------------------------------------------
+//
+// A table of codes is one slice: for every value of the next QUICK_BITS bits the
+// symbol and its length (symbol * 16 + length, 0 when the code is longer), then how
+// many codes there are of each length, then the symbols in the order of their codes.
+
+fixed uint64:QUICK_BITS = 10u64;
+fixed int64:QUICK = 1024i64;
+fixed int64:SORTED = 1040i64;
+fixed int64:CODES_SIZE = 1328i64;     // 288 symbols
+
+// Make the table for symbols whose codes have the lengths `lens[from...from + n]`.
+// False when no code has these lengths.
+func:make_codes = bool(uint16[]:t, uint8[]:lens, int64:from, int64:n) never fails {
+    for (int64:i in 0i64...SORTED) { t[i] = 0u16; }
+    for (int64:i in 0i64...n) {
+        int64:at = QUICK + (lens[from + i] => int64);
+        t[at] = t[at] + 1u16;
+    }
+    int64:used = n - (t[QUICK] => int64);
+    int64:room = 1i64;
+    uint16[16]:next = [];
+    for (int64:len in 1i64...16i64) {
+        room = (room * 2i64) - (t[QUICK + len] => int64);
+        if (room < 0i64) { pass false; }
+        if (len < 15i64) { next[len + 1i64] = next[len] + t[QUICK + len]; }
+    }
+    // Codes that aren't used up are allowed only for a single symbol of one bit.
+    if (room > 0i64 && used > 1i64) { pass false; }
+    if (used == 1i64 && t[QUICK + 1i64] != 1u16) { pass false; }
+
+    for (int64:i in 0i64...n) {
+        int64:len = lens[from + i] => int64;
+        if (len == 0i64) { continue; }
+        t[SORTED + (next[len] => int64)] = i =>! uint16;
+        next[len] = next[len] + 1u16;
+    }
+
+    // Codes count up with their length; the stream has their highest bit first.
+    uint64:code = 0u64;
+    int64:k = SORTED;
+    for (int64:len in 1i64...((QUICK_BITS =>! int64) + 1i64)) {
+        uint64:bits = len =>! uint64;
+        for (int64:i in 0i64...(t[QUICK + len] => int64)) {
+            uint64:turned = 0u64;
+            for (uint64:j in 0u64...bits) { turned = (turned << 1u64) | ((code >> j) & 1u64); }
+            uint16:hit = (t[k] << 4u16) | (len =>! uint16);
+            while (turned < (QUICK =>! uint64)) decreases (QUICK =>! uint64) - turned {
+                t[turned =>! int64] = hit;
+                turned = turned + (1u64 << bits);
+            }
+            code = code + 1u64;
+            k = k + 1i64;
+        }
+        code = code << 1u64;
+    }
+    pass true;
+};
+
+// The next symbol, or -1. The bits were refilled.
+func:next_symbol = int64(BitSource->:r, uint16[]:t) never fails {
+    uint16:hit = t[(r.bits & ((1u64 << QUICK_BITS) - 1u64)) =>! int64];
+    uint64:len = (hit & 15u16) => uint64;
+    if (len > 0u64) {
+        if (len > r.count) { pass 0i64 - 1i64; }
+        r.bits = r.bits >> len;
+        r.count = r.count - len;
+        pass (hit >> 4u16) => int64;
+    }
+    int64:code = 0i64;
+    int64:first = 0i64;    // the first code of this length
+    int64:before = 0i64;   // symbols with shorter codes
+    for (int64:n in 1i64...16i64) {
+        code = (code * 2i64) + (((r.bits >> ((n - 1i64) =>! uint64)) & 1u64) =>! int64);
+        int64:here = t[QUICK + n] => int64;
+        if ((code - first) < here) {
+            uint64:used = n =>! uint64;
+            if (used > r.count) { pass 0i64 - 1i64; }
+            r.bits = r.bits >> used;
+            r.count = r.count - used;
+            pass t[SORTED + before + (code - first)] => int64;
+        }
+        before = before + here;
+        first = (first + here) * 2i64;
+    }
+    pass 0i64 - 1i64;
+};
+
+// --- blocks ------------------------------------------------------------------
+
+fixed uint16[29]:LENGTH_BASE = [
+    3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16, 11u16, 13u16, 15u16, 17u16, 19u16, 23u16, 27u16,
+    31u16, 35u16, 43u16, 51u16, 59u16, 67u16, 83u16, 99u16, 115u16, 131u16, 163u16, 195u16, 227u16, 258u16
+];
+fixed uint8[29]:LENGTH_BITS = [
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 2u8,
+    2u8, 3u8, 3u8, 3u8, 3u8, 4u8, 4u8, 4u8, 4u8, 5u8, 5u8, 5u8, 5u8, 0u8
+];
+fixed uint16[30]:BACK_BASE = [
+    1u16, 2u16, 3u16, 4u16, 5u16, 7u16, 9u16, 13u16, 17u16, 25u16, 33u16, 49u16, 65u16, 97u16, 129u16,
+    193u16, 257u16, 385u16, 513u16, 769u16, 1025u16, 1537u16, 2049u16, 3073u16, 4097u16, 6145u16,
+    8193u16, 12289u16, 16385u16, 24577u16
+];
+fixed uint8[30]:BACK_BITS = [
+    0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8, 4u8, 4u8, 5u8, 5u8, 6u8,
+    6u8, 7u8, 7u8, 8u8, 8u8, 9u8, 9u8, 10u8, 10u8, 11u8, 11u8, 12u8, 12u8, 13u8, 13u8
+];
+// In which order a block gives the lengths of the codes for its lengths.
+fixed uint8[19]:LENGTHS_ORDER = [
+    16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8, 11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8
+];
+
+func:stored_block = bool(uint8[]:b, BitSource->:r, Unpacked->:o) never fails {
+    // It begins at a byte. Whole bytes that were taken already go back.
+    r.at = r.at - ((r.count / 8u64) =>! int64);
+    r.bits = 0u64;
+    r.count = 0u64;
+    if ((r.stop - r.at) < 4i64) { pass false; }
+    int64:n = (raw load_u16(b, r.at)) => int64;
+    int64:inverse = (raw load_u16(b, r.at + 2i64)) => int64;
+    r.at = r.at + 4i64;
+    if ((n + inverse) != 65535i64 || n > (r.stop - r.at) || n > (o.stop - o.at)) { pass false; }
+    drop bytes_copy_in(b, o.at, r.at, n);
+    r.at = r.at + n;
+    o.at = o.at + n;
+    pass true;
+};
+
+// Unpack for as long as it goes without a second look: short codes only, and neither
+// end near. Whatever else comes up is left for coded_block().
+func:quick_codes = NIL(uint8[]:b, BitSource->:r, Unpacked->:o, uint16[]:symbols, uint16[]:backs) never fails {
+    uint64:mask = (1u64 << QUICK_BITS) - 1u64;
+    int64:at = r.at;
+    int64:out = o.at;
+    uint64:bits = r.bits;
+    uint64:count = r.count;
+    int64:last_load = r.stop - 8i64;
+    int64:last_out = o.stop - 272i64;    // two literals or 258 bytes, in whole words
+    while (at <= last_load && out <= last_out) unbounded {
+        // As in refill(). Each round needs 38 bits at most, or 20 for two literals.
+        bits = bits | ((raw load_u64(b, at)) << count);
+        uint64:more = (63u64 - count) >> 3u64;
+        at = at + (more =>! int64);
+        count = count + (more * 8u64);
+
+        uint16:hit = symbols[(bits & mask) =>! int64];
+        uint64:len = (hit & 15u16) => uint64;
+        if (len > 0u64 && hit < 4096u16) {
+            b[out] = (hit >> 4u16) =>! uint8;
+            out = out + 1i64;
+            bits = bits >> len;
+            count = count - len;
+            hit = symbols[(bits & mask) =>! int64];
+            len = (hit & 15u16) => uint64;
+            if (len > 0u64 && hit < 4096u16) {
+                b[out] = (hit >> 4u16) =>! uint8;
+                out = out + 1i64;
+                bits = bits >> len;
+                count = count - len;
+                continue;
+            }
+        }
+        int64:li = ((hit >> 4u16) => int64) - 257i64;
+        if (len == 0u64 || li < 0i64 || li >= 29i64) { break; }
+        uint64:ahead = bits >> len;
+        uint64:used = len + (LENGTH_BITS[li] => uint64);
+        int64:n = (LENGTH_BASE[li] => int64) + ((ahead & ((1u64 << (LENGTH_BITS[li] => uint64)) - 1u64)) =>! int64);
+        ahead = ahead >> (LENGTH_BITS[li] => uint64);
+        hit = backs[(ahead & mask) =>! int64];
+        len = (hit & 15u16) => uint64;
+        int64:bi = (hit >> 4u16) => int64;
+        if (len == 0u64 || bi >= 30i64) { break; }
+        ahead = ahead >> len;
+        uint64:wide = BACK_BITS[bi] => uint64;
+        int64:back = (BACK_BASE[bi] => int64) + ((ahead & ((1u64 << wide) - 1u64)) =>! int64);
+        if (back > (out - o.start)) { break; }
+        used = used + len + wide;
+        bits = bits >> used;
+        count = count - used;
+        drop bytes_copy_words_in(b, out, out - back, n);
+        out = out + n;
+    }
+    r.at = at;
+    r.bits = bits;
+    r.count = count;
+    o.at = out;
+    pass NIL;
+};
+
+func:coded_block = bool(uint8[]:b, BitSource->:r, Unpacked->:o, uint16[]:symbols, uint16[]:backs) never fails {
+    while (true) unbounded {
+        drop quick_codes(b, r, o, symbols, backs);
+        drop refill(b, r);
+        int64:sym = raw next_symbol(r, symbols);
+        if (sym < 256i64) {
+            if (sym < 0i64 || o.at >= o.stop) { pass false; }
+            b[o.at] = sym =>! uint8;
+            o.at = o.at + 1i64;
+            continue;
+        }
+        if (sym == 256i64) { pass true; }
+        // At most 48 bits for one of these, so no refill in between.
+        int64:li = sym - 257i64;
+        if (li >= 29i64) { pass false; }
+        int64:more = raw take(r, LENGTH_BITS[li] => uint64);
+        int64:bi = raw next_symbol(r, backs);
+        if (more < 0i64 || bi < 0i64 || bi >= 30i64) { pass false; }
+        int64:further = raw take(r, BACK_BITS[bi] => uint64);
+        if (further < 0i64) { pass false; }
+        int64:n = (LENGTH_BASE[li] => int64) + more;
+        int64:back = (BACK_BASE[bi] => int64) + further;
+        if (back > (o.at - o.start) || n > (o.stop - o.at)) { pass false; }
+        drop bytes_copy_in(b, o.at, o.at - back, n);
+        o.at = o.at + n;
+    }
+    pass false;
+};
+
+// Read the codes of a block that brings its own.
+func:read_codes = bool(uint8[]:b, BitSource->:r, uint16[]:symbols, uint16[]:backs) never fails {
+    drop refill(b, r);
+    int64:n_symbols = raw take(r, 5u64);
+    int64:n_backs = raw take(r, 5u64);
+    int64:n_lengths = raw take(r, 4u64);
+    if (n_symbols < 0i64 || n_backs < 0i64 || n_lengths < 0i64) { pass false; }
+    n_symbols = n_symbols + 257i64;
+    n_backs = n_backs + 1i64;
+    if (n_symbols > 286i64 || n_backs > 30i64) { pass false; }
+
+    uint8[320]:lens = [];
+    for (int64:i in 0i64...(n_lengths + 4i64)) {
+        drop refill(b, r);
+        int64:len = raw take(r, 3u64);
+        if (len < 0i64) { pass false; }
+        lens[LENGTHS_ORDER[i] => int64] = len =>! uint8;
+    }
+    if (!(raw make_codes(symbols, lens[0i64...320i64], 0i64, 19i64))) { pass false; }
+
+    int64:wanted = n_symbols + n_backs;
+    uint8[320]:own = [];
+    int64:k = 0i64;
+    while (k < wanted) unbounded {
+        drop refill(b, r);
+        int64:sym = raw next_symbol(r, symbols);
+        if (sym < 0i64) { pass false; }
+        if (sym < 16i64) {
+            own[k] = sym =>! uint8;
+            k = k + 1i64;
+            continue;
+        }
+        uint8:len = 0u8;
+        int64:n = 0i64;
+        if (sym == 16i64) {
+            if (k == 0i64) { pass false; }
+            len = own[k - 1i64];
+            n = raw take(r, 2u64);
+        }
+        else if (sym == 17i64) { n = raw take(r, 3u64); }
+        else { n = raw take(r, 7u64); }
+        if (n < 0i64) { pass false; }
+        n = n + (is (sym == 18i64) : 11i64 : 3i64);
+        if (n > (wanted - k)) { pass false; }
+        for (int64:j in 0i64...n) { own[k + j] = len; }
+        k = k + n;
+    }
+    if (own[256i64] == 0u8) { pass false; } // nothing would end the block
+    pass (raw make_codes(symbols, own[0i64...320i64], 0i64, n_symbols)) &&
+         (raw make_codes(backs, own[0i64...320i64], n_symbols, n_backs));
+};
+
+// The codes of a block that brings none.
+func:usual_codes = NIL(uint16[]:symbols, uint16[]:backs) never fails {
+    uint8[320]:lens = [];
+    for (int64:i in 0i64...288i64) {
+        uint8:len = 8u8;
+        if (i >= 144i64 && i < 256i64) { len = 9u8; }
+        else if (i >= 256i64 && i < 280i64) { len = 7u8; }
+        lens[i] = len;
+    }
+    for (int64:i in 288i64...320i64) { lens[i] = 5u8; }
+    discard(raw make_codes(symbols, lens[0i64...320i64], 0i64, 288i64));
+    discard(raw make_codes(backs, lens[0i64...320i64], 288i64, 32i64));
+    pass NIL;
+};
+
+fixed uint64:EVEN_BYTES = 000FF00FF00FF00FFhexu64;
+fixed uint64:EACH_ONCE = 00001000100010001hexu64;
+fixed uint64:EVEN_WEIGHTS = 00008000600040002hexu64;
+fixed uint64:ODD_WEIGHTS = 00007000500030001hexu64;
+
+// The sum of all bytes, and the sum of all sums on the way there.
+func:adler32 = uint32(uint8[]:b, int64:from, int64:n) never fails {
+    uint64:sum = 1u64;
+    uint64:sums = 0u64;
+    int64:k = 0i64;
+    // Eight bytes at a time: the first of them is in 8 of the next 8 sums, the last in 1.
+    while ((n - k) >= 8i64) decreases n - k {
+        int64:part = (n - k) / 8i64;
+        if (part > 8192i64) { part = 8192i64; }
+        for (int64:i in 0i64...part) {
+            uint64:w = raw load_u64(b, from + k + (i * 8i64));
+            uint64:even = w & EVEN_BYTES;
+            uint64:odd = (w >> 8u64) & EVEN_BYTES;
+            sums = sums + (sum * 8u64) + ((even *% EVEN_WEIGHTS) >> 48u64) + ((odd *% ODD_WEIGHTS) >> 48u64);
+            sum = sum + (((even + odd) *% EACH_ONCE) >> 48u64);
+        }
+        sum = sum % 65521u64;
+        sums = sums % 65521u64;
+        k = k + (part * 8i64);
+    }
+    while (k < n) decreases n - k {
+        sum = sum + (b[from + k] => uint64);
+        sums = sums + sum;
+        k = k + 1i64;
+    }
+    sum = sum % 65521u64;
+    sums = sums % 65521u64;
+    pass ((sums << 16u64) | sum) =>! uint32;
+};
+
+// Unpack the `n` bytes at `from` into the `size` bytes at `to`. False when they're
+// damaged, or don't make up `size` bytes.
+pub func:inflate = bool(uint8[]:b, int64:from, int64:n, int64:to, int64:size) never fails {
+    if (n < 6i64) { pass false; }
+    int64:method = b[from] => int64;
+    int64:flags = b[from + 1i64] => int64;
+    // Deflate, a window of up to 32 KiB, no dictionary.
+    if ((method % 16i64) != 8i64 || method >= 128i64 || (((method * 256i64) + flags) % 31i64) != 0i64 ||
+        (flags & 32i64) != 0i64) {
+        pass false;
+    }
+    BitSource:r = BitSource{ at: from + 2i64, stop: from + n, bits: 0u64, count: 0u64 };
+    Unpacked:o = Unpacked{ start: to, at: to, stop: to + size };
+    uint16[1328]:symbols = [];
+    uint16[1328]:backs = [];
+    bool:last = false;
+    while (!last) unbounded {
+        drop refill(b, @r);
+        int64:head = raw take(@r, 3u64);
+        if (head < 0i64) { pass false; }
+        last = (head % 2i64) == 1i64;
+        int64:kind = head / 2i64;
+        if (kind == 0i64) {
+            if (!(raw stored_block(b, @r, @o))) { pass false; }
+            continue;
+        }
+        if (kind == 1i64) { drop usual_codes(symbols[0i64...CODES_SIZE], backs[0i64...CODES_SIZE]); }
+        else if (kind == 3i64 || !(raw read_codes(b, @r, symbols[0i64...CODES_SIZE], backs[0i64...CODES_SIZE]))) {
+            pass false;
+        }
+        if (!(raw coded_block(b, @r, @o, symbols[0i64...CODES_SIZE], backs[0i64...CODES_SIZE]))) { pass false; }
+    }
+    int64:tail = r.at - ((r.count / 8u64) =>! int64);
+    if (o.at != o.stop || (r.stop - tail) < 4i64) { pass false; }
+    uint32:sum = raw adler32(b, to, size);
+    for (int64:i in 0i64...4i64) {
+        uint32:one = (sum >> ((24i64 - (8i64 * i)) =>! uint32)) & 255u32;
+        if ((b[tail + i] => uint32) != one) { pass false; }
+    }
+    pass true;
+};

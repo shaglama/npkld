@@ -3,8 +3,10 @@
 
 Every damaged input runs with bounded time and output size:
   - exit 1 MUST emit an NPKLD-* diagnostic on stderr
-  - exit 0 is allowed ONLY if elf_audit.py passes on the output
-  - exit 2, 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
+  - exit 0 is allowed ONLY if elf_audit.py passes on the output (a linker script may
+    ask for anything, so what it lays out isn't audited)
+  - exit 2 is allowed ONLY when the output is over the limit, 256 MiB
+  - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 """
 
 import argparse
@@ -12,6 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 import os
 import pathlib
 import random
+import resource
 import struct
 import subprocess
 import sys
@@ -24,6 +27,58 @@ CC = os.path.join(LLVM_BIN, "clang")
 
 sys.path.insert(0, str(ROOT / "tests"))
 import elf_audit
+
+
+# Something of everything that an object can ask of a linker.
+RICH_OBJECT = r"""
+__thread int counted = 5;
+static __thread int zeros[3];
+int common[4];
+extern int absent(void) __attribute__((weak));
+static int chosen(void) { return 1; }
+static void *choose(void) { return chosen; }
+int picked(void) __attribute__((ifunc("choose")));
+const char *const names[] = {"one", "two", "the other one"};
+static int table[] = {1, 2, 3};
+int *const inside = &table[1];
+__attribute__((constructor)) static void begin(void) { counted++; }
+__attribute__((section("marks"), used)) static int mark = 7;
+extern int __start_marks[], __stop_marks[];
+int work(int n) {
+    int (*call)(void) = picked;
+    if (absent) n += absent();
+    zeros[n & 1] = common[n & 3] + *inside;
+    return call() + counted + zeros[0] + names[n & 1][0] + (int)(__stop_marks - __start_marks);
+}
+void _start(void) { work(1); for (;;) __asm__("hlt"); }
+__asm__(".section .text.shared,\"axG\",@progbits,shared,comdat\n.weak shared\nshared: .cfi_startproc\nret\n.cfi_endproc\n"
+        ".section .data.rel.ro,\"aw\",@progbits\n.quad shared, common + 4\n.text\n"
+        ".globl versioned\nversioned: ret\n.symver versioned, versioned@@V1\n");
+"""
+
+# And of what a linker script can say.
+RICH_SCRIPT = """
+ENTRY(_start) SEARCH_DIR(.) EXTERN(work)
+MEMORY { rom (rx) : ORIGIN = 0x10000, LENGTH = 64K  ram (rw!x) : ORIGIN = 0x200000, LENGTH = 1M }
+PHDRS { text PT_LOAD FILEHDR PHDRS FLAGS(5); data PT_LOAD; tls PT_TLS; }
+base = DEFINED(base) ? base : 1 << 4 | 3;
+SECTIONS {
+  . = ORIGIN(rom) + SIZEOF_HEADERS;
+  .text : ALIGN(16) { *(.text .text.*) KEEP(*(.init)) . = ALIGN(8); etext = .; } >rom :text =0x90909090
+  .rodata : { *(EXCLUDE_FILE(*crt*.o) .rodata* SORT_BY_ALIGNMENT(SORT_BY_NAME(.rodata.*))) } >rom
+  .eh_frame : { KEEP(*(.eh_frame)) }
+  .tdata : { *(.tdata .tdata.*) } >ram AT>rom :data :tls
+  .tbss : { *(.tbss) }
+  .data BLOCK(0x100) : SUBALIGN(8) {
+    begin = .; *(.data SORT(.data.*) .got .got.plt .init_array) BYTE(1) LONG(2 + 3 * 4) QUAD(ADDR(.text))
+    . += 0x10; FILL(0xDEAD) end = ABSOLUTE(.);
+  } >ram AT>rom :data
+  .bss (NOLOAD) : { *(.bss .bss.*) *(COMMON) } >ram
+  PROVIDE(finish = MAX(., LOADADDR(.data) + SIZEOF(.data)));
+  ASSERT(SIZEOF(.text) < LENGTH(rom), "too big")
+  /DISCARD/ : { *(.comment .note.*) }
+}
+"""
 
 
 def build_seed_corpus(cdir: pathlib.Path) -> tuple:
@@ -43,6 +98,14 @@ _start:
 ''')
     subprocess.run([CC, "-c", str(cdir / "ok.s"), "-o", str(cdir / "ok.o")], check=True)
     ok_obj = (cdir / "ok.o").read_bytes()
+
+    # The same with debug information, compressed in both ways. No name of a directory
+    # may get into it, or the damaged inputs would be others each time.
+    packed_objs = []
+    for method in ("zlib", "zstd"):
+        subprocess.run([CC, "-c", "-g", f"-gz={method}", "-fdebug-compilation-dir=.", "ok.s", "-o", f"{method}.o"],
+                       cwd=cdir, check=True)
+        packed_objs.append((cdir / f"{method}.o").read_bytes())
 
     # Valid archive seed
     subprocess.run([os.path.join(LLVM_BIN, "llvm-ar"), "rcs", str(cdir / "ok.a"), str(cdir / "ok.o")], check=True)
@@ -131,12 +194,19 @@ _start:
     self_scr.write_text(f"INPUT ( {self_scr} )\n")
     directed.append(("script_self_cycle", None, [str(self_scr)]))
 
-    seeds = [ok_obj, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    (cdir / "rich.c").write_text(RICH_OBJECT)
+    subprocess.run([CC, "-c", "-O1", "-fPIC", "-fcommon", "rich.c", "-o", "rich.o"], cwd=cdir, check=True)
+    rich_obj = (cdir / "rich.o").read_bytes()
+    scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
+
+    seeds = [ok_obj, *packed_objs, rich_obj, *scripts, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
     return directed, seeds
 
 
 def run_worker(args_tuple):
-    worker_id, start_i, count, seeds, work_base = args_tuple
+    worker_id, start_i, count, seeds, work_base, corpus = args_tuple
+    limit = 256 << 20
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     rng = random.Random(0xA7250000 + worker_id)
     wdir = pathlib.Path(work_base) / f"w_{worker_id}"
     wdir.mkdir(parents=True, exist_ok=True)
@@ -183,9 +253,13 @@ def run_worker(args_tuple):
             base = bytearray(base[:cut1] + other[cut2:])
 
         in_path.write_bytes(base)
+        # -static doesn't look into shared libraries.
+        static = ["-static"] if rng.random() < 0.5 else []
         try:
-            r = subprocess.run([NPKLD, "-static", "-o", str(out_path), str(in_path)],
-                               capture_output=True, timeout=10)
+            # Scripts find other files from the corpus. A file that gets too long is an
+            # error and not a signal, as in Python itself.
+            r = subprocess.run([NPKLD, *static, "-o", str(out_path), str(in_path)], cwd=corpus,
+                               capture_output=True, timeout=10, restore_signals=False)
         except subprocess.TimeoutExpired:
             failures.append((start_i + k, "TIMEOUT", base[:64].hex()))
             continue
@@ -195,11 +269,18 @@ def run_worker(args_tuple):
                 failures.append((start_i + k, f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}", base[:64].hex()))
             else:
                 ok_exit1 += 1
+        elif r.returncode == 2 and b"NPKLD-OUT-001" in r.stderr:
+            ok_exit1 += 1
+        elif r.returncode == 0 and base[:7] not in (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>"):
+            ok_exit0 += 1
         elif r.returncode == 0:
             # Exit 0 allowed ONLY if elf_audit.py passes!
             try:
-                rep = elf_audit.audit_elf(str(out_path), "StaticExec", ["-static"], [])
+                dynamic = elf_audit.ElfFile(out_path.read_bytes(), "").section_by_name(".dynamic")
+                rep = elf_audit.audit_elf(str(out_path), "DynamicExec" if dynamic else "StaticExec", static, [])
                 bad = [c for c in rep["checks"] if c["result"] == "Failed"]
+                if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
+                    bad = [c for c in bad if c["name"] != "UnwindTable"]
                 if bad:
                     failures.append((start_i + k, f"exit 0 failed audit: {bad}", base[:64].hex()))
                 else:
@@ -250,7 +331,7 @@ def main():
         off = 0
         for wi in range(args.workers):
             c = per + (1 if wi < rem else 0)
-            tasks.append((wi, off, c, seeds, str(wdir)))
+            tasks.append((wi, off, c, seeds, str(wdir), str(cdir)))
             off += c
 
         tot_e1 = 0

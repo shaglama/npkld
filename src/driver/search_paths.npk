@@ -110,10 +110,16 @@ func:library_in = string(string:dir, string:name, bool:is_exact_file, bool:stati
     pass "";
 };
 
+// Whether shared libraries are ruled out: behind -Bstatic and -static, and for a flat
+// image, which no loader reads.
+pub func:only_static = bool(Session->:s, bool:bstatic) never fails {
+    pass bstatic || s.opts.mode == LinkMode.FlatBinary;
+};
+
 // The path of -lNAME, or of -l:FILE: in the -L directories first, in their order, then in
 // the usual ones unless -nostdlib is given. Returns "" if there is none.
 pub func:resolve_library = string(Session->:s, string:name, bool:is_exact_file, bool:bstatic) never fails {
-    bool:static_only = bstatic || s.opts.mode == LinkMode.StaticExec || s.opts.mode == LinkMode.StaticPie;
+    bool:static_only = raw only_static(s, bstatic);
     for (int64:i in 0i64...s.opts.lib_paths.count) {
         string:dir = raw expand_sysroot(s, s.opts.lib_paths[i]);
         string:path = raw library_in(dir, name, is_exact_file, static_only);

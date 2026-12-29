@@ -142,6 +142,19 @@ def sections_go_where_the_script_says(t):
 
 
 @case
+def several_scripts_count_as_one(t):
+    """-T may be given several times, for instance for the memory and for the sections."""
+    a = t.obj("a.s", ".globl _start\n_start: ret\n" + bytes_in(".rodata", [1, 2, 3]))
+    t.file("memory.ld", "MEMORY { ROM : ORIGIN = 0x100000, LENGTH = 1M }\nfirst = 1;")
+    t.file("text.ld", "SECTIONS { .text : { *(.text) } > ROM }\nsecond = first + 1;")
+    t.file("rest.ld", "SECTIONS { .rodata : { *(.rodata) } > ROM }")
+    elf = t.elf(t.ld("p", a, "-Tmemory.ld", "-T", "text.ld", "--script=rest.ld"))
+    text, constants = elf.section(".text"), elf.section(".rodata")
+    expect((text["sh_addr"], constants["sh_addr"] - text["sh_addr"] - text["sh_size"] < 16), (0x100000, True), "addresses")
+    expect([elf.sym(n)["value"] for n in ("first", "second")], [1, 2], "symbols")
+
+
+@case
 def symbols_mark_places(t):
     """Assignments inside and between output sections give the address at that point."""
     a = t.obj("a.s", RET + bytes_in(".data", [1] * 6, RW) + section(".bss", " .zero 10", BSS))
@@ -680,6 +693,29 @@ def headers_need_room(t):
     elf = t.elf(t.ld("p", a, script(t, text.format("0x10000"))))
     first = elf.segments(PT_LOAD)[0]
     expect((first["p_vaddr"], first["p_offset"] % 0x1000 == 0 and first["p_offset"] > 0), (0x10000, True), "load without")
+
+
+@case
+def start_of_the_headers(t):
+    """__ehdr_start is 0 if the headers aren't loaded, so that programs don't take something else for them."""
+    a = t.obj("a.s", RET + ".weak __ehdr_start\n.hidden __ehdr_start\n" + section(".rodata", " .quad __ehdr_start"))
+    for start, wanted in (("0x10000 + SIZEOF_HEADERS", 0x10000), ("0x10000", 0)):
+        elf = t.elf(t.ld("p", a, script(t, f"SECTIONS {{ . = {start}; .text : {{ *(.text) }} .rodata : {{ *(.rodata) }} }}")))
+        expect(int.from_bytes(elf.content(".rodata"), "little"), wanted, f"__ehdr_start with the code at {start}")
+
+
+@case(differs={"lld": "lists the loads in the order of their sections"})
+def loads_ascend(t):
+    """The loads are sorted by address, as ELF wants them, even if the sections of the script aren't."""
+    a = t.obj("a.s", RET + bytes_in(".data", [2], RW) + bytes_in(".rodata", [3]))
+    elf = t.elf(t.ld("p", a, script(t, """
+        SECTIONS { .text 0x30000 : { *(.text) } .data 0x20000 : { *(.data) } .rodata 0x10000 : { *(.rodata) } }""")))
+    expect([p[0] for p in loads(elf) if p[0] % 0x10000 == 0], [0x10000, 0x20000, 0x30000], "addresses of the loads")
+    data = (t.dir / "p").read_bytes()
+    for ph in elf.segments(PT_LOAD):
+        name = {0x10000: ".rodata", 0x20000: ".data", 0x30000: ".text"}.get(ph["p_vaddr"])
+        if name:
+            expect(data[ph["p_offset"]:ph["p_offset"] + ph["p_filesz"]], elf.content(name), f"load of {name}")
 
 
 @case

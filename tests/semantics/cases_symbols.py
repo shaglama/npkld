@@ -428,6 +428,23 @@ def start_stop_names_mark_a_section(t):
     expect(t.run(t.link("q", a, b, "-Wl,--gc-sections", *keep)).rc, 7, "exit code")
 
 
+@case(differs={"bfd": "keeps the sections for weak references all the same"})
+def start_stop_names_of_collected_sections(t):
+    """With -z start-stop-gc __start_NAME keeps nothing, and it's undefined if the sections are gone."""
+    text = """
+        __attribute__((section("nums"), used)) static int one = 1;
+        extern int __start_nums[] WEAK, __stop_nums[] WEAK;
+        int NAME(void){ return (__start_nums != 0) + (__stop_nums != 0) + (__stop_nums - __start_nums); }"""
+    gc = "-Wl,--gc-sections,-z,start-stop-gc"
+    a = t.obj("a.c", text, "-DWEAK=__attribute__((weak))", "-DNAME=main", "-fno-builtin")
+    b = t.obj("b.c", text, "-DWEAK=", "-DNAME=main")
+    t.refused(t.cc_link("p", b, gc), "NPKLD-SYM-002", "__start_nums")
+    c = t.obj("c.c", text + " int main(void){ return 0; }", "-DWEAK=", "-DNAME=unused", "-ffunction-sections")
+    expect([y["name"] for y in t.elf(t.link("p", c, gc)).symbols() if "nums" in y["name"]], [], "names nobody uses")
+    for kind in ("-no-pie", "-pie", "-static"):
+        expect(t.run(t.link("p", a, gc, kind)).rc, 0, f"exit code with {kind}")
+
+
 @case
 def interposed_data_is_shared(t):
     """A library's variable that the program defines too is the program's."""

@@ -22,6 +22,7 @@ use "./gnu_hash.npk".*;
 use "./eh_frame_hdr.npk".*;
 use "./made_secs.npk".*;
 use "./property_note.npk".*;
+use "./package_note.npk".*;
 use "./sec_group.npk".*;
 use "../emit/build_id.npk".*;
 
@@ -398,6 +399,7 @@ pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
     if (s.opts.mode != LinkMode.FlatBinary) {
         drop set_made_size(s, Made.Property, raw property_note_size(s));
         drop set_made_size(s, Made.BuildId, raw build_id_size(s));
+        drop set_made_size(s, Made.PackageNote, raw package_note_size(s));
     }
     if (!s.dyn_tbls.active) { pass NIL; }
 

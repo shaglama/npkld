@@ -20,6 +20,7 @@ pub enum:Made = {
     Interp;
     Property;
     BuildId;
+    PackageNote;
     Hash;
     GnuHash;
     DynSym;
@@ -66,6 +67,7 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".interp",            SHT_PROGBITS,    0u64, 1u64,  0u64);
     drop add_made(s, ".note.gnu.property", SHT_NOTE,        0u64, 8u64,  0u64);
     drop add_made(s, ".note.gnu.build-id", SHT_NOTE,        0u64, 4u64,  0u64);
+    drop add_made(s, ".note.package",      SHT_NOTE,        0u64, 4u64,  0u64);
     drop add_made(s, ".hash",              SHT_HASH,        0u64, 8u64,  4u64);
     drop add_made(s, ".gnu.hash",          SHT_GNU_HASH,    0u64, 8u64,  0u64);
     drop add_made(s, ".dynsym",            SHT_DYNSYM,      0u64, 8u64,  ELF64_SYM_SIZE);

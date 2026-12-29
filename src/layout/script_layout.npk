@@ -26,6 +26,7 @@ use "./segments.npk".*;
 
 fixed int64:NONE = -1i64;
 fixed int64:ROUNDS_MAX = 16i64;
+fixed uint64:FIRST_MAPPED = 010000hexu64; // Linux maps nothing below, unless it's told to
 
 // What placing one output section leaves for the next.
 #[derive(Copy)]
@@ -369,26 +370,75 @@ func:place_load = uint64(Session->:s, Load->:ld, uint64:at) never fails {
     pass file_stop;
 };
 
-// Whether the headers of the file can go in front of the first section, in the page
-// that it begins in. Then the first load has them.
-func:take_headers = bool(Session->:s, List<Load>->:loads) never fails {
-    s.base_vaddr = 0u64;
-    if (loads.count == 0i64) { pass false; }
-    uint64:lowest = (<-loads)[0i64].vaddr;
+// Sort the loads by address, as the program headers have to be. The sections of a
+// script may go down again.
+func:sort_loads = NIL(List<Load>->:loads) never fails {
+    bool:sorted = true;
     for (int64:k in 1i64...loads.count) {
-        if ((<-loads)[k].vaddr < lowest) { lowest = (<-loads)[k].vaddr; }
+        if ((<-loads)[k].vaddr < (<-loads)[k - 1i64].vaddr) { sorted = false; }
     }
-    s.base_vaddr = lowest;
-    Load:ld = (<-loads)[0i64];
+    if (sorted) { pass NIL; }
+    List<Load>:mixed = raw list_init::<Load>(loads.count);
+    List<SortItem>:order = raw list_init::<SortItem>(loads.count);
+    for (int64:k in 0i64...loads.count) {
+        Load:ld = (<-loads)[k];
+        drop list_push(@mixed, ld);
+        drop list_push(@order, SortItem{ key: ld.vaddr, val: k });
+    }
+    drop sort_items(@order);
+    for (int64:k in 0i64...order.count) { (<-loads)[k] = mixed[order[k].val]; }
+    pass NIL;
+};
+
+func:load_stop = uint64(Session->:s, Load:ld) never fails {
+    uint64:stop = ld.vaddr;
+    for (int64:i in ld.first...ld.stop) {
+        OutSec->:os = @s.out_secs[i];
+        if (os.size > 0u64 && !(raw is_tls_nobits(os))) { stop = os.vaddr +% os.size; }
+    }
+    pass stop;
+};
+
+// Whether the headers of the file fit in front of load number `k`, in the page that
+// it begins in. Then the load begins with them.
+func:take_headers = bool(Session->:s, List<Load>->:loads, int64:k) never fails {
+    Load:ld = (<-loads)[k];
     uint64:page = raw page_size(s);
-    uint64:skip = lowest & (page - 1u64);
-    if (ld.vaddr != lowest || (raw headers_size(s)) > skip) { pass false; }
-    ld.vaddr = lowest - skip;
+    uint64:skip = ld.vaddr & (page - 1u64);
+    if ((raw headers_size(s)) > skip) { pass false; }
+    if (k > 0i64 && (raw load_stop(s, (<-loads)[k - 1i64])) > (ld.vaddr - skip)) { pass false; }
+    ld.vaddr = ld.vaddr - skip;
     ld.paddr = ld.paddr -% skip;
     if ((ld.vaddr & (ld.align - 1u64)) != 0u64) { ld.align = page; }
-    (<-loads)[0i64] = ld;
-    s.base_vaddr = ld.vaddr;
+    (<-loads)[k] = ld;
     pass true;
+};
+
+// Find room in memory for the headers of the file. Returns the number of the load that
+// has them, or NONE.
+//
+// They go in front of the lowest section. A script has to leave the room for them; for
+// the built-in one there is a page more if need be, because C libraries look for the
+// headers. Only where Linux wouldn't map that page, they go to the first load that has
+// room.
+func:place_headers = int64(Session->:s, List<Load>->:loads) never fails {
+    s.base_vaddr = 0u64;
+    if (loads.count == 0i64) { pass NONE; }
+    s.base_vaddr = (<-loads)[0i64].vaddr;
+    if (raw take_headers(s, loads, 0i64)) { pass 0i64; }
+    if (!s.script.built_in || s.opts.nmagic) { pass NONE; }
+    uint64:start = (s.base_vaddr -% (raw headers_size(s))) & (~((raw page_size(s)) - 1u64));
+    if (start < s.base_vaddr && start >= FIRST_MAPPED) {
+        Load:own = raw new_load(0i64, PF_R, raw page_size(s));
+        own.vaddr = start;
+        own.paddr = start;
+        drop list_insert(loads, 0i64, own);
+        pass 0i64;
+    }
+    for (int64:k in 1i64...loads.count) {
+        if (raw take_headers(s, loads, k)) { pass k; }
+    }
+    pass NONE;
 };
 
 // What DATA_SEGMENT_RELRO_END protects: the pages up to there.
@@ -417,9 +467,22 @@ func:lay_out_file = uint64(Session->:s, Eval->:ev) never fails {
     if (s.opts.mode == LinkMode.FlatBinary) { pass 0u64; }
     if (s.script.phdrs.count > 0i64) { pass raw follow_phdrs(s, ev); }
     List<Load>:loads = raw divide_loads(s);
-    bool:headers = raw take_headers(s, @loads);
-    uint64:stop = is (headers) : 0u64 : (raw headers_size(s));
+    drop sort_loads(@loads);
+    int64:headers = raw place_headers(s, @loads);
+    uint64:stop = raw headers_size(s);
+    s.headers_vaddr = 0u64;
+    if (headers != NONE) {
+        Load:ld = loads[headers];
+        uint64:contents = raw place_load(s, @ld, 0u64);
+        if (contents > stop) { stop = contents; }
+        ld.file_size = stop;
+        if (ld.mem_size < stop) { ld.mem_size = stop; }
+        loads[headers] = ld;
+        s.base_vaddr = ld.vaddr;
+        s.headers_vaddr = ld.vaddr;
+    }
     for (int64:k in 0i64...loads.count) {
+        if (k == headers) { continue; }
         Load:ld = loads[k];
         stop = raw place_load(s, @ld, stop);
         loads[k] = ld;
@@ -545,10 +608,12 @@ func:follow_phdrs = uint64(Session->:s, Eval->:ev) never fails {
     uint64:headers = (ELF64_EHDR_SIZE => uint64) + ((s.script.phdrs.count =>! uint64) * (ELF64_PHDR_SIZE => uint64));
     uint64:lowest = raw lowest_address(s);
     s.base_vaddr = is (lowest == ~0u64) : 0u64 : lowest;
+    s.headers_vaddr = 0u64;
     if (wanted) {
         // They go in front of the first section.
         if (lowest < headers) { drop script_error(s, ev, SCR_PHDRS, "there is no room for the headers of the file"); }
         s.base_vaddr = (lowest -% headers) & (~((raw page_size(s)) - 1u64));
+        s.headers_vaddr = s.base_vaddr;
     }
 
     List<Range>:of = raw headers_of_sections(s);

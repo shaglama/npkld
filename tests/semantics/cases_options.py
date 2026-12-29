@@ -6,11 +6,19 @@ import stat
 from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_TLS,
                      SHN_ABS, STB_GLOBAL, STB_GNU_UNIQUE, STB_LOCAL, case, expect, expect_in, expect_not_in)
 
-PT_DYNAMIC, PT_INTERP, PT_GNU_STACK, PT_GNU_EH_FRAME = 2, 3, 0x6474E551, 0x6474E550
+PT_DYNAMIC, PT_INTERP, PT_NOTE, PT_GNU_STACK, PT_GNU_EH_FRAME = 2, 3, 4, 0x6474E551, 0x6474E550
 DT_INIT, DT_FINI, DT_FLAGS, DT_FLAGS_1, DT_GNU_HASH = 12, 13, 30, 0x6FFFFFFB, 0x6FFFFEF5
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 HELLO = '#include <stdio.h>\nint main(void){ puts("hello"); return 0; }'
 FOUR_KINDS = ("-no-pie", "-static", "-pie", "-static-pie")
+# Needs constructors, unwind tables and thread-local data.
+HOSTED = """
+    #include <cstdio>
+    #include <stdexcept>
+    thread_local int count = 40; thread_local int zero;
+    struct Early { int v; Early() : v(2) {} } early;
+    int main(){ try { throw std::runtime_error("caught"); } catch (std::exception &e) {
+        count += early.v + zero; std::printf("%s %d\\n", e.what(), count); } return 0; }"""
 
 
 def section(name, body, kind='"a",@progbits'):
@@ -44,17 +52,51 @@ def starts_of_several_sections(t):
 @case
 def programs_run_with_a_text_start(t):
     """The layout for -Ttext is good for hosted programs of every kind."""
-    a = t.obj("a.cpp", """
-        #include <cstdio>
-        #include <stdexcept>
-        thread_local int count = 40; thread_local int zero;
-        struct Early { int v; Early() : v(2) {} } early;
-        int main(){ try { throw std::runtime_error("caught"); } catch (std::exception &e) {
-            count += early.v + zero; std::printf("%s %d\\n", e.what(), count); } return 0; }""", "-O1", "-fPIE")
+    a = t.obj("a.cpp", HOSTED, "-O1", "-fPIE")
     for kind in FOUR_KINDS:
         t.link("p", a, kind, "-Wl,-Ttext=0x10000000", cc="g++")
         expect(t.elf("p").section(".text")["sh_addr"], 0x10000000, f"address of .text with {kind}")
         t.prints("p", "caught 42")
+
+
+@case(differs={"lld": "leaves the headers at the image base, whatever else stands there"})
+def sections_below_the_rest(t):
+    """Programs find their headers even if -Tdata and its like put a section below them, and the loads ascend."""
+    a = t.obj("a.cpp", HOSTED, "-O1", "-fPIE")
+    places = [["-Ttext=0x200000"], ["-Tdata=0x200000"], ["-Tbss=0x100000"], ["--section-start=.rodata=0x100000"],
+              ["-Ttext=0x300000", "-Tdata=0x200000", "-Tbss=0x100000"]]
+    if t.npkld:
+        # GNU ld puts the headers at 0xf000 here, where Linux maps nothing,
+        places.append(["-Ttext=0x10000", "-Tdata=0x800000"])
+        places.append(["-Ttext=0x401000"])  # and here it has the stubs already
+    for args in places:
+        for kind in ("-no-pie", "-static"):
+            t.link("p", a, kind, *("-Wl," + arg for arg in args), cc="g++")
+            loads = [ph["p_vaddr"] for ph in t.elf("p").segments(PT_LOAD)]
+            expect(loads, sorted(loads), f"addresses of the loads with {args} {kind}")
+            t.prints("p", "caught 42")
+
+
+@case
+def pages_of_the_file_can_be_kept_apart(t):
+    """-z separate-code: no page of the file with code holds anything else, so nothing else becomes executable."""
+    a = t.obj("a.cpp", HOSTED, "-O1", "-fPIE")
+    kinds = ["-z,separate-code", "-z,separate-code,-z,max-page-size=0x10000"]
+    if t.linker != "bfd":  # knows only the first
+        kinds.append("-z,separate-loadable-segments")
+    for kind in FOUR_KINDS:
+        t.link("small", a, kind, "-Wl,-z,separate-code,-z,noseparate-code", cc="g++")
+        t.prints("small", "caught 42")
+        for args in kinds:
+            t.link("p", a, kind, "-Wl," + args, cc="g++")
+            t.prints("p", "caught 42")
+            page = 0x10000 if "0x10000" in args else 0x1000
+            loads = [(ph["p_flags"] & PF_X, set(range(ph["p_offset"] // page, (ph["p_offset"] + ph["p_filesz"] - 1) // page + 1)))
+                     for ph in t.elf("p").segments(PT_LOAD) if ph["p_filesz"]]
+            shared = [(a, b) for i, a in enumerate(loads) for b in loads[:i]
+                      if a[1] & b[1] and (a[0] or b[0] or "segments" in args)]
+            expect(shared, [], f"loads that share pages of the file with {args} {kind}")
+            expect((t.dir / "small").stat().st_size < (t.dir / "p").stat().st_size, True, "padding costs room")
 
 
 @case
@@ -128,8 +170,19 @@ def program_without_libraries_needs_no_loader(t):
     expect([len(elf.segments(kind)) for kind in (PT_INTERP, PT_DYNAMIC)], [0, 0], "PT_INTERP, PT_DYNAMIC")
     elf = t.elf(t.ld("p", a, "-pie", "--no-dynamic-linker"))
     expect([len(elf.segments(kind)) for kind in (PT_INTERP, PT_DYNAMIC)], [0, 1], "the same for a PIE without a loader")
-    elf = t.elf(t.ld("p", a, "-pie", "-dynamic-linker", "/lib/my-loader"))
+    elf = t.elf(t.ld("p", a, "-pie", "-dynamic-linker", "/lib/my-loader", "--no-dynamic-linker"))
+    expect(len(elf.segments(PT_INTERP)), 0, "PT_INTERP if --no-dynamic-linker comes last")
+    elf = t.elf(t.ld("p", a, "-pie", "--no-dynamic-linker", "-dynamic-linker", "/lib/my-loader"))
     expect(elf.content(".interp"), b"/lib/my-loader\0", "loader")
+
+
+@case
+def loads_of_addresses_are_shortened_on_demand(t):
+    """--no-relax leaves instructions as they are, --relax takes that back."""
+    a = t.obj("a.s", ".globl _start\n_start: movq there@GOTPCREL(%rip), %rax\n ret\n.data\n.globl there\nthere: .quad 1\n")
+    for args, loads in (([], False), (["--no-relax"], True), (["--no-relax", "--relax"], False)):
+        opcode = t.elf(t.ld("p", a, *args)).content(".text")[1]
+        expect(opcode == 0x8B, loads, f"the address is loaded with {args}")
 
 
 @case
@@ -162,11 +215,33 @@ def flags_for_the_loader(t):
     a = t.obj("a.c", "int f(void){ return 1; }", "-fPIC")
     one = lambda *args: (t.elf(t.ld("l.so", a, "-shared", "-z", "lazy", *args)).dynamic(DT_FLAGS_1) or [0])[0]
     for word, bit in (("now", 1), ("nodelete", 8), ("nodlopen", 0x40), ("origin", 0x80), ("initfirst", 0x20),
-                      ("interpose", 0x400), ("nodefaultlib", 0x800), ("global", 2)):
-        if t.linker == "lld" and word in ("nodefaultlib",):
+                      ("interpose", 0x400), ("nodefaultlib", 0x800), ("global", 2), ("loadfltr", 0x10),
+                      ("nodump", 0x1000), ("globalaudit", 0x1000000)):
+        if t.linker == "lld" and word in ("nodefaultlib", "loadfltr", "nodump", "globalaudit"):
             continue
         expect(one("-z", word) & bit, bit, f"DT_FLAGS_1 with -z {word}")
     expect(one(), 0, "DT_FLAGS_1 without any")
+
+
+@case
+def package_metadata(t):
+    """--package-metadata: a note that tools of distributions read, with %XX for awkward characters."""
+    a = t.obj("a.s", RET)
+    text = '{"type":"deb","name":"x"}'
+    escaped = '%7B"type":"deb"%2c"name":"x"%7d'
+    for given in (text,) if t.linker == "bfd" else (text, escaped):
+        elf = t.elf(t.ld("p", a, f"--package-metadata={given}"))
+        note = elf.content(".note.package")
+        expect(note[:4] + note[8:16], b"\x04\0\0\0" + bytes.fromhex("7e1afeca") + b"FDO\0", "name and type")
+        expect(note[16:].rstrip(b"\0"), text.encode(), "text")
+        expect(note[16 + len(text)], 0, "a zero behind it")
+        expect(len(note) % 4, 0, "whole words")
+        home, = [p for p in elf.segments(PT_NOTE) if p["p_vaddr"] <= elf.section(".note.package")["sh_addr"] <
+                 p["p_vaddr"] + p["p_memsz"]]
+        expect(home["p_flags"], PF_R, "in a PT_NOTE")
+    expect_not_in(".note.package", t.elf(t.ld("p", a, f"--package-metadata={text}", "--package-metadata=")).section_names())
+    if t.linker != "bfd":
+        t.refused(t.ld_try("-o", "p", a, "--package-metadata=%7"), "NPKLD-CLI-001", "%7")
 
 
 @case
@@ -220,10 +295,14 @@ def stripping(t):
     t.link("p", a, "-Wl,-S")
     names = t.elf("p").section_names()
     expect(([n for n in names if n.startswith(".debug")], ".symtab" in names), ([], True), "with -S")
-    t.link("p", a, "-s")
+    for args in (["-s"], ["-S", "-s"]):
+        t.link("p", a, *("-Wl," + arg for arg in args))
+        names = t.elf("p").section_names()
+        expect([n for n in names if n.startswith(".debug") or n in (".symtab", ".strtab")], [], f"with {args}")
+        t.prints("p", "hello")
+    t.link("p", a, "-Wl,-s,-S")
     names = t.elf("p").section_names()
-    expect([n for n in names if n.startswith(".debug") or n in (".symtab", ".strtab")], [], "with -s")
-    t.prints("p", "hello")
+    expect((".debug_info" in names, ".symtab" in names), (False, True), "with -s -S")
 
 
 @case
@@ -277,6 +356,45 @@ def undefined_symbols_on_demand(t):
 
 
 @case
+def last_option_about_undefined_symbols_counts(t):
+    """What --unresolved-symbols and its like say can be taken back, but nothing makes up for a hidden symbol."""
+    a = t.obj("a.c", "int missing(void); int _start(void){ return missing(); }", "-fPIC")
+    ignore, report = "--unresolved-symbols=ignore-in-object-files", "--unresolved-symbols=report-all"
+    libs = "--unresolved-symbols=ignore-in-shared-libs"
+    for args, refused in (
+            (["-z", "undefs"], False), (["-z", "defs", "-z", "undefs"], False), (["-z", "undefs", "-z", "defs"], True),
+            ([ignore, "--no-undefined"], True), (["--no-undefined", ignore], False), ([ignore, libs], True),
+            (["-shared", report], True), (["-shared", libs], True), (["-shared", report, ignore], False)):
+        r = t.ld_try("-o", "p", a, *args)
+        if refused:
+            t.refused(r, "NPKLD-SYM-002", "missing")
+        else:
+            expect((r.rc, r.err), (0, ""), f"exit code and messages with {args}")
+    b = t.obj("b.c", '__attribute__((visibility("hidden"))) int missing(void); int _start(void){ return missing(); }')
+    for args in ([], ["-shared"]):
+        t.refused(t.ld_try("-o", "p", b, "--unresolved-symbols=ignore-all", *args), "NPKLD-SYM-002", "missing")
+
+
+@case(differs={"lld": "leaves the reference strong, so that the loader doesn't start the program"})
+def programs_start_without_what_they_lack(t):
+    """A program that may have undefined symbols starts, and gets them from a library that has them after all."""
+    a = t.obj("a.c", """
+        #include <stdio.h>
+        extern int missing(void), number;
+        int main(int argc, char **argv) {
+            if (argc > 1) printf("%d %d\\n", missing(), number); else puts("started");
+            return 0; }""", "-fPIC")
+    t.link("libx.so", t.obj("x.c", "int number = 8; int missing(void){ return 7; }", "-fPIC"), "-shared")
+    for option in ("--unresolved-symbols=ignore-all", "--warn-unresolved-symbols"):
+        for kind in ("-pie", "-no-pie", "-static"):
+            r = t.cc_link("p", a, kind, "-Wl," + option)
+            expect((r.rc, "missing" in r.err), (0, "warn" in option), f"exit code, warning with {option} {kind}")
+            t.prints("p", "started")
+            if t.npkld and kind != "-static":
+                expect(t.run("p", "x", env={"LD_PRELOAD": str(t.dir / "libx.so")}).out, "7 8\n", "with the library")
+
+
+@case
 def libraries_must_have_what_they_need(t):
     """A program is refused if one of its libraries needs a symbol that nobody defines."""
     lib = t.obj("l.c", "int missing(void); int f(void){ return missing(); }", "-fPIC")
@@ -285,6 +403,8 @@ def libraries_must_have_what_they_need(t):
     t.refused(t.cc_link("p", a, "./libl.so"), "NPKLD-SYM-010", "missing")
     t.link("p", a, "./libl.so", "-Wl,--allow-shlib-undefined")
     t.link("p", a, "./libl.so", "-Wl,--unresolved-symbols=ignore-in-shared-libs")
+    r = t.cc_link("p", a, "./libl.so", "-Wl,--unresolved-symbols=ignore-all,--no-allow-shlib-undefined")
+    t.refused(r, "NPKLD-SYM-010", "missing")
     b = t.obj("b.c", "int f(void); int g(void){ return f(); }", "-fPIC")
     t.link("libb.so", b, "./libl.so", "-shared")  # whoever uses this one may have it
     c = t.obj("c.c", '__attribute__((visibility("hidden"))) int missing(void){ return 1; }', "-fPIE")
@@ -297,6 +417,43 @@ def libraries_must_have_what_they_need(t):
     if t.linker != "bfd":  # which looks for it
         (t.dir / "libdeep.so").rename(t.dir / "libother.so")
     t.link("p", a, "./libl.so")
+
+
+@case
+def lists_of_names_add_up(t):
+    """Version scripts and dynamic lists may be given several times, and all of them count."""
+    a = t.obj("a.c", "int one, two, three;", "-fPIC", "-fno-common")
+    for name in ("one", "two"):
+        t.file(name + ".list", "{ " + name + "; };")
+        t.file(name + ".map", name.upper() + " { global: " + name + "; };")
+    t.file("rest.map", "REST { local: *; };")
+    for option in ("--dynamic-list", "--export-dynamic-symbol-list"):
+        t.ld("p", "-pie", "-e", "0", a, f"{option}=one.list", f"{option}=two.list")
+        expect(t.elf("p").dynsym_names(), ["one", "two"], f"exports with two of {option}")
+    t.ld("p", "-shared", a, "--version-script=one.map", "--version-script=two.map", "--version-script=rest.map")
+    names = t.elf("p").dynsym_names()  # GNU ld has the versions there as well
+    expect([n for n in names if n.islower()], ["one", "two"], "exports with several version scripts")
+
+
+@case(differs={"lld": "checks this unless --undefined-version is given, and local names too"})
+def version_scripts_can_be_checked(t):
+    """--no-undefined-version: a version script may only name what the library defines."""
+    a = t.obj("a.c", "int here, both[2]; extern int far; int get(void){ return far; }", "-fPIC", "-fcommon")
+    t.obj("b.c", "int far;", "-fPIC")
+    t.link("libb.so", "b.o", "-shared")
+    t.file("good.map", "V1 { global: here; both; no_match*; local: *; gone; }; V2 { global: get; } V1;")
+    t.file("bad.map", 'V1 { global: here; missing; local: *; }; V2 { global: far; extern "C" { "a b"; }; } V1;')
+    t.file("plain.map", "{ global: lost; local: *; };")
+    link = ["-shared", a, "./libb.so"]
+    elf = t.elf(t.ld("p", *link, "--version-script=good.map", "--no-undefined-version"))
+    expect([n for n in ("here", "both", "get") if elf.dynsym(n) is None], [], "exports that are missing")
+    for script in ("bad.map", "plain.map"):
+        t.ld("p", *link, f"--version-script={script}")
+        t.ld("p", *link, f"--version-script={script}", "--no-undefined-version", "--undefined-version")
+    result = t.ld_try(*link, "--version-script=bad.map", "--no-undefined-version")
+    for name in ("missing in V1", "far in V2", "a b in V2"):
+        t.refused(result, "NPKLD-SYM-011", name)
+    t.refused(t.ld_try(*link, "--version-script=plain.map", "--no-undefined-version"), "NPKLD-SYM-011", "lost")
 
 
 @case
@@ -402,24 +559,40 @@ def where_libraries_are_found(t):
 
 @case
 def state_of_the_command_line(t):
-    """-Bstatic, --as-needed and --whole-archive count for what follows, and can be saved."""
+    """-static, --as-needed and --whole-archive count for what follows, and can be saved."""
     t.link("libs.so", t.obj("s.c", "int s(void){ return 1; }", "-fPIC"), "-shared", "-nostdlib")
     t.obj("m.c", "int s(void){ return 2; }")
     t.ar("libs.a", "m.o")
     a = t.obj("a.c", "int s(void); int _start(void){ return s(); }")
-    needed = lambda *args: t.elf(t.ld("p", a, "-L.", *args)).dynamic_strings(DT_NEEDED) if "-Bstatic" not in args[-2:] else \
-        t.elf(t.ld("p", a, "-L.", *args)).segments(PT_DYNAMIC)
-    expect(needed("-ls"), ["libs.so"], "a shared library")
-    expect(needed("-Bstatic", "-ls"), [], "-Bstatic")
-    expect(needed("--push-state", "-Bstatic", "--pop-state", "-ls"), ["libs.so"], "--pop-state")
-    expect(needed("-Bstatic", "-Bdynamic", "-ls"), ["libs.so"], "-Bdynamic")
+    def needed(obj, *args):
+        elf = t.elf(t.ld("p", obj, "-L.", *args))
+        return elf.dynamic_strings(DT_NEEDED) if elf.section_by_name(".dynstr") else []
+
+    expect(needed(a, "-ls"), ["libs.so"], "a shared library")
+    for static in ("-Bstatic", "-static"):
+        expect(needed(a, static, "-ls"), [], static)
+        expect(needed(a, "--push-state", static, "--pop-state", "-ls"), ["libs.so"], f"--pop-state after {static}")
+        expect(needed(a, static, "-Bdynamic", "-ls"), ["libs.so"], f"-Bdynamic after {static}")
+        expect(needed(a, "-ls", static), ["libs.so"], f"{static} behind the library")
+        expect(needed("-pie", a, static, "-Bdynamic", "-ls"), ["libs.so"], f"-pie {static}")
     b = t.obj("b.c", "int _start(void){ return 0; }")
-    libs = lambda *args: (lambda e: e.dynamic_strings(DT_NEEDED) if e.section_by_name(".dynstr") else [])(t.elf(t.ld("q", b, "-L.", *args)))
-    expect(libs("-ls"), ["libs.so"], "a library that isn't used")
-    expect(libs("--as-needed", "-ls"), [], "--as-needed")
-    expect(libs("--as-needed", "--no-as-needed", "-ls"), ["libs.so"], "--no-as-needed")
+    expect(needed(b, "-ls"), ["libs.so"], "a library that isn't used")
+    expect(needed(b, "--as-needed", "-ls"), [], "--as-needed")
+    expect(needed(b, "--as-needed", "--no-as-needed", "-ls"), ["libs.so"], "--no-as-needed")
     if t.npkld:
         t.refused(t.ld_try("-o", "p", a, "--pop-state"), "NPKLD-CLI-001", "--pop-state")
+
+
+@case
+def program_with_one_library_linked_statically(t):
+    """-Wl,-static before one library and -Wl,-Bdynamic behind it leave the program a dynamic one."""
+    t.link("libs.so", t.obj("s.c", "int s(void){ return 1; }", "-fPIC"), "-shared")
+    t.obj("m.c", "int s(void){ return 2; }", "-fPIC")
+    t.ar("libs.a", "m.o")
+    a = t.obj("a.c", '#include <stdio.h>\nint s(void); int main(void){ printf("%d\\n", s()); return 0; }', "-fPIE")
+    for kind in ("-pie", "-no-pie"):
+        t.prints(t.link("p", a, "-L.", kind, "-Wl,-static", "-ls", "-Wl,-Bdynamic"), "2")
+        expect(len(t.elf("p").segments(PT_INTERP)), 1, "PT_INTERP")
 
 
 @case
@@ -443,6 +616,33 @@ def inputs_are_listed(t):
     r = t.ld_try("-o", "p", a, "lib.a", "--trace")
     expect(r.rc, 0, "exit code")
     expect(("a.o" in r.out, "m.o" in r.out or t.linker == "bfd", "n.o" in r.out), (True, True, False), "files")
+
+
+@case
+def who_defines_a_symbol(t):
+    """-y names the files that define a symbol or refer to it, also when the link fails."""
+    a = t.obj("a.c", "int two(void); int common; int main(void){ return two() + common; }", "-fcommon")
+    t.ar("libb.a", t.obj("b.c", "int two(void){ return 2; }"))
+    t.ar("libc.a", t.obj("c.c", "int two(void){ return 3; }"))
+    t.ld("libs.so", t.obj("s.c", "int two(void){ return 4; }", "-fPIC"), "-shared")
+    r = t.ld_try("-o", "p", a, "libb.a", "libc.a", "-e", "main", "-y", "two", "-ycommon", "--trace-symbol=main")
+    expect(r.rc, 0, "exit code")
+    said = [line.removeprefix("ld: ").split("ld.bfd: ")[-1] for line in (r.out + r.err).splitlines()]
+    for line in ("a.o: reference to two", "a.o: definition of main", "libb.a(b.o): definition of two"):
+        expect_in(line, said, "the trace")
+    if t.linker == "npkld":
+        for line in ("a.o: common definition of common", "libc.a(c.o): unused definition of two"):
+            expect_in(line, said, "the trace")
+        expect(r.err, "", "warnings")
+        t.file("m.ld", "SECTIONS { .text : { *(.text*) } two = .; }")
+        r = t.ld_try("-o", "p", a, "-T", "m.ld", "--defsym=other=5", "-e", "main", "-y", "two", "-y", "other")
+        expect(r.out, "a.o: reference to two\n--defsym: definition of other\nlinker script: definition of two\n", "trace")
+    r = t.ld_try("-o", "p", a, "libs.so", "-e", "main", "-y", "two")
+    expect_in("libs.so: " + ("" if t.linker == "bfd" else "shared ") + "definition of two", r.out + r.err, "a library")
+    r = t.ld_try("-o", "p", a, "b.o", "c.o", "-e", "main", "-y", "two")
+    expect(r.rc, 1, "exit code with two definitions")
+    for o in ("b.o", "c.o") if t.linker == "npkld" else ("b.o",):
+        expect_in(f"{o}: definition of two", r.out + r.err, "a failed link")
 
 
 @case(differs={"bfd": "writes the paths as they are, blanks and all"})

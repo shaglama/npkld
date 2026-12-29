@@ -283,12 +283,13 @@ func:add_interp_phdr = NIL(Session->:s) never fails {
 // protect after start, or a load without sections, and `headers` tells whether the
 // first load begins with the headers. In the standard layout their number doesn't
 // depend on addresses, so this is called once to count them and once to have them.
-pub func:make_phdrs = NIL(Session->:s, List<Load>->:loads, Load:relro, bool:headers) never fails {
+// `headers` is the number of the load that begins with the headers of the file, or -1.
+pub func:make_phdrs = NIL(Session->:s, List<Load>->:loads, Load:relro, int64:headers) never fails {
     drop list_clear(@s.phdrs);
     if ((raw find_out_sec(s, ".interp")).i > 0i64 || (raw has_made(s, Made.Interp))) {
-        if (headers) {
-            uint64:va = (<-loads)[0i64].vaddr +% (ELF64_EHDR_SIZE => uint64);
-            uint64:pa = (<-loads)[0i64].paddr +% (ELF64_EHDR_SIZE => uint64);
+        if (headers >= 0i64) {
+            uint64:va = (<-loads)[headers].vaddr +% (ELF64_EHDR_SIZE => uint64);
+            uint64:pa = (<-loads)[headers].paddr +% (ELF64_EHDR_SIZE => uint64);
             drop add_phdr(s, PT_PHDR, PF_R, ELF64_EHDR_SIZE => uint64, va, pa, 0u64, 0u64, 8u64);
         }
         drop add_interp_phdr(s);
@@ -404,6 +405,9 @@ func:place_loads = NIL(Session->:s, List<Load>->:loads, int64:relro) never fails
             // file needs no padding.
             Load:prev = (<-loads)[k - 1i64];
             uint64:first_align = is (ld.first < ld.stop) : s.out_secs[ld.first].align : 1u64;
+            bool:apart = s.opts.own_pages == OwnPages.OwnPagesAll ||
+                         (s.opts.own_pages == OwnPages.OwnPagesCode && ((ld.flags ^ prev.flags) & PF_X) != 0u32);
+            if (apart && first_align < page) { first_align = page; }
             ld.file_off = raw align_up(prev.file_off + prev.file_size, first_align);
             uint64:least = raw align_addr(prev.vaddr +% prev.mem_size, page);
             ld.vaddr = raw align_vaddr_to_off(least, ld.file_off, ld.align);
@@ -466,10 +470,11 @@ pub func:layout_elf_image = bool(Session->:s) never fails {
     drop link_tables(s);
 
     s.base_vaddr = raw image_base(s);
+    s.headers_vaddr = s.base_vaddr;
     int64:relro = 0i64 - 1i64;
     List<Load>:loads = raw find_loads(s, @relro);
     Load:none = raw new_load(0i64, PF_R, 1u64);
-    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, true);
+    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, 0i64);
     if (!(raw check_counts(s))) { pass false; }
     drop place_loads(s, @loads, relro);
     if (loads[loads.count - 1i64].vaddr < s.base_vaddr) {
@@ -477,7 +482,7 @@ pub func:layout_elf_image = bool(Session->:s) never fails {
         pass false;
     }
     drop measure_tls(s);
-    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, true);
+    drop make_phdrs(s, @loads, is (relro >= 0i64) : loads[relro] : none, 0i64);
     Load:last = loads[loads.count - 1i64];
     drop place_unloaded(s, last.file_off + last.file_size);
     drop assign_symbol_values(s);

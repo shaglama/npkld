@@ -266,6 +266,7 @@ pub func:run_gc_and_merge = NIL(Session->:s) never fails {
             head = head + 1i64;
         }
         drop sweep(s);
+        drop forget_start_stop(s);
     } else {
         for (int64:i in 0i64...s.input_secs.len) {
             InputSec->:sec = @s.input_secs[i];

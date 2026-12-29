@@ -20,6 +20,7 @@ use "../target/plt_stubs.npk".*;
 use "../layout/dyn_eh.npk".*;
 use "../layout/eh_frame_hdr.npk".*;
 use "../layout/property_note.npk".*;
+use "../layout/package_note.npk".*;
 use "../reloc/apply_x64.npk".*;
 use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
@@ -107,6 +108,7 @@ func:put_contents = bool(Session->:s) never fails {
     drop emit_plt_and_got(s, img);
     drop emit_dynamic_tables(s, img);
     drop emit_property_note(s, img);
+    drop emit_package_note(s, img);
     pass raw emit_eh_frame_and_hdr(s, img);
 };
 

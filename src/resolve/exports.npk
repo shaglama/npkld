@@ -39,6 +39,7 @@ pub func:check_archive_backrefs = NIL(Session->:s) never fails {
 // --warn-archive-duplicates: name every symbol that came from an archive although
 // another member has it too (doc 01 section 2.2).
 pub func:check_archive_duplicates = NIL(Session->:s) never fails {
+    if (!s.opts.warn_dup_archive) { pass NIL; }
     for (int64:i in 0i64...s.archive_offers.count) {
         ArchiveOffer:offer = s.archive_offers[i];
         ArchiveMember:member = s.archive_members[offer.member];
@@ -110,15 +111,39 @@ func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) nev
     pass s.ver_rules[rule].node_idx;
 };
 
+// --no-undefined-version: what a version script names, and not only by a pattern, has to
+// be there. A name that's gone may be a mistake in the script or in the library.
+func:check_version_names = NIL(Session->:s) never fails {
+    if (!s.opts.check_version_names) { pass NIL; }
+    List<StrId>:names = raw list_init::<StrId>(64i64);
+    for (int64:i in 0i64...s.symbols.len) {
+        DefKind:def = s.symbols[i].def;
+        if (def == DefKind.None || def == DefKind.SharedDef) { continue; }
+        drop list_push(@names, raw intern_str(s, raw sym_base_name(s, s.symbols[i].name)));
+    }
+    List<bool>:defined = raw list_init::<bool>(s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@defined, false); }
+    for (int64:i in 0i64...names.count) { defined[names[i].i] = true; }
+    for (int64:i in 0i64...s.ver_rules.count) {
+        VerRule:rule = s.ver_rules[i];
+        if (rule.is_local || !rule.is_exact || defined[rule.pattern.i]) { continue; }
+        string:what = raw str_copy(raw str_text(s, rule.pattern));
+        StrId:node = s.ver_nodes[rule.node_idx].name;
+        if (node.i > 0i64) { what = string_concat(what, string_concat(" in ", raw str_text(s, node))); }
+        discard(raw diag_simple(s, SYM_VERSION_NAME, what));
+    }
+    pass NIL;
+};
+
 // Decide for every symbol whether the output exports it, in which version, and
 // whether the loader may bind it to another module's definition.
 pub func:compute_symbol_exports = NIL(Session->:s) never fails {
     bool:dso = (s.opts.mode == LinkMode.SharedDso);
-    // A static PIE relocates itself: there's no loader to look anything up.
-    bool:loaded = (raw link_mode_has_dynamic(s.opts.mode)) && s.opts.mode != LinkMode.StaticPie;
+    bool:loaded = raw has_loader(s);
     List<bool>:listed = raw listed_symbols(s);
     List<bool>:excluded = raw excluded_archives(s);
     List<int64>:exact = raw exact_version_rules(s);
+    drop check_version_names(s);
 
     for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
@@ -139,7 +164,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
         s.symbols[i].ver_node = node;
         s.symbols[i].is_exported = true;
         // In a shared library -Bsymbolic and a dynamic list bind what they don't name.
-        bool:bound = s.opts.bsymbolic == Symbolic.SymbolicAll || s.opts.dynamic_list.len > 0i64 ||
+        bool:bound = s.opts.bsymbolic == Symbolic.SymbolicAll || s.opts.dynamic_lists.count > 0i64 ||
                      (s.opts.bsymbolic == Symbolic.SymbolicFunctions &&
                       (g.def_type == STT_FUNC || g.def_type == STT_GNU_IFUNC));
         s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);

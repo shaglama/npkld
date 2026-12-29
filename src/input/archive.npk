@@ -20,7 +20,9 @@ use "../resolve/intern.npk".*;
 use "../driver/search_paths.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
 use "./elf_reader.npk".*;
+use "./elf_validate.npk".*;
 use "./linker_script.npk".*;
 use "../resolve/symtab.npk".*;
 
@@ -286,7 +288,9 @@ func:offered_name = StrId(Session->:s, StrId:name) never fails {
 // taken at once if something already needs it (doc 01 section 2.2).
 func:offer_member = bool(Session->:s, StrId:name, int64:member) never fails {
     if (s.archive_members[member].extracted) { pass true; }
-    if (s.opts.warn_dup_archive) { drop list_push(@s.archive_offers, ArchiveOffer{ name: name, member: member }); }
+    if (s.opts.warn_dup_archive || s.opts.trace_syms.count > 0i64) {
+        drop list_push(@s.archive_offers, ArchiveOffer{ name: name, member: member });
+    }
     int64:known = s.strings[name.i].cand;
     if (known >= 0i64 && !s.archive_members[known].extracted) { pass true; }
     s.strings[name.i].cand = member;
@@ -383,7 +387,11 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
     if (!(raw load_file_bytes(s, path, @off, @len))) { pass false; }
     StrId:path_sid = raw intern_str(s, path);
 
-    if (raw has_elf_magic(s, off, len)) {
+    if (raw has_elf_magic(s, off, len) || raw is_bitcode(s, off, len)) {
+        if (len >= 64i64 && (raw load_u16(s.raw_bytes, off + 16i64)) == ET_DYN && raw only_static(s, bstatic)) {
+            discard(raw diag_record(s, ELF_STATIC_LIBRARY, "", raw file_place(path_sid, NO_STR)));
+            pass false;
+        }
         int64:known = s.files.count;
         s.next_file_order = s.next_file_order + 1i64;
         FileId:fid = raw read_elf_file(s, path_sid, NO_STR, off, len, s.next_file_order, from_dash_l, as_needed);

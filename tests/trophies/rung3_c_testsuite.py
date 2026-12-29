@@ -134,7 +134,7 @@ def main():
                 print(f"  [Rung 3] glibc {opt} {lf:7s}: {tot}/{len(files)} passed")
 
         # musl 1.2.5 matrix: 220 programs x (-O0, -O2) x (-pie, -no-pie, -static)
-        assert (MUSL_LIB / "libc.so").exists(), "local musl not installed under ~/.local/musl"
+        assert (MUSL_LIB / "libc.so").exists(), f"no musl in {MUSL_LIB}: set MUSL_ROOT"
         for opt in ("-O0", "-O2"):
             for lf in ("-pie", "-no-pie", "-static"):
                 chunk = max(1, (len(files) + workers - 1) // workers)

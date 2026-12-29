@@ -1,7 +1,8 @@
 // The layout for -Ttext, --section-start and the like, as a linker script. Sections
 // stand where the command line says and the others behind the one before them, so the
 // usual layout, which has read-only data in front of the code, is no use. This is the
-// order of GNU ld's script (plan doc 01 section 3.4).
+// order of GNU ld's script, except that .text is the first of the sections with code:
+// -Ttext takes the others along (plan doc 01 section 3.4).
 
 mod:default_script;
 
@@ -35,6 +36,7 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .interp : { *(.interp) }\n");
     t = string_concat(t, "  .note.gnu.property : { *(.note.gnu.property) }\n");
     t = string_concat(t, "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n");
+    t = string_concat(t, "  .note.package : { *(.note.package) }\n");
     t = string_concat(t, "  .hash : { *(.hash) } .gnu.hash : { *(.gnu.hash) }\n");
     t = string_concat(t, "  .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) }\n");
     t = string_concat(t, "  .gnu.version : { *(.gnu.version) } .gnu.version_d : { *(.gnu.version_d) }\n");
@@ -42,10 +44,10 @@ pub func:default_script = string(Session->:s) never fails {
     t = string_concat(t, "  .rela.plt : { *(.rela.plt) PROVIDE_HIDDEN(__rela_iplt_start = .);\n");
     t = string_concat(t, "    *(.rela.iplt) PROVIDE_HIDDEN(__rela_iplt_end = .); }\n");
     t = string_concat(t, page);
-    t = string_concat(t, "  .init : { KEEP(*(.init)) } .plt : { *(.plt) } .plt.got : { *(.plt.got) } .iplt : { *(.iplt) }\n");
     t = string_concat(t, "  .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)\n");
     t = string_concat(t, "    *(.text.startup .text.startup.*) *(.text.hot .text.hot.*) *(.text .text.*) }\n");
-    t = string_concat(t, "  .fini : { KEEP(*(.fini)) }\n");
+    t = string_concat(t, "  .init : { KEEP(*(.init)) } .fini : { KEEP(*(.fini)) }\n");
+    t = string_concat(t, "  .plt : { *(.plt) } .plt.got : { *(.plt.got) } .iplt : { *(.iplt) }\n");
     t = string_concat(t, "  PROVIDE(__etext = .); PROVIDE(_etext = .); PROVIDE(etext = .);\n");
     t = string_concat(t, page);
     t = string_concat(t, "  .rodata : { *(.rodata .rodata.*) } .eh_frame_hdr : { *(.eh_frame_hdr) }\n");

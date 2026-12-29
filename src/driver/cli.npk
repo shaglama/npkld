@@ -30,7 +30,7 @@ struct:Parse = {
     bool:shared;
     bool:has_interp;
     bool:done;           // --version or --help said all there is to say
-    bool:in_group;       // between --start-group and --end-group
+    int64:groups;        // begun with --start-group and not ended
     int64:pos;           // of the last input
     InputState:state;
     List<InputState>:saved;
@@ -60,26 +60,29 @@ func:one_of = bool(string:words, string:name) pure never fails {
 
 func:takes_value = bool(string:name) pure never fails {
     pass raw one_of("o output e entry m l library L library-path z u undefined require-defined", name) ||
-         raw one_of("dependency-file", name) ||
+         raw one_of("dependency-file y trace-symbol", name) ||
          raw one_of("dynamic-linker I hash-style h soname R rpath rpath-link sysroot T script", name) ||
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
-         raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols O plugin plugin-opt", name);
+         raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols", name) ||
+         raw one_of("O plugin plugin-opt error-limit", name);
 };
 
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("d dc dp g EL relax demangle no-demangle no-ld-generated-unwind-info", name) ||
+    pass raw one_of("d dc dp g EL demangle no-demangle no-ld-generated-unwind-info", name) ||
          raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
-         raw one_of("keep-memory reduce-memory-overheads no-mmap-output-file no-map-whole-files", name) ||
+         raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
+         raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
          raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
-         raw one_of("undefined-version no-undefined-version no-add-needed no-copy-dt-needed-entries", name);
+         raw one_of("warn-once warn-textrel no-warn-textrel warn-ifunc-textrel no-warn-ifunc-textrel", name) ||
+         raw one_of("no-add-needed no-copy-dt-needed-entries", name);
 };
 
 func:is_ignored_value = bool(string:name) pure never fails {
-    pass raw one_of("plugin plugin-opt rpath-link O", name);
+    pass raw one_of("plugin plugin-opt rpath-link O error-limit", name);
 };
 
 // Known to other linkers and deliberately not done here.
@@ -110,7 +113,7 @@ func:print_help = NIL() never fails {
     t = string_concat(t, "Symbols:  -e NAME  -u NAME  --defsym=NAME=VALUE  --wrap=NAME  -E  --version-script=FILE\n");
     t = string_concat(t, "Dynamic:  -soname NAME  -rpath DIR  -dynamic-linker FILE  -Bsymbolic  -z now|lazy|relro|defs\n");
     t = string_concat(t, "Size:     --gc-sections  -s  -S  -x\n");
-    t = string_concat(t, "Reports:  -Map=FILE  --json-diag[=FILE]  --trace  --print-gc-sections  --version\n\n");
+    t = string_concat(t, "Reports:  -Map=FILE  --json-diag[=FILE]  -t  -y NAME  --print-gc-sections  --version\n\n");
     t = string_concat(t, "All options are described in docs/OPTIONS.md.\n\n");
     t = string_concat(t, "npkld: supported targets: elf64-x86-64\nnpkld: supported emulations: elf_x86_64\n");
     drop print_out(t);
@@ -133,8 +136,8 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
     if (raw str_eq(a, "execstack")) { s.opts.execstack = true; pass Applied.Yes; }
     if (raw str_eq(a, "noexecstack")) { s.opts.execstack = false; pass Applied.Yes; }
-    if (raw str_eq(a, "defs")) { s.opts.z_defs = true; pass Applied.Yes; }
-    if (raw str_eq(a, "undefs")) { s.opts.z_defs = false; pass Applied.Yes; }
+    if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
+    if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
     if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
     if (raw str_eq(a, "copyreloc")) { s.opts.z_nocopyreloc = false; pass Applied.Yes; }
     if (raw str_eq(a, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass Applied.Yes; }
@@ -152,10 +155,19 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "initfirst")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INITFIRST; pass Applied.Yes; }
     if (raw str_eq(a, "interpose")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INTERPOSE; pass Applied.Yes; }
     if (raw str_eq(a, "global")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAL; pass Applied.Yes; }
+    if (raw str_eq(a, "loadfltr")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_LOADFLTR; pass Applied.Yes; }
+    if (raw str_eq(a, "nodump")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODUMP; pass Applied.Yes; }
+    if (raw str_eq(a, "globalaudit")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAUDIT; pass Applied.Yes; }
     if (raw str_eq(a, "pack-relative-relocs")) { s.opts.pack_relative = true; s.opts.relr_version = true; pass Applied.Yes; }
     if (raw str_eq(a, "nopack-relative-relocs")) { s.opts.pack_relative = false; pass Applied.Yes; }
-    // Code is always apart from data, .rela.dyn always sorted, and text never relocated.
-    if (raw one_of("text separate-code noseparate-code combreloc nocombreloc", a)) {
+    if (raw str_eq(a, "separate-code")) { s.opts.own_pages = OwnPages.OwnPagesCode; pass Applied.Yes; }
+    if (raw str_eq(a, "separate-loadable-segments")) { s.opts.own_pages = OwnPages.OwnPagesAll; pass Applied.Yes; }
+    if (raw str_eq(a, "noseparate-code")) { s.opts.own_pages = OwnPages.OwnPagesNone; pass Applied.Yes; }
+    // .rela.dyn is always sorted, and text never relocated.
+    if (raw one_of("text combreloc nocombreloc", a)) { pass Applied.Yes; }
+    // Newer features of GNU ld that aren't here, turned off.
+    if (raw one_of("sectionheader nomark-plt nomemory-seal nounique-symbol", a) ||
+        raw one_of("noindirect-extern-access noextern-protected-data", a)) {
         pass Applied.Yes;
     }
     if (raw one_of("notext textoff ibt shstk keep-text-section-prefix", a)) {
@@ -199,6 +211,31 @@ func:apply_build_id = Applied(Session->:s, string:v) never fails {
     }
     s.opts.build_id = BuildIdKind.BuildIdHex;
     s.opts.build_id_hex = move(digits);
+    pass Applied.Yes;
+};
+
+func:hex_value = int64(uint8:c) pure never fails {
+    if (c >= 48u8 && c <= 57u8) { pass (c - 48u8) => int64; }
+    if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { pass ((c | 32u8) - 87u8) => int64; }
+    pass 0i64 - 1i64;
+};
+
+// %XX stands for a byte, as commas and quotes don't survive every build system.
+func:apply_package_metadata = Applied(Session->:s, string:v) never fails {
+    s.opts.package_metadata = raw list_init::<uint8>(v.len + 1i64);
+    int64:i = 0i64;
+    while (i < v.len) decreases v.len - i {
+        uint8:c = v.ptr[i];
+        i = i + 1i64;
+        if (c == 37u8) {
+            int64:high = is ((i + 1i64) < v.len) : (raw hex_value(v.ptr[i])) : (0i64 - 1i64);
+            int64:low = is (high >= 0i64) : (raw hex_value(v.ptr[i + 1i64])) : (0i64 - 1i64);
+            if (low < 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("no two digits behind a %: --package-metadata=", v)); }
+            c = ((high * 16i64) + low) =>! uint8;
+            i = i + 2i64;
+        }
+        drop list_push(@s.opts.package_metadata, c);
+    }
     pass Applied.Yes;
 };
 
@@ -268,11 +305,15 @@ func:apply_orphans = Applied(Session->:s, string:v) never fails {
 };
 
 func:apply_unresolved = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "report-all")) { s.opts.ignore_undefined = false; s.opts.shlib_undefined = ShlibCheck.ShlibCheckOn; pass Applied.Yes; }
-    if (raw str_eq(v, "ignore-all")) { s.opts.ignore_undefined = true; s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
-    if (raw str_eq(v, "ignore-in-object-files")) { s.opts.ignore_undefined = true; pass Applied.Yes; }
-    if (raw str_eq(v, "ignore-in-shared-libs")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("--unresolved-symbols=", v));
+    bool:ignored = raw str_eq(v, "ignore-all"); // in both
+    bool:in_objects = ignored || raw str_eq(v, "ignore-in-object-files");
+    bool:in_libs = ignored || raw str_eq(v, "ignore-in-shared-libs");
+    if (!in_objects && !in_libs && !(raw str_eq(v, "report-all"))) {
+        pass raw refuse(s, CLI_OPTION, string_concat("--unresolved-symbols=", v));
+    }
+    s.opts.undefined = is (in_objects) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
+    s.opts.shlib_undefined = is (in_libs) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
+    pass Applied.Yes;
 };
 
 // Add the names of a list like "a:b,c".
@@ -289,11 +330,17 @@ func:add_excluded_libs = NIL(Session->:s, string:v) never fails {
 };
 
 func:add_input = NIL(Session->:s, Parse->:ps, InputArgKind:kind, string:value) never fails {
-    if (!ps.in_group) { ps.pos = ps.pos + 1i64; }
+    if (ps.groups == 0i64) { ps.pos = ps.pos + 1i64; }
     drop list_push(@s.opts.inputs, InputArg{
         kind: kind, value: raw intern_str(s, value), as_needed: ps.state.as_needed,
         whole_archive: ps.state.whole_archive, bstatic: ps.state.bstatic, pos: ps.pos
     });
+    pass NIL;
+};
+
+func:add_file = NIL(List<string>->:files, string:path) never fails {
+    string:own = raw str_copy(path);
+    drop list_push(files, move(own));
     pass NIL;
 };
 
@@ -307,8 +354,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "L") || raw str_eq(name, "library-path")) {
-        string:dir = raw str_copy(v);
-        drop list_push(@s.opts.lib_paths, move(dir));
+        drop add_file(@s.opts.lib_paths, v);
         pass Applied.Yes;
     }
     if (raw str_eq(name, "o") || raw str_eq(name, "output")) { s.opts.output = raw str_copy(v); pass Applied.Yes; }
@@ -324,6 +370,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "I") || raw str_eq(name, "dynamic-linker")) {
         s.opts.interp = raw str_copy(v);
+        s.opts.no_dynamic_linker = false; // the last one counts
         ps.has_interp = true;
         pass Applied.Yes;
     }
@@ -339,8 +386,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         for (int64:i in 0i64...s.opts.rpaths.count) {
             if (raw str_eq(s.opts.rpaths[i], v)) { pass Applied.Yes; } // the first place counts
         }
-        string:dir = raw str_copy(v);
-        drop list_push(@s.opts.rpaths, move(dir));
+        drop add_file(@s.opts.rpaths, v);
         pass Applied.Yes;
     }
     if (raw str_eq(name, "u") || raw str_eq(name, "undefined")) {
@@ -349,6 +395,10 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "require-defined")) {
         drop list_push(@s.opts.req_def_syms, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "y") || raw str_eq(name, "trace-symbol")) {
+        drop list_push(@s.opts.trace_syms, raw intern_str(s, v));
         pass Applied.Yes;
     }
     if (raw str_eq(name, "defsym")) { pass raw apply_defsym(s, v); }
@@ -360,10 +410,10 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "exclude-libs")) { drop add_excluded_libs(s, v); pass Applied.Yes; }
-    if (raw str_eq(name, "T") || raw str_eq(name, "script")) { s.opts.script_file = raw str_copy(v); pass Applied.Yes; }
-    if (raw str_eq(name, "version-script")) { s.opts.version_script = raw str_copy(v); pass Applied.Yes; }
-    if (raw str_eq(name, "dynamic-list")) { s.opts.dynamic_list = raw str_copy(v); pass Applied.Yes; }
-    if (raw str_eq(name, "export-dynamic-symbol-list")) { s.opts.export_list = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "T") || raw str_eq(name, "script")) { drop add_file(@s.opts.script_files, v); pass Applied.Yes; }
+    if (raw str_eq(name, "version-script")) { drop add_file(@s.opts.version_scripts, v); pass Applied.Yes; }
+    if (raw str_eq(name, "dynamic-list")) { drop add_file(@s.opts.dynamic_lists, v); pass Applied.Yes; }
+    if (raw str_eq(name, "export-dynamic-symbol-list")) { drop add_file(@s.opts.export_lists, v); pass Applied.Yes; }
     if (raw str_eq(name, "export-dynamic-symbol")) {
         drop list_push(@s.opts.export_syms, raw intern_str(s, v));
         pass Applied.Yes;
@@ -429,8 +479,16 @@ func:apply_input_state = Applied(Session->:s, Parse->:ps, string:name) never fai
     }
     // Archives need no groups here: the order of the inputs doesn't matter (doc 01
     // section 2.2). --warn-backrefs asks which of them are in one.
-    if (raw one_of("start-group (", name)) { ps.in_group = true; ps.pos = ps.pos + 1i64; pass Applied.Yes; }
-    if (raw one_of("end-group )", name)) { ps.in_group = false; pass Applied.Yes; }
+    if (raw one_of("start-group (", name)) {
+        if (ps.groups == 0i64) { ps.pos = ps.pos + 1i64; }
+        ps.groups = ps.groups + 1i64;
+        pass Applied.Yes;
+    }
+    if (raw one_of("end-group )", name)) {
+        if (ps.groups == 0i64) { pass raw refuse(s, CLI_USAGE, "--end-group without matching --start-group"); }
+        ps.groups = ps.groups - 1i64;
+        pass Applied.Yes;
+    }
     pass Applied.No;
 };
 
@@ -461,7 +519,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
 
     // What it leaves out.
     if (raw one_of("s strip-all", name)) { s.opts.strip_all = true; pass Applied.Yes; }
-    if (raw one_of("S strip-debug", name)) { s.opts.strip_debug = true; pass Applied.Yes; }
+    if (raw one_of("S strip-debug", name)) { s.opts.strip_debug = true; s.opts.strip_all = false; pass Applied.Yes; }
     if (raw one_of("x discard-all", name)) { s.opts.locals = LocalSyms.LocalsNone; pass Applied.Yes; }
     if (raw one_of("X discard-locals", name)) { s.opts.locals = LocalSyms.LocalsNoTemps; pass Applied.Yes; }
     if (raw str_eq(name, "discard-none")) { s.opts.locals = LocalSyms.LocalsAll; pass Applied.Yes; }
@@ -471,15 +529,19 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
     if (raw str_eq(name, "eh-frame-hdr")) { s.opts.eh_frame_hdr = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-eh-frame-hdr")) { s.opts.eh_frame_hdr = false; pass Applied.Yes; }
+    if (raw str_eq(name, "relax")) { s.opts.no_relax = false; pass Applied.Yes; }
     if (raw str_eq(name, "no-relax")) { s.opts.no_relax = true; pass Applied.Yes; }
     if (raw str_eq(name, "build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
+    if (raw str_eq(name, "package-metadata")) { pass raw apply_package_metadata(s, ""); } // takes one back
 
     // What it complains about.
-    if (raw str_eq(name, "no-undefined")) { s.opts.z_defs = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-undefined")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
     if (raw str_eq(name, "allow-multiple-definition")) { s.opts.z_muldefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-allow-multiple-definition")) { s.opts.z_muldefs = false; pass Applied.Yes; }
-    if (raw str_eq(name, "allow-shlib-undefined")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
-    if (raw str_eq(name, "no-allow-shlib-undefined")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOn; pass Applied.Yes; }
+    if (raw str_eq(name, "allow-shlib-undefined")) { s.opts.shlib_undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
+    if (raw str_eq(name, "no-allow-shlib-undefined")) { s.opts.shlib_undefined = UndefCheck.UndefReport; pass Applied.Yes; }
+    if (raw str_eq(name, "no-undefined-version")) { s.opts.check_version_names = true; pass Applied.Yes; }
+    if (raw str_eq(name, "undefined-version")) { s.opts.check_version_names = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-unresolved-symbols")) { s.opts.warn_undefined = true; pass Applied.Yes; }
     if (raw str_eq(name, "error-unresolved-symbols")) { s.opts.warn_undefined = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
@@ -510,6 +572,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
 // Options whose value is optional and must follow a '='.
 func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
     if (raw str_eq(name, "build-id")) { pass raw apply_build_id(s, v); }
+    if (raw str_eq(name, "package-metadata")) { pass raw apply_package_metadata(s, v); }
     if (raw str_eq(name, "json-diag")) {
         s.opts.json_diag = true;
         s.opts.json_diag_file = raw str_copy(v);
@@ -606,14 +669,15 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
     if (dashes == 1i64 && body.len > 1i64) {
         string:letter = raw str_slice_safe(body, 0i64, 1i64);
         if (raw is_ignored_value(letter)) { pass Applied.Yes; }
-        if (raw one_of("o e m l L z u I h R T", letter)) {
+        if (raw one_of("o e m l L z u I h R T y", letter)) {
             pass raw apply_value(s, ps, letter, raw str_slice_safe(body, 1i64, body.len));
         }
     }
     pass raw refuse(s, CLI_OPTION, a);
 };
 
-// Work out the kind of output (doc 00 section 2).
+// Work out the kind of output, as far as the options tell. The inputs have a say as
+// well (npkld.npk, doc 00 section 2).
 func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
     if (ps.shared && ps.pie) {
         discard(raw diag_simple(s, CLI_CONFLICT, "-shared and -pie ask for different files"));
@@ -626,10 +690,7 @@ func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
     else if (ps.pie) { mode = LinkMode.PieExec; }
     s.opts.mode = mode;
     if (s.opts.nmagic) { s.opts.relro = false; } // protection works on whole pages
-    bool:loaded = (mode == LinkMode.DynamicExec || mode == LinkMode.PieExec);
-    if (loaded && !ps.has_interp && !s.opts.no_dynamic_linker) {
-        s.opts.interp = "/lib64/ld-linux-x86-64.so.2";
-    }
+    if (!ps.has_interp) { s.opts.interp = "/lib64/ld-linux-x86-64.so.2"; }
     pass true;
 };
 
@@ -640,7 +701,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     drop expand_responses(argv, @args, 8i64);
     Parse:ps = Parse{
         is_static: false, pie: false, shared: false, has_interp: false,
-        done: false, in_group: false, pos: 0i64,
+        done: false, groups: 0i64, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)
     };
@@ -669,7 +730,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
         s.cli_failed = true;
         pass false;
     }
-    if (s.opts.inputs.count == 0i64 && s.opts.script_file.len == 0i64) { // which may name some
+    if (s.opts.inputs.count == 0i64 && s.opts.script_files.count == 0i64) { // which may name some
         discard(raw diag_simple(s, CLI_NO_INPUTS, ""));
         s.cli_failed = true;
         pass false;

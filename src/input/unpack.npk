@@ -1,0 +1,115 @@
+// Compressed sections of objects: SHF_COMPRESSED with zlib or Zstandard, and the
+// older `.zdebug_*`. The unpacked contents are put behind the files that were loaded,
+// and the section then points there, so that nothing else has to know.
+
+mod:unpack;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/inflate.npk".*;
+use "../io/region.npk".*;
+use "../io/zstd.npk".*;
+
+fixed uint32:ELFCOMPRESS_ZLIB = 1u32;
+fixed uint32:ELFCOMPRESS_ZSTD = 2u32;
+
+// What the front of a compressed section says.
+struct:PackedHeader = {
+    uint32:method;
+    uint64:size;       // of the contents
+    uint64:align;
+    int64:length;      // of the header
+};
+
+func:refuse_packed = bool(Session->:s, Place:file, StrId:name, string:why) never fails {
+    Place:at = file;
+    at.section = name;
+    discard(raw diag_record(s, ELF_COMPRESSED, why, at));
+    pass false;
+};
+
+// Read the header at `at`. False when there's none.
+func:packed_header = bool(Session->:s, InputSec:sec, int64:at, PackedHeader->:h) never fails {
+    uint8[]:b = s.raw_bytes;
+    if ((sec.sh_flags & SHF_COMPRESSED) != 0u64) {
+        if (sec.sh_size < 24u64) { pass false; }
+        h.method = raw load_u32(b, at);
+        h.size = raw load_u64(b, at + 8i64);
+        h.align = raw load_u64(b, at + 16i64);
+        h.length = 24i64;
+        pass true;
+    }
+    // "ZLIB" and the size with its highest byte first.
+    if (sec.sh_size < 12u64 || !(raw bytes_equal_string(b, at, "ZLIB"))) { pass false; }
+    uint64:size = 0u64;
+    for (int64:i in 4i64...12i64) { size = (size << 8u64) | (b[at + i] => uint64); }
+    h.method = ELFCOMPRESS_ZLIB;
+    h.size = size;
+    h.align = sec.sh_addralign;
+    h.length = 12i64;
+    pass true;
+};
+
+func:unpack_one = bool(Session->:s, Place:file, int64:data_off, int64:index) never fails {
+    InputSec:sec = s.input_secs[index];
+    if ((sec.sh_flags & SHF_ALLOC) != 0u64 || sec.sh_type != SHT_PROGBITS) {
+        pass raw refuse_packed(s, file, sec.name, "only sections that aren't loaded may be compressed");
+    }
+    int64:from = data_off + (sec.sh_offset =>! int64);
+    PackedHeader:h = PackedHeader{ method: 0u32, size: 0u64, align: 1u64, length: 0i64 };
+    if (!(raw packed_header(s, sec, from, @h))) {
+        pass raw refuse_packed(s, file, sec.name, "its header is damaged");
+    }
+    if (h.method != ELFCOMPRESS_ZLIB && h.method != ELFCOMPRESS_ZSTD) {
+        pass raw refuse_packed(s, file, sec.name,
+                               string_concat("unknown method ", int_to_string(h.method => int64)));
+    }
+    if (h.align == 0u64) { h.align = 1u64; }
+    if (!(raw is_pow2_u64(h.align)) || h.align > SEC_ALIGN_MAX) {
+        pass raw refuse_packed(s, file, sec.name, "its header has an invalid alignment");
+    }
+    if (h.size > IMAGE_MAX) { pass raw refuse_packed(s, file, sec.name, "too large"); }
+
+    int64:size = h.size =>! int64;
+    int64:to = raw region_room(@s.in_map, size + ZSTD_ROOM);
+    if (to < 0i64) { pass raw refuse_packed(s, file, sec.name, "too large"); }
+    s.raw_bytes = raw region_view(s.in_map);
+    from = from + h.length;
+    int64:n = (sec.sh_size =>! int64) - h.length;
+    bool:ok = false;
+    if (h.method == ELFCOMPRESS_ZLIB) { ok = raw inflate(s.raw_bytes, from, n, to, size); }
+    else { ok = raw unzstd(s.raw_bytes, from, n, to, size); }
+    drop region_cut(@s.in_map, to + size);
+    s.raw_bytes = raw region_view(s.in_map);
+    if (!ok) { pass raw refuse_packed(s, file, sec.name, "its data is damaged"); }
+
+    if ((sec.sh_flags & SHF_COMPRESSED) == 0u64) {
+        // .zdebug_info stands for .debug_info.
+        string:old_name = raw str_text(s, sec.name);
+        string:bare = raw str_slice_safe(old_name, 2i64, old_name.len);
+        s.input_secs[index].name = raw intern_str(s, string_concat(".", bare));
+    }
+    s.input_secs[index].sh_offset = (to - data_off) =>! uint64;
+    s.input_secs[index].sh_size = h.size;
+    s.input_secs[index].sh_flags = sec.sh_flags & (~SHF_COMPRESSED);
+    s.input_secs[index].sh_addralign = h.align;
+    pass true;
+};
+
+// Unpack those of a file's sections that are going to be used. `data_off` is where the
+// file stands in Session.raw_bytes.
+pub func:unpack_sections = bool(Session->:s, Place:file, int64:data_off, int64:first, int64:count) never fails {
+    for (int64:i in first...(first + count)) {
+        InputSec:sec = s.input_secs[i];
+        if (sec.discarded) { continue; }
+        if ((sec.sh_flags & SHF_COMPRESSED) == 0u64 && !(raw str_starts_lit(s, sec.name, ".zdebug_"))) { continue; }
+        if (!(raw unpack_one(s, file, data_off, i))) { pass false; }
+    }
+    pass true;
+};

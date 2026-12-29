@@ -1,5 +1,5 @@
-// Flat-table linker IR structures: InputFile, InputSec, InputSym, InputReloc,
-// MergeFrag, Symbol, OutSec, Phdr, SlotPlan, EhCie, EhFde (plan doc 05 WP-04).
+// Flat-table linker IR structures: InputFile, InputSec, InputSym, MergeFrag,
+// Symbol, OutSec, Phdr, SlotPlan, EhCie, EhFde (plan doc 05 WP-04).
 
 mod:ir_link;
 
@@ -26,6 +26,7 @@ pub struct:InputFile = {
     int64:data_off;      // byte offset into Session.raw_bytes
     int64:data_len;
     int64:order;         // deterministic file order (doc 01 section 2.3)
+    int64:pos;           // place on the command line, the same for a whole --start-group
     int64:first_sec;     // range in Session.input_secs
     int64:sec_count;
     int64:first_sym;     // range in Session.input_syms (all symbols in file's symtab/dynsym)
@@ -36,6 +37,9 @@ pub struct:InputFile = {
     bool:has_gnu_stack;
     bool:gnu_stack_exec;
     bool:has_code;
+    int64:archive;       // the archive it was taken from (index in Session.archives), or -1
+    uint64:relro_lo;     // PT_GNU_RELRO of a shared library, as [relro_lo, relro_hi)
+    uint64:relro_hi;
 };
 
 // One input section from an ET_REL object (or a synthetic section).
@@ -54,7 +58,8 @@ pub struct:InputSec = {
     uint32:sh_info;
     uint64:sh_addralign;
     uint64:sh_entsize;
-    int64:first_reloc;   // range in Session.relocs
+    int64:rel_off;       // offset of its first Elf64_Rela in Session.raw_bytes
+    int64:first_reloc;   // range in Session.rel_state
     int64:reloc_count;
     GroupId:group;       // owning COMDAT group, or NO_GROUP
     bool:discarded;      // dropped by COMDAT, /DISCARD/, or --gc-sections
@@ -66,11 +71,19 @@ pub struct:InputSec = {
     uint64:out_offset;   // offset inside output section
 };
 
+pub func:no_input_sec = InputSec() pure never fails {
+    pass InputSec{
+        id: NO_SEC, file: NO_FILE, shndx: 0i64, name: NO_STR, sh_type: 0u32, sh_flags: 0u64,
+        sh_addr: 0u64, sh_offset: 0u64, sh_size: 0u64, sh_link: 0u32, sh_info: 0u32,
+        sh_addralign: 1u64, sh_entsize: 0u64, rel_off: 0i64, first_reloc: 0i64, reloc_count: 0i64,
+        group: NO_GROUP, discarded: false, live: false, merged: false,
+        first_frag: 0i64, frag_count: 0i64, out_sec: NO_OUT_SEC, out_offset: 0u64
+    };
+};
+
 // One per-file ELF symbol entry (index i in file's symtab/dynsym).
 #[derive(Copy)]
 pub struct:InputSym = {
-    FileId:file;
-    int64:elf_index;
     StrId:name;
     StrId:version;       // version name for shared defs / .symver, or NO_STR
     bool:ver_default;    // true for @@ default version, false for @ non-default
@@ -82,21 +95,6 @@ pub struct:InputSym = {
     uint64:value;
     uint64:size;
     SymId:global_sym;    // resolved global Symbol handle for non-local symbols, or NO_SYM
-};
-
-// One Rela relocation entry attached to an InputSec.
-#[derive(Copy)]
-pub struct:InputReloc = {
-    RelocId:id;
-    SecId:sec;
-    uint64:r_offset;
-    uint32:r_type;
-    int64:sym_index;     // index into owning file's local+global symtab
-    int64:r_addend;      // signed 64-bit addend
-    TlsRelaxKind:tls_relax;
-    bool:got_relaxed;    // GOTPCRELX / REX_GOTPCRELX relaxed to lea/call/jmp
-    bool:consumed;       // TLS __tls_get_addr call relocation consumed by prior TLSGD/TLSLD
-    GotSlotId:got_slot;  // assigned GOT slot (for both global and local GOT/TLS relocs)
 };
 
 // One deduplicated piece of an SHF_MERGE section (doc 01 section 1.3).
@@ -126,8 +124,16 @@ pub struct:ComdatGroup = {
     bool:kept;
 };
 
+// What the relocations of kept sections need of a symbol (Symbol.needs).
+pub fixed uint8:NEED_GOT   = 1u8;  // a GOT slot that holds its address
+pub fixed uint8:NEED_PLT   = 2u8;  // a stub to call it through
+pub fixed uint8:NEED_ADDR  = 4u8;  // an address fixed at link time: a copy of a library's object, or a stub
+pub fixed uint8:NEED_TLSGD = 8u8;  // a module and offset pair
+pub fixed uint8:NEED_TLSIE = 16u8; // a slot with its offset from the thread pointer
+
 // Global symbol table entry (doc 02 section 1.1).
 // References, definition, and archive candidate are tracked separately.
+// A local symbol gets one too (`is_local`) once it needs a GOT slot or a stub.
 #[derive(Copy)]
 pub struct:Symbol = {
     SymId:id;
@@ -142,19 +148,19 @@ pub struct:Symbol = {
     uint64:def_size;
     uint64:def_align;    // for SHN_COMMON merging
     uint8:def_type;      // STT_*
-    uint8:visibility;    // strictest STV_*
+    uint8:visibility;    // strictest STV_* of its mentions in objects
+    uint8:lib_vis;       // STV_* it has in the library that defines it
+    bool:lib_weak;       // it's weak there
+    bool:is_local;       // stands for a local symbol of one file
+    bool:is_unique;      // STB_GNU_UNIQUE
     bool:is_synth;       // linker-synthesized symbol (doc 02 section 1.6)
     bool:is_exported;
+    int64:ver_node;      // its version, a node of the version script, or -1
     bool:preemptible;
     bool:in_dynsym;
-    bool:ver_weak;       // true if all references to versioned shared sym are weak
-    // Archive candidate (doc 01 section 2.2, doc 02 section 1.1)
-    int64:cand_archive;  // index into Session.archives, -1 if none
-    int64:cand_member;   // member offset/index in archive, -1 if none
-    // First reference site (for diagnostics & backrefs)
+    uint8:needs;         // NEED_* flags
+    // First file that refers to it (for diagnostics & backrefs)
     FileId:first_ref_file;
-    SecId:first_ref_sec;
-    uint64:first_ref_off;
     // Dynamic / GOT / PLT / Copy / IFUNC slot assignments
     int64:dynsym_idx;    // 0 if not in .dynsym
     GotSlotId:got_slot;
@@ -166,6 +172,36 @@ pub struct:Symbol = {
     uint64:copy_offset;  // offset in .bss or .bss.rel.ro
     bool:copy_in_relro;
     uint64:final_vaddr;  // computed after layout
+};
+
+// True if only the loader knows the symbol's address. A copied object and a
+// function whose stub is its address have one in the image.
+pub func:sym_is_dynamic = bool(Symbol->:g) never fails {
+    if (g.needs_copy || g.canonical_plt) { pass false; }
+    pass g.preemptible || g.def == DefKind.SharedDef;
+};
+
+// True for an IFUNC of this image, which is reached through its stub.
+pub func:sym_is_local_ifunc = bool(Symbol->:g) never fails {
+    pass g.def_type == STT_GNU_IFUNC && g.def != DefKind.None &&
+         g.def != DefKind.SharedDef && !g.preemptible;
+};
+
+// foo@V, which an object names. Session.versioned lists them, so that libraries
+// can be asked for that version.
+#[derive(Copy)]
+pub struct:VersionedSym = {
+    StrId:name;
+    StrId:version;
+    SymId:sym;
+};
+
+// A relocation that refers to a symbol nothing defines.
+#[derive(Copy)]
+pub struct:UndefUse = {
+    SymId:sym;
+    SecId:sec;
+    int64:rel;           // the relocation's number in its section
 };
 
 // One output section.
@@ -215,11 +251,8 @@ pub enum:GotKind = {
 pub struct:GotSlot = {
     GotSlotId:id;
     GotKind:kind;
-    SymId:sym;
-    SecId:local_sec;     // for local (NO_SYM) GOT or TLS-GD slots
-    uint64:local_off;
-    uint64:offset;       // offset inside .got (or .got.plt for IFUNC under lazy)
-    bool:in_got_plt;
+    SymId:sym;           // NO_SYM for the module's own GotTlsLd pair
+    uint64:offset;       // offset inside .got
 };
 
 #[derive(Copy)]
@@ -233,29 +266,36 @@ pub struct:PltSlot = {
     int64:rela_plt_idx;
 };
 
+// What a dynamic relocation is applied to.
+#[derive(Copy)]
+pub enum:DynArea = {
+    InSection;           // an input section
+    InGot;
+    InGotPlt;
+    InCopyBss;           // the copies of writable library objects
+    InCopyRelro;         // the copies of read-only ones
+};
+
+// The table a dynamic relocation is written to.
+#[derive(Copy)]
+pub enum:DynTable = { RelaDyn; RelaPlt; RelaIplt; };
+
 #[derive(Copy)]
 pub struct:DynReloc = {
-    OutSecId:target_sec;
-    SecId:in_sec;        // NO_SEC if target is a synthetic section (.got/.got.plt/.bss/.bss.rel.ro)
-    uint64:offset;       // offset in target_sec (or in_sec if in_sec != NO_SEC)
+    DynTable:table;
+    DynArea:area;
+    SecId:in_sec;        // the section, for InSection
+    uint64:offset;       // inside that section or table
     uint32:r_type;
-    SymId:sym;           // NO_SYM for RELATIVE/IRELATIVE/local DTPMOD64
-    SecId:local_sec;     // for local RELATIVE/IRELATIVE targeting a local InputSec
+    SymId:sym;           // NO_SYM for the module itself, or a RELATIVE of a section
     int64:addend;
-    bool:in_rela_plt;
-    bool:in_rela_iplt;
-    bool:target_is_got;
-    bool:target_is_got_plt;
-    bool:target_is_copy_bss;
-    bool:target_is_copy_relro;
 };
 
 // Summary of all scan-phase sizing decisions (fixed before layout; doc 00 section 2).
 #[derive(Copy)]
 pub struct:SlotPlan = {
     bool:allow_got_relax;
-    bool:has_tls_ld_slot;
-    uint64:tls_ld_got_off;
+    GotSlotId:tls_ld_slot; // the module's own TLS pair, or NO_GOT_SLOT
     bool:has_static_tls;
     int64:got_count;
     int64:plt_count;
@@ -286,7 +326,8 @@ pub struct:DynSymItem = {
 pub struct:VerNeedLib = {
     StrId:soname;
     uint32:soname_off;
-    int64:first_aux;
+    int64:first_aux;     // chain of Session.verneed_auxs, or -1
+    int64:last_aux;
     int64:aux_count;
 };
 
@@ -297,6 +338,20 @@ pub struct:VerNeedAux = {
     uint32:elf_hash;
     uint16:out_ndx;
     bool:weak_only;
+    int64:next;          // next version of the same library, or -1
+};
+
+// How the value of a .dynamic entry is found once layout is fixed.
+#[derive(Copy)]
+pub enum:DynValue = { PlainValue; SecAddress; SecSize; SymAddress; };
+
+#[derive(Copy)]
+pub struct:DynEntry = {
+    uint64:tag;
+    DynValue:kind;
+    uint64:value;        // for PlainValue
+    StrId:sec;           // name of an output section
+    SymId:sym;
 };
 
 // Fixed post-scan / pre-layout sizes & post-layout handles of synthetic ELF sections.
@@ -307,7 +362,6 @@ pub struct:DynTables = {
     int64:symoffset;     // first exported symbol index in .dynsym
     int64:nbuckets;
     int64:bloom_words;
-    int64:dyn_entries;   // count of Elf64_Dyn entries including DT_NULL
     uint64:tls_vaddr;
     uint64:tls_filesz;
     uint64:tls_memsz;
@@ -352,7 +406,9 @@ pub struct:EhCie = {
     uint8:fde_enc;       // 'R' pointer encoding
     uint8:lsda_enc;      // 'L' pointer encoding
     uint8:pers_enc;      // 'P' pointer encoding
-    SymId:personality;
+    int64:pers_rel;      // the relocation of its personality routine, or -1
+    int64:first_rel;     // relocations that may lie in the record, numbered in its section
+    int64:rel_count;
     bool:live;
     int64:canon_cie;     // deduplicated canonical CIE index
     uint64:out_offset;
@@ -365,6 +421,8 @@ pub struct:EhFde = {
     uint64:offset;
     uint64:length;
     bool:is_64bit_len;
+    int64:first_rel;     // as in EhCie
+    int64:rel_count;
     int64:cie_idx;
     SecId:target_sec;    // section of initial_location relocation
     uint64:target_off;
@@ -389,13 +447,11 @@ pub struct:ArchiveMember = {
 
 #[derive(Copy)]
 pub struct:Archive = {
-    int64:idx;
     StrId:path;
     StrId:dir;           // directory containing the archive (for thin archives)
     bool:is_thin;
-    bool:whole_archive;
-    int64:order;
-    int64:first_member;
+    int64:last_pos;      // InputFile.pos of its last mention, for --warn-backrefs
+    int64:first_member;  // range in Session.archive_members
     int64:member_count;
 };
 
@@ -417,6 +473,7 @@ pub struct:VerNode = {
     int64:first_rule;
     int64:rule_count;
     uint16:out_ndx;      // assigned 2..N in output .gnu.version_d
+    uint32:name_off;     // offset of its name in .dynstr
 };
 
 #[derive(Copy)]

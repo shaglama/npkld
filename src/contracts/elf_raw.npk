@@ -172,13 +172,20 @@ pub fixed uint64:DT_VERNEED         = 06FFFFFFEhexu64;
 pub fixed uint64:DT_VERNEEDNUM      = 06FFFFFFFhexu64;
 
 // DT_FLAGS & DT_FLAGS_1 bits
+pub fixed uint64:DF_ORIGIN     = 01hexu64;
 pub fixed uint64:DF_SYMBOLIC   = 02hexu64;
 pub fixed uint64:DF_BIND_NOW   = 08hexu64;
 pub fixed uint64:DF_STATIC_TLS = 010hexu64;
 
-pub fixed uint64:DF_1_NOW      = 01hexu64;
-pub fixed uint64:DF_1_NODELETE = 08hexu64;
-pub fixed uint64:DF_1_PIE      = 08000000hexu64;
+pub fixed uint64:DF_1_NOW       = 01hexu64;
+pub fixed uint64:DF_1_GLOBAL    = 02hexu64;
+pub fixed uint64:DF_1_NODELETE  = 08hexu64;
+pub fixed uint64:DF_1_INITFIRST = 020hexu64;
+pub fixed uint64:DF_1_NOOPEN    = 040hexu64;
+pub fixed uint64:DF_1_ORIGIN    = 080hexu64;
+pub fixed uint64:DF_1_INTERPOSE = 0400hexu64;
+pub fixed uint64:DF_1_NODEFLIB  = 0800hexu64;
+pub fixed uint64:DF_1_PIE       = 08000000hexu64;
 
 // GNU symbol version flags & special indices
 pub fixed uint16:VER_NDX_LOCAL  = 0u16;

@@ -18,38 +18,135 @@ use "../resolve/symtab.npk".*;
 use "../resolve/synth_syms.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../input/version_script.npk".*;
+use "../input/reloc_view.npk".*;
+use "../input/eh_split.npk".*;
 
-func:mark_sec_live = NIL(Session->:s, SecId:sid, List<int64>->:queue) never fails {
-    if (sid.i <= 0i64 || sid.i > s.input_secs.count) { pass NIL; }
-    int64:idx = sid.i - 1i64;
-    InputSec:sec = s.input_secs[idx];
+fixed int64:NONE = -1i64;
+
+// What stays along with a section, as chains through lists of indexes that end
+// with NONE.
+struct:Graph = {
+    List<int64>:queue;       // live sections, in the order they were found
+    List<int64>:fde_first;   // by section: the FDEs that describe its code
+    List<int64>:fde_next;    // by FDE
+    List<int64>:order_first; // by section: the SHF_LINK_ORDER sections linked to it
+    List<int64>:order_next;  // by section
+    List<int64>:group_first; // by group: its members
+    List<int64>:group_next;  // by section
+    List<StrId>:kept_names;  // sections that __start_NAME and __stop_NAME keep
+};
+
+func:chains = List<int64>(int64:n) never fails {
+    List<int64>:out = raw list_init::<int64>(n + 1i64);
+    for (int64:i in 0i64...(n + 1i64)) { drop list_push(@out, NONE); }
+    pass out;
+};
+
+func:build_graph = Graph(Session->:s) never fails {
+    int64:n = s.input_secs.count;
+    Graph:g = Graph{
+        queue: raw list_init::<int64>(n + 1i64),
+        fde_first: raw chains(n), fde_next: raw chains(s.eh_fdes.count),
+        order_first: raw chains(n), order_next: raw chains(n),
+        group_first: raw chains(s.groups.count), group_next: raw chains(n),
+        kept_names: raw list_init::<StrId>(4i64)
+    };
+    for (int64:i in 0i64...s.eh_fdes.count) {
+        int64:target = s.eh_fdes[i].target_sec.i - 1i64;
+        if (target < 0i64) { continue; }
+        g.fde_next[i] = g.fde_first[target];
+        g.fde_first[target] = i;
+    }
+    for (int64:i in 0i64...n) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.discarded) { continue; }
+        if (sec.group.i > 0i64) {
+            g.group_next[i] = g.group_first[sec.group.i];
+            g.group_first[sec.group.i] = i;
+        }
+        if ((sec.sh_flags & SHF_LINK_ORDER) != 0u64) {
+            InputFile->:f = @s.files[sec.file.i - 1i64];
+            if ((sec.sh_link => int64) >= f.sec_count) { continue; }
+            int64:to = f.first_sec + (sec.sh_link => int64);
+            g.order_next[i] = g.order_first[to];
+            g.order_first[to] = i;
+        }
+    }
+    pass g;
+};
+
+func:mark_section = NIL(Session->:s, Graph->:g, SecId:id) never fails {
+    if (id.i <= 0i64) { pass NIL; }
+    InputSec->:sec = @s.input_secs[id.i - 1i64];
     if (sec.discarded || sec.live || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass NIL; }
     sec.live = true;
-    s.input_secs[idx] = sec;
-    drop list_push(queue, idx);
+    drop list_push(@g.queue, id.i - 1i64);
     pass NIL;
 };
 
-func:mark_sym_live = NIL(Session->:s, SymId:sym_id, List<int64>->:queue) never fails {
-    if (sym_id.i <= 0i64 || sym_id.i > s.symbols.count) { pass NIL; }
-    Symbol:gs = s.symbols[sym_id.i - 1i64];
-    if (gs.def_sec.i > 0i64 && gs.def != DefKind.SharedDef) {
-        drop mark_sec_live(s, gs.def_sec, queue);
-        InputSec:ts = s.input_secs[gs.def_sec.i - 1i64];
-        if (ts.merged) {
-            int64:fidx = raw find_merge_frag(s, gs.def_sec, gs.def_value);
-            if (fidx >= 0i64) {
-                MergeFrag:mf = s.merge_frags[fidx];
-                mf.live = true;
-                s.merge_frags[fidx] = mf;
-            }
-        }
+// Keep what lies at offset `off` of a section.
+func:mark_place = NIL(Session->:s, Graph->:g, SecId:id, uint64:off) never fails {
+    drop mark_section(s, g, id);
+    if (id.i <= 0i64 || !s.input_secs[id.i - 1i64].merged) { pass NIL; }
+    int64:frag = raw find_merge_frag(s, id, off);
+    if (frag >= 0i64) { s.merge_frags[frag].live = true; }
+    pass NIL;
+};
+
+// __start_NAME and __stop_NAME keep every section NAME.
+func:mark_start_stop = NIL(Session->:s, Graph->:g, StrId:name) never fails {
+    StrId:sec_name = raw start_stop_section(s, name);
+    if (sec_name.i <= 0i64) { pass NIL; }
+    for (int64:i in 0i64...g.kept_names.count) {
+        if (g.kept_names[i].i == sec_name.i) { pass NIL; }
+    }
+    drop list_push(@g.kept_names, sec_name);
+    for (int64:i in 0i64...s.input_secs.count) {
+        if (s.input_secs[i].name.i == sec_name.i) { drop mark_section(s, g, s.input_secs[i].id); }
     }
     pass NIL;
 };
 
-func:is_root_section = bool(Session->:s, InputSec:sec) never fails {
+func:mark_symbol = NIL(Session->:s, Graph->:g, SymId:id) never fails {
+    if (id.i <= 0i64) { pass NIL; }
+    Symbol:sym = s.symbols[id.i - 1i64];
+    if (sym.def == DefKind.SharedDef) { pass NIL; }
+    if (sym.def_sec.i > 0i64) { drop mark_place(s, g, sym.def_sec, sym.def_value); }
+    if (sym.is_synth && !s.opts.start_stop_gc) { drop mark_start_stop(s, g, sym.name); }
+    pass NIL;
+};
+
+// Keep what relocation `ri` of section number `si` refers to.
+func:mark_target = NIL(Session->:s, Graph->:g, int64:si, int64:ri) never fails {
+    InputReloc:rel = raw reloc_get(s, @s.input_secs[si], ri);
+    if (rel.r_type == R_X86_64_NONE) { pass NIL; }
+    InputSym:isym = s.input_syms[s.files[s.input_secs[si].file.i - 1i64].first_sym + rel.sym_index];
+    if (isym.global_sym.i > 0i64) {
+        drop mark_symbol(s, g, isym.global_sym);
+        pass NIL;
+    }
+    uint64:off = isym.value;
+    if (isym.typ == STT_SECTION) {
+        off = off +% (rel.r_addend =>! uint64) +% (is (raw reloc_is_pcrel(rel.r_type)) : 4u64 : 0u64);
+    }
+    drop mark_place(s, g, isym.sec, off);
+    pass NIL;
+};
+
+func:kept_by_script = bool(Session->:s, InputSec->:sec) never fails {
+    for (int64:i in 0i64...s.scr_items.count) {
+        ScrItem->:it = @s.scr_items[i];
+        if (it.kind == ScrItemKind.ItemInputPat && it.keep) {
+            if (raw glob_match(raw str_text(s, it.sec_pat), raw str_text(s, sec.name))) { pass true; }
+        }
+    }
+    pass false;
+};
+
+func:is_root_section = bool(Session->:s, InputSec->:sec) never fails {
     if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass false; }
+    // Unwind data keeps nothing by itself.
+    if (raw is_eh_frame(s, sec)) { pass false; }
     if ((sec.sh_flags & SHF_GNU_RETAIN) != 0u64) { pass true; }
     if (sec.sh_type == SHT_PREINIT_ARRAY || sec.sh_type == SHT_INIT_ARRAY || sec.sh_type == SHT_FINI_ARRAY) {
         pass true;
@@ -63,236 +160,95 @@ func:is_root_section = bool(Session->:s, InputSec:sec) never fails {
         raw str_starts_lit(s, sec.name, ".dtors")) {
         pass true;
     }
-    // KEEP(...) rules from -T linker script.
-    if (s.has_script) {
-        string:snm = raw str_text(s, sec.name);
-        for (int64:ii in 0i64...s.scr_items.count) {
-            ScrItem:it = s.scr_items[ii];
-            if (it.kind == ScrItemKind.ItemInputPat && it.keep) {
-                if (raw glob_match(raw str_text(s, it.sec_pat), snm)) { pass true; }
-            }
-        }
-    }
-    pass false;
+    pass s.has_script && (raw kept_by_script(s, sec));
 };
 
-// Run --gc-sections mark-sweep and mark live MergeFrags & EhFdes.
+func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
+    for (int64:i in 0i64...s.input_secs.count) {
+        if (raw is_root_section(s, @s.input_secs[i])) { drop mark_section(s, g, s.input_secs[i].id); }
+    }
+    drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.entry)));
+    drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.init_sym)));
+    drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.fini_sym)));
+    for (int64:i in 0i64...s.symbols.count) {
+        RefFlags:refs = s.symbols[i].refs;
+        if (s.symbols[i].is_exported || (raw ref_has_shared(refs)) || (raw ref_has_cli(refs))) {
+            drop mark_symbol(s, g, s.symbols[i].id);
+        }
+    }
+    // Symbols the expressions of a script use (doc 03 section 3).
+    for (int64:i in 0i64...s.scr_exprs.count) {
+        if (s.scr_exprs[i].kind == ScrExprKind.ExprSym) {
+            drop mark_symbol(s, g, raw sym_find(s, s.scr_exprs[i].name));
+        }
+    }
+    pass NIL;
+};
+
+// An FDE stays with the code it describes, and keeps its CIE, the personality
+// routine and the exception table.
+func:keep_fde = NIL(Session->:s, int64:i) never fails {
+    s.eh_fdes[i].live = true;
+    s.eh_cies[s.eh_fdes[i].cie_idx].live = true;
+    s.input_secs[s.eh_fdes[i].sec.i - 1i64].live = true;
+    pass NIL;
+};
+
+// Mark everything the live section `si` keeps.
+func:follow = NIL(Session->:s, Graph->:g, int64:si) never fails {
+    int64:group = s.input_secs[si].group.i;
+    for (int64:ri in 0i64...s.input_secs[si].reloc_count) { drop mark_target(s, g, si, ri); }
+    if (group > 0i64) {
+        int64:member = g.group_first[group];
+        while (member != NONE) unbounded { // a chain of distinct sections
+            drop mark_section(s, g, s.input_secs[member].id);
+            member = g.group_next[member];
+        }
+        g.group_first[group] = NONE; // once is enough
+    }
+    int64:linked = g.order_first[si];
+    while (linked != NONE) unbounded {
+        drop mark_section(s, g, s.input_secs[linked].id);
+        linked = g.order_next[linked];
+    }
+    int64:f = g.fde_first[si];
+    while (f != NONE) unbounded {
+        drop keep_fde(s, f);
+        EhCie:cie = s.eh_cies[s.eh_fdes[f].cie_idx];
+        if (cie.pers_rel >= 0i64) { drop mark_target(s, g, cie.sec.i - 1i64, cie.pers_rel); }
+        drop mark_section(s, g, s.eh_fdes[f].lsda_sec);
+        f = g.fde_next[f];
+    }
+    pass NIL;
+};
+
+// Split mergeable sections, drop what --gc-sections can't reach, and find the
+// live unwind records and the pieces that are equal.
 pub func:run_gc_and_merge = NIL(Session->:s) never fails {
-    // First split SHF_MERGE sections so fragment liveness can be tracked accurately.
     drop split_merge_sections(s);
-
-    if (!s.opts.gc_sections) {
-        // Without --gc-sections, every non-discarded alloc section and its FDEs/CIEs are live.
+    if (s.opts.gc_sections) {
+        for (int64:i in 0i64...s.merge_frags.count) { s.merge_frags[i].live = false; }
+        Graph:g = raw build_graph(s);
+        drop mark_roots(s, @g);
+        int64:head = 0i64;
+        while (head < g.queue.count) unbounded { // every section enters the queue once
+            drop follow(s, @g, g.queue[head]);
+            head = head + 1i64;
+        }
         for (int64:i in 0i64...s.input_secs.count) {
-            InputSec:sec = s.input_secs[i];
-            if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
-                sec.live = true;
-                s.input_secs[i] = sec;
-            }
+            InputSec->:sec = @s.input_secs[i];
+            if (!sec.live && (sec.sh_flags & SHF_ALLOC) != 0u64) { sec.discarded = true; }
         }
-        for (int64:fi in 0i64...s.eh_fdes.count) {
-            EhFde:fde = s.eh_fdes[fi];
-            if (fde.target_sec.i > 0i64 && s.input_secs[fde.target_sec.i - 1i64].live) {
-                fde.live = true;
-                s.eh_fdes[fi] = fde;
-                EhCie:cie = s.eh_cies[fde.cie_idx];
-                cie.live = true;
-                s.eh_cies[fde.cie_idx] = cie;
-            }
+    } else {
+        for (int64:i in 0i64...s.input_secs.count) {
+            InputSec->:sec = @s.input_secs[i];
+            if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) { sec.live = true; }
         }
-        drop dedup_merge_frags(s);
-        pass NIL;
-    }
-
-    // With --gc-sections: initially mark all MergeFrags dead; only referenced ones survive.
-    for (int64:mi in 0i64...s.merge_frags.count) {
-        MergeFrag:mf = s.merge_frags[mi];
-        mf.live = false;
-        s.merge_frags[mi] = mf;
-    }
-
-    List<int64>:queue = raw list_init::<int64>(64i64);
-
-    // 1. Seed section roots (excluding .eh_frame, which keeps nothing by itself).
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (raw str_eq_lit(s, sec.name, ".eh_frame") || sec.sh_type == SHT_X86_64_UNWIND) {
-            continue;
-        }
-        if (raw is_root_section(s, sec)) {
-            drop mark_sec_live(s, sec.id, @queue);
+        for (int64:i in 0i64...s.eh_fdes.count) {
+            SecId:target = s.eh_fdes[i].target_sec;
+            if (target.i > 0i64 && s.input_secs[target.i - 1i64].live) { drop keep_fde(s, i); }
         }
     }
-
-    // 2. Seed symbol roots: entry, -init, -fini, -u, --require-defined, exported / shared-ref symbols.
-    drop mark_sym_live(s, raw sym_find(s, raw intern_str(s, s.opts.entry)), @queue);
-    drop mark_sym_live(s, raw sym_find(s, raw intern_str(s, s.opts.init_sym)), @queue);
-    drop mark_sym_live(s, raw sym_find(s, raw intern_str(s, s.opts.fini_sym)), @queue);
-    for (int64:ui in 0i64...s.opts.undef_syms.count) {
-        string:nm = string_from_bytes(s.opts.undef_syms[ui].ptr, s.opts.undef_syms[ui].len);
-        drop mark_sym_live(s, raw sym_find(s, raw intern_str(s, nm)), @queue);
-    }
-    for (int64:ri in 0i64...s.opts.req_def_syms.count) {
-        string:nm = string_from_bytes(s.opts.req_def_syms[ri].ptr, s.opts.req_def_syms[ri].len);
-        drop mark_sym_live(s, raw sym_find(s, raw intern_str(s, nm)), @queue);
-    }
-    for (int64:gi in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[gi];
-        if (gs.is_exported || (raw ref_has_shared(gs.refs))) {
-            drop mark_sym_live(s, gs.id, @queue);
-        }
-    }
-    // Script expression symbol references are also roots (doc 03 section 3).
-    if (s.has_script) {
-        for (int64:ei in 0i64...s.scr_exprs.count) {
-            ScrExpr:ex = s.scr_exprs[ei];
-            if (ex.kind == ScrExprKind.ExprSym && ex.name.i > 0i64) {
-                drop mark_sym_live(s, raw sym_find(s, ex.name), @queue);
-            }
-        }
-    }
-
-    // 3. BFS over section edges.
-    int64:head = 0i64;
-    int64:max_steps = (s.input_secs.count * 4i64) + 16i64;
-    while (head < queue.count && max_steps > 0i64) decreases max_steps {
-        max_steps = max_steps - 1i64;
-        int64:sidx = queue[head];
-        head = head + 1i64;
-        InputSec:sec = s.input_secs[sidx];
-        InputFile:f = s.files[sec.file.i - 1i64];
-
-        // 3a. Relocations from this kept section keep their targets (including weak refs).
-        for (int64:ri in 0i64...sec.reloc_count) {
-            InputReloc:rel = s.relocs[sec.first_reloc + ri];
-            if (rel.r_type == R_X86_64_NONE) { continue; }
-            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
-            SecId:tsec = NO_SEC;
-            uint64:tval = isym.value;
-
-            if (isym.bind != STB_LOCAL && isym.global_sym.i > 0i64) {
-                Symbol:gs = s.symbols[isym.global_sym.i - 1i64];
-                tsec = gs.def_sec;
-                tval = gs.def_value;
-                // __start_NAME / __stop_NAME keeps all input sections named NAME unless -z start-stop-gc.
-                if (gs.is_synth && !s.opts.start_stop_gc) {
-                    string:gnm = raw str_text(s, gs.name);
-                    string:snm = "";
-                    if (raw str_starts(gnm, "__start_") && gnm.len > 8i64) {
-                        snm = raw str_slice_safe(gnm, 8i64, gnm.len);
-                    } else if (raw str_starts(gnm, "__stop_") && gnm.len > 7i64) {
-                        snm = raw str_slice_safe(gnm, 7i64, gnm.len);
-                    }
-                    if (snm.len > 0i64 && (raw is_c_ident(snm))) {
-                        for (int64:k in 0i64...s.input_secs.count) {
-                            if (raw str_eq_lit(s, s.input_secs[k].name, snm)) {
-                                drop mark_sec_live(s, s.input_secs[k].id, @queue);
-                            }
-                        }
-                    }
-                }
-            } else {
-                tsec = isym.sec;
-            }
-
-            if (tsec.i > 0i64) {
-                drop mark_sec_live(s, tsec, @queue);
-                InputSec:ts = s.input_secs[tsec.i - 1i64];
-                if (ts.merged) {
-                    int64:target_off = tval =>! int64;
-                    if (isym.typ == STT_SECTION) {
-                        int64:bias = is (raw reloc_is_pcrel(rel.r_type)) : 4i64 : 0i64;
-                        target_off = target_off + rel.r_addend + bias;
-                    }
-                    if (target_off >= 0i64) {
-                        int64:fidx = raw find_merge_frag(s, tsec, target_off =>! uint64);
-                        if (fidx >= 0i64) {
-                            MergeFrag:mf = s.merge_frags[fidx];
-                            mf.live = true;
-                            s.merge_frags[fidx] = mf;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3b. SHT_GROUP co-liveness: a group is kept or dropped whole.
-        if (sec.group.i > 0i64) {
-            for (int64:k in f.first_sec...(f.first_sec + f.sec_count)) {
-                if (s.input_secs[k].group.i == sec.group.i) {
-                    drop mark_sec_live(s, s.input_secs[k].id, @queue);
-                }
-            }
-        }
-
-        // 3c. SHF_LINK_ORDER follows its linked section in the same file.
-        for (int64:k in f.first_sec...(f.first_sec + f.sec_count)) {
-            InputSec:cand = s.input_secs[k];
-            if ((cand.sh_flags & SHF_LINK_ORDER) != 0u64 && (cand.sh_link => int64) == sec.shndx) {
-                drop mark_sec_live(s, cand.id, @queue);
-            }
-        }
-
-        // 3d. .eh_frame FDEs belonging to this section keep their CIE, personality, and LSDA.
-        for (int64:fi in 0i64...s.eh_fdes.count) {
-            EhFde:fde = s.eh_fdes[fi];
-            if (!fde.live && fde.target_sec.i == sec.id.i) {
-                fde.live = true;
-                s.eh_fdes[fi] = fde;
-                EhCie:cie = s.eh_cies[fde.cie_idx];
-                cie.live = true;
-                s.eh_cies[fde.cie_idx] = cie;
-                if (cie.personality.i > 0i64) {
-                    drop mark_sym_live(s, cie.personality, @queue);
-                }
-                if (fde.lsda_sec.i > 0i64) {
-                    drop mark_sec_live(s, fde.lsda_sec, @queue);
-                }
-                // Keep the owning .eh_frame section itself live so fallback copy works if needed.
-                if (fde.sec.i > 0i64) {
-                    InputSec:ehs = s.input_secs[fde.sec.i - 1i64];
-                    ehs.live = true;
-                    s.input_secs[fde.sec.i - 1i64] = ehs;
-                }
-            }
-        }
-    }
-
-    // 4. Discard every alloc section not marked live.
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64 && !sec.live) {
-            sec.discarded = true;
-            s.input_secs[si] = sec;
-        }
-    }
-
-    // 4b. Recompute object reference flags strictly from live sections so dead
-    //     code referencing an undefined symbol doesn't fail --gc-sections links.
-    for (int64:gi in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[gi];
-        gs.refs = RefFlags{ bits: gs.refs.bits & REF_SHARED };
-        s.symbols[gi] = gs;
-    }
-    drop seed_cli_undefs(s);
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64) { continue; }
-        InputFile:f = s.files[sec.file.i - 1i64];
-        if (f.kind != InputFileKind.ObjFile) { continue; }
-        for (int64:ri in 0i64...sec.reloc_count) {
-            InputReloc:rel = s.relocs[sec.first_reloc + ri];
-            if (rel.r_type == R_X86_64_NONE) { continue; }
-            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
-            if (isym.bind == STB_LOCAL || isym.global_sym.i <= 0i64) { continue; }
-            Symbol:gs = s.symbols[isym.global_sym.i - 1i64];
-            if (isym.bind == STB_WEAK) { gs.refs = raw ref_add(gs.refs, REF_WEAK_OBJ); }
-            else { gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ); }
-            s.symbols[isym.global_sym.i - 1i64] = gs;
-        }
-    }
-
-    // 5. Deduplicate live SHF_MERGE fragments.
     drop dedup_merge_frags(s);
     pass NIL;
 };

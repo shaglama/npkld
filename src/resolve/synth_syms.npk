@@ -1,9 +1,6 @@
-// Linker-synthesized symbols (plan doc 02 section 1.6 & doc 05 WP-17).
-//
-// Made only when referred to and not defined by an object.
-// Hidden except __start_NAME / __stop_NAME which are protected.
-// __rela_iplt_start/_end are synthesized ONLY in StaticExec; in all other
-// modes they remain undefined weak (value 0) per doc 02 section 3.
+// The names the linker makes (plan doc 02 section 1.6 & doc 05 WP-17): made when
+// something refers to them and no object defines them. Which ones exist is
+// settled before the scan, their values after layout.
 
 mod:synth_syms;
 
@@ -13,184 +10,201 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
 
 pub func:is_c_ident = bool(string:s) pure never fails {
     if (s.len == 0i64) { pass false; }
-    uint8:c0 = s.ptr[0i64];
-    bool:ok0 = (c0 >= 65u8 && c0 <= 90u8) || (c0 >= 97u8 && c0 <= 122u8) || c0 == 95u8;
-    if (!ok0) { pass false; }
-    for (int64:i in 1i64...s.len) {
+    for (int64:i in 0i64...s.len) {
         uint8:c = s.ptr[i];
-        bool:ok = (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) ||
-                  (c >= 48u8 && c <= 57u8) || c == 95u8;
-        if (!ok) { pass false; }
+        bool:letter = ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) || c == 95u8;
+        if (!letter && (i == 0i64 || c < 48u8 || c > 57u8)) { pass false; }
     }
     pass true;
 };
 
-// Check whether any non-discarded alloc input section has name `sec_name`.
-func:has_input_sec_named = bool(Session->:s, string:sec_name) never fails {
-    for (int64:i in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[i];
-        if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) {
-            if (raw str_eq_lit(s, sec.name, sec_name)) { pass true; }
-        }
-    }
-    pass false;
+// The section that a name __start_NAME or __stop_NAME speaks of, or NO_STR.
+pub func:start_stop_section = StrId(Session->:s, StrId:name) never fails {
+    int64:skip = 0i64;
+    if (raw str_starts_lit(s, name, "__start_")) { skip = 8i64; }
+    else if (raw str_starts_lit(s, name, "__stop_")) { skip = 7i64; }
+    else { pass NO_STR; }
+    string:full = raw str_text(s, name);
+    string:rest = raw str_slice_safe(full, skip, full.len);
+    if (!(raw is_c_ident(rest))) { pass NO_STR; }
+    pass raw intern_str(s, rest);
 };
 
-func:is_known_fixed_synth = bool(Session->:s, string:nm) never fails {
-    if (raw str_eq(nm, "__ehdr_start") || raw str_eq(nm, "__executable_start") ||
-        raw str_eq(nm, "_GLOBAL_OFFSET_TABLE_") ||
-        raw str_eq(nm, "__preinit_array_start") || raw str_eq(nm, "__preinit_array_end") ||
-        raw str_eq(nm, "__init_array_start") || raw str_eq(nm, "__init_array_end") ||
-        raw str_eq(nm, "__fini_array_start") || raw str_eq(nm, "__fini_array_end") ||
-        raw str_eq(nm, "etext") || raw str_eq(nm, "_etext") ||
-        raw str_eq(nm, "edata") || raw str_eq(nm, "_edata") ||
-        raw str_eq(nm, "end") || raw str_eq(nm, "_end") ||
-        raw str_eq(nm, "__bss_start") || raw str_eq(nm, "__dso_handle")) {
-        pass true;
-    }
-    if (raw str_eq(nm, "_DYNAMIC")) {
-        pass raw link_mode_has_dynamic(s.opts.mode);
-    }
-    if (raw str_eq(nm, "__rela_iplt_start") || raw str_eq(nm, "__rela_iplt_end")) {
-        pass s.opts.mode == LinkMode.StaticExec;
-    }
-    pass false;
+// True if the output has to define this name itself: nothing here does, and
+// somebody refers to it. A library's own `end` or `__start_x` is about the
+// library, so it doesn't count.
+func:is_missing = bool(Session->:s, SymId:sid) never fails {
+    if (sid.i <= 0i64) { pass false; }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    if (g.def == DefKind.None) { pass g.refs.bits != REF_NONE; }
+    pass g.def == DefKind.SharedDef && (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) != 0u8;
 };
 
-// Register synthetic symbols BEFORE check_unresolved_symbols & layout.
-pub func:register_synth_symbols = NIL(Session->:s) never fails {
-    for (int64:i in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[i];
-        if (gs.def != DefKind.None) { continue; }
-        if (gs.refs.bits == REF_NONE) { continue; }
-        string:nm = raw str_text(s, gs.name);
+func:make_symbol = NIL(Session->:s, SymId:sid, uint8:visibility) never fails {
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    drop forget_definition(g);
+    g.def = DefKind.StrongDef;
+    g.def_shndx = 1u32; // an address, which moves with the image, unlike SHN_ABS
+    g.def_type = STT_NOTYPE;
+    g.is_synth = true;
+    g.visibility = raw strictest_visibility(g.visibility, visibility);
+    drop list_push(@s.synth_syms, sid);
+    pass NIL;
+};
 
-        if (raw is_known_fixed_synth(s, nm)) {
-            gs.def = DefKind.StrongDef;
-            gs.def_shndx = 1u32; // image-relative, NOT SHN_ABS (must relocate in PIE/DSO)
-            gs.is_synth = true;
-            gs.visibility = STV_HIDDEN;
-            s.symbols[i] = gs;
-            continue;
-        }
-        // Outside StaticExec, __rela_iplt_start/_end stay undefined and weak (value 0) (doc 02 section 3).
-        if (raw str_eq(nm, "__rela_iplt_start") || raw str_eq(nm, "__rela_iplt_end")) {
-            gs.refs = RefFlags{ bits: REF_WEAK_OBJ };
-            s.symbols[i] = gs;
-            continue;
-        }
-        // __start_NAME and __stop_NAME (protected, when NAME is a C identifier matching a section).
-        if (raw str_starts(nm, "__start_") && nm.len > 8i64) {
-            string:sec_nm = raw str_slice_safe(nm, 8i64, nm.len);
-            if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
-                gs.def = DefKind.StrongDef;
-                gs.def_shndx = 1u32;
-                gs.is_synth = true;
-                gs.visibility = STV_PROTECTED;
-                s.symbols[i] = gs;
+func:make_named = NIL(Session->:s, string:name, uint8:visibility) never fails {
+    SymId:sid = raw sym_find(s, raw intern_str(s, name));
+    if (raw is_missing(s, sid)) { drop make_symbol(s, sid, visibility); }
+    pass NIL;
+};
+
+// __start_NAME and __stop_NAME for every kept section whose name is a C
+// identifier.
+func:make_start_stop = NIL(Session->:s) never fails {
+    List<bool>:is_section = raw list_init::<bool>(0i64); // by StrId, filled on first use
+    int64:n = s.symbols.count;
+    for (int64:i in 0i64...n) {
+        SymId:sid = SymId{ i: i + 1i64 };
+        if (!(raw is_missing(s, sid))) { continue; }
+        StrId:section = raw start_stop_section(s, s.symbols[i].name);
+        if (section.i <= 0i64) { continue; }
+        if (is_section.count == 0i64) {
+            // Names interned from here on aren't those of any section.
+            drop list_reserve(@is_section, s.strings.count);
+            for (int64:k in 0i64...s.strings.count) { drop list_push(@is_section, false); }
+            for (int64:k in 0i64...s.input_secs.count) {
+                InputSec->:sec = @s.input_secs[k];
+                if (!sec.discarded && (sec.sh_flags & SHF_ALLOC) != 0u64) { is_section[sec.name.i] = true; }
             }
-            continue;
         }
-        if (raw str_starts(nm, "__stop_") && nm.len > 7i64) {
-            string:sec_nm = raw str_slice_safe(nm, 7i64, nm.len);
-            if ((raw is_c_ident(sec_nm)) && (raw has_input_sec_named(s, sec_nm))) {
-                gs.def = DefKind.StrongDef;
-                gs.def_shndx = 1u32;
-                gs.is_synth = true;
-                gs.visibility = STV_PROTECTED;
-                s.symbols[i] = gs;
-            }
-            continue;
-        }
+        if (section.i >= is_section.count) { continue; }
+        if (is_section[section.i]) { drop make_symbol(s, sid, STV_PROTECTED); }
     }
     pass NIL;
 };
 
-func:find_outsec_bounds = bool(Session->:s, string:name, uint64->:lo, uint64->:hi) never fails {
-    for (int64:i in 0i64...s.out_secs.count) {
-        OutSec:os = s.out_secs[i];
-        if (raw str_eq_lit(s, os.name, name)) {
-            (<-lo) = os.vaddr;
-            (<-hi) = os.vaddr + os.size;
-            pass true;
-        }
+// Define the names that are needed, before anything asks what is defined.
+pub func:register_synth_symbols = NIL(Session->:s) never fails {
+    drop make_named(s, "__ehdr_start", STV_HIDDEN);
+    drop make_named(s, "__executable_start", STV_HIDDEN);
+    drop make_named(s, "__dso_handle", STV_HIDDEN);
+    drop make_named(s, "_GLOBAL_OFFSET_TABLE_", STV_HIDDEN);
+    if (raw link_mode_has_dynamic(s.opts.mode)) { drop make_named(s, "_DYNAMIC", STV_HIDDEN); }
+    drop make_named(s, "__preinit_array_start", STV_HIDDEN);
+    drop make_named(s, "__preinit_array_end", STV_HIDDEN);
+    drop make_named(s, "__init_array_start", STV_HIDDEN);
+    drop make_named(s, "__init_array_end", STV_HIDDEN);
+    drop make_named(s, "__fini_array_start", STV_HIDDEN);
+    drop make_named(s, "__fini_array_end", STV_HIDDEN);
+
+    // Libraries may ask a program where it ends, but not each other.
+    uint8:ends = is (s.opts.mode == LinkMode.SharedDso) : STV_HIDDEN : STV_DEFAULT;
+    drop make_named(s, "etext", ends);
+    drop make_named(s, "_etext", ends);
+    drop make_named(s, "edata", ends);
+    drop make_named(s, "_edata", ends);
+    drop make_named(s, "end", ends);
+    drop make_named(s, "_end", ends);
+    drop make_named(s, "__bss_start", ends);
+
+    if (s.opts.mode == LinkMode.StaticExec) {
+        drop make_named(s, "__rela_iplt_start", STV_HIDDEN);
+        drop make_named(s, "__rela_iplt_end", STV_HIDDEN);
+    } else {
+        // The program applies its own IRELATIVE relocations as part of .rela.dyn, or
+        // the loader does: these names stay undefined and weak (doc 02 section 3).
+        drop forgive_reference(s, "__rela_iplt_start");
+        drop forgive_reference(s, "__rela_iplt_end");
     }
-    (<-lo) = 0u64;
-    (<-hi) = 0u64;
+    drop make_start_stop(s);
+    pass NIL;
+};
+
+func:forgive_reference = NIL(Session->:s, string:name) never fails {
+    SymId:sid = raw sym_find(s, raw intern_str(s, name));
+    if (sid.i <= 0i64) { pass NIL; }
+    if (s.symbols[sid.i - 1i64].def == DefKind.None) {
+        s.symbols[sid.i - 1i64].refs = RefFlags{ bits: REF_WEAK_OBJ };
+    }
+    pass NIL;
+};
+
+// --- values ------------------------------------------------------------------
+
+// Start or end of the output section `name`, 0 without one.
+func:section_edge = uint64(Session->:s, string:name, bool:at_end) never fails {
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if (raw str_eq_lit(s, os.name, name)) { pass is (at_end) : (os.vaddr + os.size) : os.vaddr; }
+    }
+    pass 0u64;
+};
+
+func:has_section = bool(Session->:s, string:name) never fails {
+    for (int64:i in 0i64...s.out_secs.count) {
+        if (raw str_eq_lit(s, s.out_secs[i].name, name)) { pass true; }
+    }
     pass false;
 };
 
-// Assign post-layout VMAs to every linker-synthesized symbol (doc 02 section 1.6).
-pub func:assign_synth_values = NIL(Session->:s, uint64:base_vaddr) never fails {
-    uint64:code_end = base_vaddr;
-    uint64:data_end = base_vaddr;
-    uint64:img_end = base_vaddr;
-    for (int64:pi in 0i64...s.phdrs.count) {
-        Phdr:ph = s.phdrs[pi];
+// Where the image's code, its data with contents, and all of it end.
+#[derive(Copy)]
+struct:ImageEnds = {
+    uint64:code;
+    uint64:data;
+    uint64:all;
+};
+
+func:image_ends = ImageEnds(Session->:s, uint64:base) never fails {
+    ImageEnds:e = ImageEnds{ code: base, data: base, all: base };
+    for (int64:i in 0i64...s.phdrs.count) {
+        Phdr->:ph = @s.phdrs[i];
         if (ph.p_type != PT_LOAD) { continue; }
-        uint64:pe = ph.p_vaddr + ph.p_memsz;
-        if (pe > img_end) { img_end = pe; }
-        if ((ph.p_flags & PF_X) != 0u32) { code_end = ph.p_vaddr + ph.p_memsz; }
-        if ((ph.p_flags & PF_W) != 0u32) { data_end = ph.p_vaddr + ph.p_filesz; }
+        uint64:stop = ph.p_vaddr + ph.p_memsz;
+        if (stop > e.all) { e.all = stop; }
+        if ((ph.p_flags & PF_X) != 0u32) { e.code = stop; }
+        if ((ph.p_flags & PF_W) != 0u32) { e.data = ph.p_vaddr + ph.p_filesz; }
     }
+    pass e;
+};
 
-    uint64:bss_lo = 0u64; uint64:bss_hi = 0u64;
-    bool:has_bss = raw find_outsec_bounds(s, ".bss", @bss_lo, @bss_hi);
-    uint64:bss_start = is (has_bss) : bss_lo : data_end;
-
-    uint64:dyn_lo = 0u64; uint64:dyn_hi = 0u64;
-    discard(raw find_outsec_bounds(s, ".dynamic", @dyn_lo, @dyn_hi));
-
-    uint64:got_lo = 0u64; uint64:got_hi = 0u64;
-    if (!(raw find_outsec_bounds(s, ".got.plt", @got_lo, @got_hi))) {
-        discard(raw find_outsec_bounds(s, ".got", @got_lo, @got_hi));
+func:synth_value = uint64(Session->:s, StrId:id, uint64:base, ImageEnds:ends) never fails {
+    string:n = raw str_text(s, id);
+    if (raw str_eq(n, "_DYNAMIC")) { pass raw section_edge(s, ".dynamic", false); }
+    if (raw str_eq(n, "_GLOBAL_OFFSET_TABLE_")) {
+        pass raw section_edge(s, is (raw has_section(s, ".got.plt")) : ".got.plt" : ".got", false);
     }
+    if (raw str_eq(n, "etext") || raw str_eq(n, "_etext")) { pass ends.code; }
+    if (raw str_eq(n, "edata") || raw str_eq(n, "_edata")) { pass ends.data; }
+    if (raw str_eq(n, "end") || raw str_eq(n, "_end")) { pass ends.all; }
+    if (raw str_eq(n, "__bss_start")) {
+        pass is (raw has_section(s, ".bss")) : (raw section_edge(s, ".bss", false)) : ends.data;
+    }
+    if (raw str_eq(n, "__preinit_array_start")) { pass raw section_edge(s, ".preinit_array", false); }
+    if (raw str_eq(n, "__preinit_array_end")) { pass raw section_edge(s, ".preinit_array", true); }
+    if (raw str_eq(n, "__init_array_start")) { pass raw section_edge(s, ".init_array", false); }
+    if (raw str_eq(n, "__init_array_end")) { pass raw section_edge(s, ".init_array", true); }
+    if (raw str_eq(n, "__fini_array_start")) { pass raw section_edge(s, ".fini_array", false); }
+    if (raw str_eq(n, "__fini_array_end")) { pass raw section_edge(s, ".fini_array", true); }
+    if (raw str_eq(n, "__rela_iplt_start")) { pass raw section_edge(s, ".rela.iplt", false); }
+    if (raw str_eq(n, "__rela_iplt_end")) { pass raw section_edge(s, ".rela.iplt", true); }
+    StrId:section = raw start_stop_section(s, id);
+    if (section.i > 0i64) { pass raw section_edge(s, raw str_text(s, section), raw str_starts(n, "__stop_")); }
+    pass base; // __ehdr_start, __executable_start, __dso_handle
+};
 
-    uint64:pre_lo = 0u64; uint64:pre_hi = 0u64;
-    discard(raw find_outsec_bounds(s, ".preinit_array", @pre_lo, @pre_hi));
-    uint64:ini_lo = 0u64; uint64:ini_hi = 0u64;
-    discard(raw find_outsec_bounds(s, ".init_array", @ini_lo, @ini_hi));
-    uint64:fin_lo = 0u64; uint64:fin_hi = 0u64;
-    discard(raw find_outsec_bounds(s, ".fini_array", @fin_lo, @fin_hi));
-    uint64:ipl_lo = 0u64; uint64:ipl_hi = 0u64;
-    discard(raw find_outsec_bounds(s, ".rela.iplt", @ipl_lo, @ipl_hi));
-
-    for (int64:i in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[i];
-        if (!gs.is_synth) { continue; }
-        string:nm = raw str_text(s, gs.name);
-        if (raw str_eq(nm, "__ehdr_start") || raw str_eq(nm, "__executable_start") ||
-            raw str_eq(nm, "__dso_handle")) {
-            gs.final_vaddr = base_vaddr;
-        } else if (raw str_eq(nm, "_DYNAMIC")) {
-            gs.final_vaddr = dyn_lo;
-        } else if (raw str_eq(nm, "_GLOBAL_OFFSET_TABLE_")) {
-            gs.final_vaddr = got_lo;
-        } else if (raw str_eq(nm, "__preinit_array_start")) { gs.final_vaddr = pre_lo; }
-        else if (raw str_eq(nm, "__preinit_array_end"))      { gs.final_vaddr = pre_hi; }
-        else if (raw str_eq(nm, "__init_array_start"))       { gs.final_vaddr = ini_lo; }
-        else if (raw str_eq(nm, "__init_array_end"))         { gs.final_vaddr = ini_hi; }
-        else if (raw str_eq(nm, "__fini_array_start"))       { gs.final_vaddr = fin_lo; }
-        else if (raw str_eq(nm, "__fini_array_end"))         { gs.final_vaddr = fin_hi; }
-        else if (raw str_eq(nm, "__rela_iplt_start"))        { gs.final_vaddr = ipl_lo; }
-        else if (raw str_eq(nm, "__rela_iplt_end"))          { gs.final_vaddr = ipl_hi; }
-        else if (raw str_eq(nm, "etext") || raw str_eq(nm, "_etext")) { gs.final_vaddr = code_end; }
-        else if (raw str_eq(nm, "edata") || raw str_eq(nm, "_edata")) { gs.final_vaddr = data_end; }
-        else if (raw str_eq(nm, "end") || raw str_eq(nm, "_end"))     { gs.final_vaddr = img_end; }
-        else if (raw str_eq(nm, "__bss_start"))                       { gs.final_vaddr = bss_start; }
-        else if (raw str_starts(nm, "__start_") && nm.len > 8i64) {
-            uint64:lo = 0u64; uint64:hi = 0u64;
-            discard(raw find_outsec_bounds(s, raw str_slice_safe(nm, 8i64, nm.len), @lo, @hi));
-            gs.final_vaddr = lo;
-        } else if (raw str_starts(nm, "__stop_") && nm.len > 7i64) {
-            uint64:lo = 0u64; uint64:hi = 0u64;
-            discard(raw find_outsec_bounds(s, raw str_slice_safe(nm, 7i64, nm.len), @lo, @hi));
-            gs.final_vaddr = hi;
-        }
-        s.symbols[i] = gs;
+// Give the linker-made names their addresses, once layout is fixed.
+pub func:assign_synth_values = NIL(Session->:s, uint64:base) never fails {
+    ImageEnds:ends = raw image_ends(s, base);
+    for (int64:i in 0i64...s.synth_syms.count) {
+        SymId:sid = s.synth_syms[i];
+        if (!s.symbols[sid.i - 1i64].is_synth) { continue; } // --defsym replaced it
+        uint64:value = raw synth_value(s, s.symbols[sid.i - 1i64].name, base, ends);
+        s.symbols[sid.i - 1i64].final_vaddr = value;
     }
     pass NIL;
 };

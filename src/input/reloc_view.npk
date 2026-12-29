@@ -1,0 +1,125 @@
+// Relocations, read where they lie in the mapped input files (plan doc 05 WP-09).
+//
+// A section's relocations are the Elf64_Rela records at InputSec.rel_off, so a
+// big link never copies them. What the scan decides about one of them (its TLS
+// rewrite, a relaxed GOT load, a call it consumed) is one byte in
+// Session.rel_state, at InputSec.first_reloc plus the relocation's number.
+
+mod:reloc_view;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/region.npk".*;
+
+#[derive(Copy)]
+pub struct:InputReloc = {
+    uint64:r_offset;
+    uint32:r_type;
+    int64:sym_index;     // index into the owning file's symbol table
+    int64:r_addend;
+};
+
+fixed uint8:STATE_TLS_MASK    = 7u8;
+fixed uint8:STATE_GOT_RELAXED = 8u8;
+fixed uint8:STATE_CONSUMED    = 16u8;
+
+pub func:reloc_get = InputReloc(Session->:s, InputSec->:sec, int64:ri) never fails {
+    if (ri < 0i64 || ri >= sec.reloc_count) { !!! OutOfBounds; }
+    int64:at = sec.rel_off + (ri * 24i64);
+    uint64:info = raw load_u64(s.raw_bytes, at + 8i64);
+    pass InputReloc{
+        r_offset: raw load_u64(s.raw_bytes, at),
+        r_type: raw elf64_r_type(info),
+        sym_index: (raw elf64_r_sym(info)) => int64,
+        r_addend: (raw load_u64(s.raw_bytes, at + 16i64)) =>! int64
+    };
+};
+
+pub func:reloc_offset = uint64(Session->:s, InputSec->:sec, int64:ri) never fails {
+    if (ri < 0i64 || ri >= sec.reloc_count) { !!! OutOfBounds; }
+    pass raw load_u64(s.raw_bytes, sec.rel_off + (ri * 24i64));
+};
+
+// Number of the first relocation at or after `off`, for a section whose
+// relocations are in order of their offsets.
+pub func:reloc_lower_bound = int64(Session->:s, InputSec->:sec, uint64:off) never fails {
+    int64:lo = 0i64;
+    int64:hi = sec.reloc_count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        if ((raw reloc_offset(s, sec, mid)) < off) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass lo;
+};
+
+pub func:relocs_sorted = bool(Session->:s, InputSec->:sec) never fails {
+    uint64:prev = 0u64;
+    for (int64:i in 0i64...sec.reloc_count) {
+        uint64:off = raw reloc_offset(s, sec, i);
+        if (off < prev) { pass false; }
+        prev = off;
+    }
+    pass true;
+};
+
+// Where relocation `ri` of `sec` applies and what it names, for a diagnostic.
+pub func:reloc_place = Place(Session->:s, InputSec->:sec, int64:ri) never fails {
+    InputReloc:rel = raw reloc_get(s, sec, ri);
+    InputFile->:f = @s.files[sec.file.i - 1i64];
+    InputSym->:isym = @s.input_syms[f.first_sym + rel.sym_index];
+    StrId:name = isym.name;
+    if (name.i == 0i64 && isym.sec.i > 0i64) { name = s.input_secs[isym.sec.i - 1i64].name; }
+    pass Place{ file: f.path, member: f.member, section: sec.name,
+                offset: rel.r_offset =>! int64, symbol: name };
+};
+
+// --- what the scan decided ---------------------------------------------------
+
+pub func:reloc_tls_relax = TlsRelaxKind(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pick (s.rel_state[sec.first_reloc + ri] & STATE_TLS_MASK) {
+        (1u8) { pass TlsRelaxKind.GdToLe; },
+        (2u8) { pass TlsRelaxKind.GdToIe; },
+        (3u8) { pass TlsRelaxKind.LdToLe; },
+        (4u8) { pass TlsRelaxKind.IeToLe; },
+        (*)   { pass TlsRelaxKind.TlsNone; }
+    }
+};
+
+pub func:reloc_set_tls_relax = NIL(Session->:s, InputSec->:sec, int64:ri, TlsRelaxKind:kind) never fails {
+    uint8:v = 0u8;
+    pick (kind) {
+        (TlsRelaxKind.TlsNone) { v = 0u8; },
+        (TlsRelaxKind.GdToLe)  { v = 1u8; },
+        (TlsRelaxKind.GdToIe)  { v = 2u8; },
+        (TlsRelaxKind.LdToLe)  { v = 3u8; },
+        (TlsRelaxKind.IeToLe)  { v = 4u8; }
+    }
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = (s.rel_state[at] & (~STATE_TLS_MASK)) | v;
+    pass NIL;
+};
+
+pub func:reloc_got_relaxed = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass (s.rel_state[sec.first_reloc + ri] & STATE_GOT_RELAXED) != 0u8;
+};
+
+pub func:reloc_set_got_relaxed = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = s.rel_state[at] | STATE_GOT_RELAXED;
+    pass NIL;
+};
+
+// A __tls_get_addr call that a rewritten TLS sequence took over.
+pub func:reloc_consumed = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass (s.rel_state[sec.first_reloc + ri] & STATE_CONSUMED) != 0u8;
+};
+
+pub func:reloc_set_consumed = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = s.rel_state[at] | STATE_CONSUMED;
+    pass NIL;
+};

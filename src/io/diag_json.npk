@@ -12,8 +12,18 @@ use "../resolve/intern.npk".*;
 
 pub fixed string:LINKER_VERSION = "0.1.0";
 
+// Record a diagnostic, with the severity of its code unless options change that:
+// --fatal-warnings makes warnings errors, -w leaves them out.
 pub func:diag_record = DiagId(Session->:s, int64:code, string:detail, Place:place) never fails {
-    DiagSeverity:sev = raw diag_severity(code);
+    pass raw diag_record_as(s, code, raw diag_severity(code), detail, place);
+};
+
+pub func:diag_record_as = DiagId(Session->:s, int64:code, DiagSeverity:usual, string:detail, Place:place) never fails {
+    DiagSeverity:sev = usual;
+    if (sev == DiagSeverity.Warning) {
+        if (s.opts.fatal_warnings) { sev = DiagSeverity.Error; }
+        else if (s.opts.no_warnings) { pass DiagId{ i: 0i64 }; }
+    }
     StrId:det_id = raw intern_str(s, detail);
     int64:idx = s.diags.count + 1i64;
     Diag:d = Diag{
@@ -51,6 +61,19 @@ pub func:place_has_any = bool(Place:p) pure never fails {
          p.offset >= 0i64 || p.symbol.i > 0i64;
 };
 
+// Hexadecimal with 0x and without leading zeros.
+pub func:hex_text = string(uint64:v) never fails {
+    int64:shift = 60i64;
+    while (shift > 0i64 && (v >> (shift =>! uint64)) == 0u64) decreases shift { shift = shift - 4i64; }
+    string:out = "0x";
+    while (shift >= 0i64) decreases shift + 4i64 {
+        int64:d = ((v >> (shift =>! uint64)) & 15u64) =>! int64;
+        out = string_concat(out, raw str_slice_safe("0123456789abcdef", d, d + 1i64));
+        shift = shift - 4i64;
+    }
+    pass out;
+};
+
 func:json_escape = string(string:src) never fails {
     string:out = "\"";
     for (int64:i in 0i64...src.len) {
@@ -84,7 +107,7 @@ func:format_place_text = string(Session->:s, Place:p) never fails {
         out = string_concat(out, raw str_text(s, p.section));
     }
     if (p.offset >= 0i64) {
-        out = string_concat(out, string_concat("+0x", int_to_string(p.offset)));
+        out = string_concat(out, string_concat("+", raw hex_text(p.offset =>! uint64)));
     }
     if (p.symbol.i > 0i64) {
         if (out.len > 0i64) { out = string_concat(out, " "); }
@@ -128,6 +151,25 @@ pub func:diag_message = string(Session->:s, Diag:d) never fails {
         pass string_concat(base, string_concat(": ", raw str_text(s, d.detail)));
     }
     pass base;
+};
+
+// What --trace, --print-gc-sections and --version print goes to standard output.
+pub func:print_out = NIL(string:text) never fails {
+    NioW:out = raw nio_stdout();
+    Result<NIL>:w = nio_put(@out, text);
+    if (w.is_error) { }
+    Result<NIL>:e = nio_end(@out);
+    if (e.is_error) { }
+    pass NIL;
+};
+
+// The name of an input file as messages show it: libx.a(member.o).
+pub func:file_name_text = string(Session->:s, FileId:fid) never fails {
+    if (fid.i <= 0i64) { pass "<command line>"; }
+    Place:p = raw no_place();
+    p.file = s.files[fid.i - 1i64].path;
+    p.member = s.files[fid.i - 1i64].member;
+    pass raw format_place_text(s, p);
 };
 
 pub func:format_diags_json = string(Session->:s, int32:exit_code) never fails {

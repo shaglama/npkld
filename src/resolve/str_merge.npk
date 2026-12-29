@@ -17,6 +17,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/region.npk".*;
+use "../input/reloc_view.npk".*;
 
 func:is_merge_candidate = bool(InputSec:sec) pure never fails {
     if (sec.discarded || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { pass false; }
@@ -66,11 +67,11 @@ pub func:split_merge_sections = NIL(Session->:s) never fails {
 
     // 2. Check doc 01 section 1.3 PC-relative section-symbol safety rule across all relocs.
     for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
+        InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64) { continue; }
         InputFile:f = s.files[sec.file.i - 1i64];
         for (int64:ri in 0i64...sec.reloc_count) {
-            InputReloc:rel = s.relocs[sec.first_reloc + ri];
+            InputReloc:rel = raw reloc_get(s, sec, ri);
             if (!(raw reloc_is_pcrel(rel.r_type))) { continue; }
             InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
             if (isym.typ != STT_SECTION || isym.sec.i <= 0i64) { continue; }

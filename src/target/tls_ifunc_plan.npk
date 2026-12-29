@@ -14,11 +14,12 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
+use "../input/reloc_view.npk".*;
 
 // Verify the fixed bytes of a GD instruction pair starting 4 bytes before TLSGD r_offset:
 //   PLT form (16B):   66 48 8D 3D <disp32> 66 66 48 E8 <disp32>   (call reloc at +8)
 //   no-PLT form (16B): 66 48 8D 3D <disp32> 66 48 FF 15 <disp32>   (call reloc at +8)
-pub func:check_tlsgd_bytes = bool(Session->:s, InputSec:sec, uint64:r_off, bool->:is_noplt) never fails {
+pub func:check_tlsgd_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off, bool->:is_noplt) never fails {
     (<-is_noplt) = false;
     if (r_off < 4u64 || (r_off + 12u64) > sec.sh_size) { pass false; }
     InputFile:f = s.files[sec.file.i - 1i64];
@@ -46,7 +47,7 @@ pub func:check_tlsgd_bytes = bool(Session->:s, InputSec:sec, uint64:r_off, bool-
 //   PLT form (12B):    48 8D 3D <disp32> E8 <disp32>      (call reloc at +5)
 //   no-PLT form (13B): 48 8D 3D <disp32> FF 15 <disp32>   (call reloc at +6)
 //   Also accept `66 48 8D 3D` or `48 8D 3D ... 66 E8`? Doc 02 section 4 specifies exact 12B & 13B forms.
-pub func:check_tlsld_bytes = bool(Session->:s, InputSec:sec, uint64:r_off, bool->:is_noplt) never fails {
+pub func:check_tlsld_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off, bool->:is_noplt) never fails {
     (<-is_noplt) = false;
     if (r_off < 3u64 || (r_off + 9u64) > sec.sh_size) { pass false; }
     InputFile:f = s.files[sec.file.i - 1i64];
@@ -71,7 +72,7 @@ pub func:check_tlsld_bytes = bool(Session->:s, InputSec:sec, uint64:r_off, bool-
 // Verify IE instruction bytes 3 bytes before GOTTPOFF r_offset:
 //   mov: 48/4C 8B /r (mod=00, rm=101)
 //   add: 48/4C 03 /r (mod=00, rm=101)
-pub func:check_gottpoff_bytes = bool(Session->:s, InputSec:sec, uint64:r_off) never fails {
+pub func:check_gottpoff_bytes = bool(Session->:s, InputSec->:sec, uint64:r_off) never fails {
     if (r_off < 3u64 || (r_off + 4u64) > sec.sh_size) { pass false; }
     InputFile:f = s.files[sec.file.i - 1i64];
     int64:p = f.data_off + (sec.sh_offset =>! int64) + ((r_off - 3u64) =>! int64);
@@ -85,10 +86,9 @@ pub func:check_gottpoff_bytes = bool(Session->:s, InputSec:sec, uint64:r_off) ne
 };
 
 // Check that the next relocation is the paired __tls_get_addr call at `want_off` and consume it.
-pub func:consume_tls_call = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec, uint64:want_off) never fails {
+pub func:consume_tls_call = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec, uint64:want_off) never fails {
     if ((rel_idx_in_sec + 1i64) >= sec.reloc_count) { pass false; }
-    int64:nxt_i = sec.first_reloc + rel_idx_in_sec + 1i64;
-    InputReloc:nxt = s.relocs[nxt_i];
+    InputReloc:nxt = raw reloc_get(s, sec, rel_idx_in_sec + 1i64);
     if (nxt.r_offset != want_off) { pass false; }
     if (nxt.r_type != R_X86_64_PLT32 && nxt.r_type != R_X86_64_PC32 &&
         nxt.r_type != R_X86_64_GOTPCRELX && nxt.r_type != R_X86_64_REX_GOTPCRELX &&
@@ -98,24 +98,22 @@ pub func:consume_tls_call = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec
     InputFile:f = s.files[sec.file.i - 1i64];
     InputSym:csym = s.input_syms[f.first_sym + nxt.sym_index];
     if (!(raw str_eq_lit(s, csym.name, "__tls_get_addr"))) { pass false; }
-    nxt.consumed = true;
-    s.relocs[nxt_i] = nxt;
+    drop reloc_set_consumed(s, sec, rel_idx_in_sec + 1i64);
     pass true;
 };
 
 // Plan TLS relaxation for a single TLS relocation. Returns false on error (diagnostic recorded).
-pub func:plan_tls_reloc = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec,
-                               bool:sym_is_preemptible, Place:rp,
+pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec,
+                               bool:sym_is_preemptible,
                                TlsRelaxKind->:out_relax) never fails {
     (<-out_relax) = TlsRelaxKind.TlsNone;
-    int64:ridx = sec.first_reloc + rel_idx_in_sec;
-    InputReloc:rel = s.relocs[ridx];
+    InputReloc:rel = raw reloc_get(s, sec, rel_idx_in_sec);
     uint32:rt = rel.r_type;
     bool:is_exec = raw link_mode_is_exec(s.opts.mode);
 
     if (rt == R_X86_64_TPOFF32) {
         if (!is_exec) {
-            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, "R_X86_64_TPOFF32", rp));
+            discard(raw diag_record(s, TLS_TPOFF_IN_DSO, "R_X86_64_TPOFF32", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         pass true;
@@ -135,11 +133,11 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec,
         }
         bool:noplt = false;
         if (!(raw check_tlsgd_bytes(s, sec, rel.r_offset, @noplt))) {
-            discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSGD instruction sequence", rp));
+            discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSGD instruction sequence", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         if (!(raw consume_tls_call(s, sec, rel_idx_in_sec, rel.r_offset + 8u64))) {
-            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSGD missing paired __tls_get_addr call at +8", rp));
+            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSGD missing paired __tls_get_addr call at +8", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         if (sym_is_preemptible) { (<-out_relax) = TlsRelaxKind.GdToIe; }
@@ -154,12 +152,12 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec,
         }
         bool:noplt = false;
         if (!(raw check_tlsld_bytes(s, sec, rel.r_offset, @noplt))) {
-            discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSLD instruction sequence", rp));
+            discard(raw diag_record(s, TLS_BAD_SEQ, "invalid TLSLD instruction sequence", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         uint64:call_off = is (noplt) : (rel.r_offset + 6u64) : (rel.r_offset + 5u64);
         if (!(raw consume_tls_call(s, sec, rel_idx_in_sec, call_off))) {
-            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSLD missing paired __tls_get_addr call", rp));
+            discard(raw diag_record(s, TLS_BAD_SEQ, "TLSLD missing paired __tls_get_addr call", raw reloc_place(s, sec, rel_idx_in_sec)));
             pass false;
         }
         (<-out_relax) = TlsRelaxKind.LdToLe;
@@ -169,7 +167,7 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec:sec, int64:rel_idx_in_sec,
     if (rt == R_X86_64_GOTTPOFF) {
         if (is_exec && !sym_is_preemptible) {
             if (!(raw check_gottpoff_bytes(s, sec, rel.r_offset))) {
-                discard(raw diag_record(s, TLS_BAD_SEQ, "invalid GOTTPOFF instruction sequence for IE->LE", rp));
+                discard(raw diag_record(s, TLS_BAD_SEQ, "invalid GOTTPOFF instruction sequence for IE->LE", raw reloc_place(s, sec, rel_idx_in_sec)));
                 pass false;
             }
             (<-out_relax) = TlsRelaxKind.IeToLe;

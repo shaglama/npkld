@@ -19,7 +19,9 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/synth_syms.npk".*;
+use "../resolve/cli_syms.npk".*;
 use "../resolve/str_merge.npk".*;
+use "../reloc/addresses.npk".*;
 use "../io/diag_json.npk".*;
 use "../target/target_ops.npk".*;
 use "./sec_group.npk".*;
@@ -351,29 +353,6 @@ pub func:layout_elf_image = uint64(Session->:s, DynSizes:ds) never fails {
         bs.size = cbase + (s.slot_plan.copy_bss_size =>! uint64);
         s.out_secs[boid.i - 1i64] = bs;
     }
-    // SHN_COMMON symbols in .bss
-    bool:has_common = false;
-    for (int64:ci in 0i64...s.symbols.count) {
-        if (s.symbols[ci].def == DefKind.CommonDef) { has_common = true; break; }
-    }
-    if (has_common) {
-        OutSecId:boid = raw find_or_create_outsec(s, ".bss", SHT_NOBITS, SHF_WRITE | SHF_ALLOC, 3i64);
-        s.dyn_tbls.sec_bss = boid;
-        OutSec:bs = s.out_secs[boid.i - 1i64];
-        for (int64:ci in 0i64...s.symbols.count) {
-            Symbol:gs = s.symbols[ci];
-            if (gs.def == DefKind.CommonDef) {
-                uint64:ca = gs.def_align;
-                if (ca == 0u64 || !(raw is_pow2_u64(ca))) { ca = 1u64; }
-                if (ca > bs.align) { bs.align = ca; }
-                uint64:off = raw align_up(bs.size, ca);
-                gs.def_value = off;
-                bs.size = off + gs.def_size;
-                s.symbols[ci] = gs;
-            }
-        }
-        s.out_secs[boid.i - 1i64] = bs;
-    }
 
     // Wire cross-section sh_link / sh_info metadata (1-based elf_shndx == oi + 1).
     for (int64:oi in 0i64...s.out_secs.count) {
@@ -697,24 +676,15 @@ pub func:layout_elf_image = uint64(Session->:s, DynSizes:ds) never fails {
             }
         } else if (gs.def == DefKind.None || gs.def == DefKind.SharedDef) {
             gs.final_vaddr = 0u64;
-        } else if (gs.def == DefKind.CommonDef) {
-            if (s.dyn_tbls.sec_bss.i > 0i64) {
-                gs.final_vaddr = s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].vaddr + gs.def_value;
-            }
         } else if (gs.def_shndx == SHN_ABS) {
             gs.final_vaddr = gs.def_value;
         } else if (gs.def_sec.i > 0i64) {
-            InputSec:isec = s.input_secs[gs.def_sec.i - 1i64];
-            if (isec.merged) {
-                uint64:mv = 0u64;
-                if (raw resolve_merged_addr(s, gs.def_sec, gs.def_value, @mv)) { gs.final_vaddr = mv; }
-            } else if (isec.out_sec.i > 0i64) {
-                gs.final_vaddr = s.out_secs[isec.out_sec.i - 1i64].vaddr +% isec.out_offset +% gs.def_value;
-            }
+            gs.final_vaddr = raw input_vaddr(s, gs.def_sec, gs.def_value);
         }
         s.symbols[si] = gs;
     }
 
     drop assign_synth_values(s, base_vaddr);
+    drop assign_cli_values(s);
     pass cur_off;
 };

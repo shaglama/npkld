@@ -27,8 +27,9 @@ use "./input/linker_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
 use "./resolve/symtab.npk".*;
-use "./resolve/comdat_common.npk".*;
+use "./resolve/exports.npk".*;
 use "./resolve/synth_syms.npk".*;
+use "./resolve/cli_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
 use "./target/x86_64_scan.npk".*;
 use "./layout/dyn_eh.npk".*;
@@ -36,19 +37,123 @@ use "./layout/segments.npk".*;
 use "./layout/script_eval.npk".*;
 use "./emit/writer.npk".*;
 
+// Read a text file that an option names.
 func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
     Result<cstring>:cp = to_cstring(path);
-    if (cp.is_error) {
-        discard(raw diag_simple(s, CLI_INPUT_READ, path));
-        pass false;
+    if (!cp.is_error) {
+        Result<string>:r = read_file(cp.value);
+        if (!r.is_error) {
+            (<-out) = move(r.value);
+            pass true;
+        }
     }
-    Result<string>:r = read_file(cp.value);
-    if (r.is_error) {
-        discard(raw diag_simple(s, CLI_INPUT_READ, path));
-        pass false;
+    discard(raw diag_simple(s, CLI_INPUT_READ, path));
+    pass false;
+};
+
+// Read the -T script, the version script, and the lists of names to export.
+func:read_option_files = bool(Session->:s) never fails {
+    if (s.opts.script_file.len > 0i64) {
+        string:text = "";
+        if (!(raw read_text_file(s, s.opts.script_file, @text))) { pass false; }
+        if (!(raw parse_t_script(s, s.opts.script_file, text))) { pass false; }
+        if (s.script_entry.i > 0i64 && !s.opts.entry_given) {
+            s.opts.entry = raw str_text(s, s.script_entry);
+            s.opts.entry_given = true;
+        }
     }
-    (<-out) = move(r.value);
+    if (s.opts.version_script.len > 0i64) {
+        string:text = "";
+        if (!(raw read_text_file(s, s.opts.version_script, @text))) { pass false; }
+        if (!(raw parse_version_script_text(s, text, s.opts.version_script))) { pass false; }
+    }
+    if (s.opts.dynamic_list.len > 0i64) {
+        string:text = "";
+        if (!(raw read_text_file(s, s.opts.dynamic_list, @text))) { pass false; }
+        if (!(raw parse_dynamic_list_text(s, text, s.opts.dynamic_list))) { pass false; }
+    }
+    if (s.opts.export_list.len > 0i64) {
+        string:text = "";
+        if (!(raw read_text_file(s, s.opts.export_list, @text))) { pass false; }
+        if (!(raw parse_dynamic_list_text(s, text, s.opts.export_list))) { pass false; }
+    }
+    for (int64:i in 0i64...s.opts.export_syms.count) {
+        string:pattern = raw str_text(s, s.opts.export_syms[i]);
+        drop list_push(@s.export_rules, raw name_rule(s, pattern, false, false, 0i64 - 1i64));
+    }
     pass true;
+};
+
+func:load_input = bool(Session->:s, InputArg:ia) never fails {
+    string:name = raw str_text(s, ia.value);
+    s.input_pos = ia.pos;
+    if (ia.kind == InputArgKind.ArgPath) {
+        pass raw load_input_path(s, name, false, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
+    }
+    string:path = raw resolve_library(s, name, ia.kind == InputArgKind.ArgLibFile, ia.bstatic);
+    if (path.len == 0i64) {
+        discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, name));
+        pass false;
+    }
+    pass raw load_input_path(s, path, true, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
+};
+
+func:load_inputs = bool(Session->:s) never fails {
+    drop seed_cli_undefs(s);
+    bool:ok = true;
+    for (int64:i in 0i64...s.opts.inputs.count) {
+        if (!(raw load_input(s, s.opts.inputs[i]))) {
+            // Every library that's missing is worth a message, but nothing else is.
+            if (s.diags.count == 0i64) { pass false; }
+            if (s.diags[s.diags.count - 1i64].code != CLI_LIB_NOT_FOUND) { pass false; }
+            ok = false;
+        }
+    }
+    if (!ok) { pass false; }
+    drop refer_to_entry(s);
+    if (!(raw take_wanted_members(s))) { pass false; }
+    pass s.error_count == 0i64;
+};
+
+// Everything from the inputs to the output file. False after an error, which has
+// been recorded.
+func:link = bool(Session->:s) never fails {
+    if (!(raw read_option_files(s))) { pass false; }
+    if (!(raw load_inputs(s))) { pass false; }
+    if (!(raw split_all_eh_frames(s))) { pass false; }
+
+    // What every name means.
+    drop check_archive_backrefs(s);
+    drop allocate_commons(s);
+    drop register_synth_symbols(s);
+    if (!(raw define_cli_symbols(s))) { pass false; }
+    drop register_script_symbols(s);
+    if (!(raw check_required_symbols(s))) { pass false; }
+    drop compute_symbol_exports(s);
+
+    // What stays, and what it needs.
+    drop run_gc_and_merge(s);
+    drop finalize_as_needed(s);
+    if (!(raw scan_x86_64_relocs(s))) { pass false; }
+
+    // Where it goes: one pass, after which no size changes.
+    List<ScriptDataPatch>:patches = raw list_init::<ScriptDataPatch>(8i64);
+    uint64:loaded_end = 0u64;
+    if (s.has_script) {
+        loaded_end = raw layout_with_script(s, @patches);
+    } else {
+        DynSizes:sizes = raw plan_dynamic_tables(s);
+        loaded_end = raw layout_elf_image(s, sizes);
+    }
+    if (s.error_count > 0i64) { pass false; }
+    pass raw emit_output(s, loaded_end, @patches);
+};
+
+// Errors of the inputs count more than those of the command line and of files.
+func:exit_code = int32(Session->:s, bool:ok) never fails {
+    if (ok && s.error_count == 0i64 && s.fatal_count == 0i64) { pass EXIT_OK; }
+    if (s.error_count == 0i64) { pass EXIT_USAGE; }
+    pass EXIT_LINK;
 };
 
 func:main = int32(cstring[]:argv) {
@@ -58,138 +163,12 @@ func:main = int32(cstring[]:argv) {
         string:w = raw str_copy(string_from_bytes(argv[i].ptr, argv[i].len));
         drop list_push(@args, move(w));
     }
-
-    if (!(raw parse_cli(@s, @args))) {
-        drop flush_diagnostics(@s, EXIT_USAGE);
-        exit EXIT_USAGE;
-    }
-
-    // Parse optional -T linker script, --version-script, and --dynamic-list.
-    if (s.opts.script_file.len > 0i64) {
-        string:stxt = "";
-        if (!(raw read_text_file(@s, s.opts.script_file, @stxt))) {
-            drop flush_diagnostics(@s, EXIT_USAGE);
-            exit EXIT_USAGE;
-        }
-        if (!(raw parse_t_script(@s, s.opts.script_file, stxt))) {
-            drop flush_diagnostics(@s, EXIT_LINK);
-            exit EXIT_LINK;
-        }
-        if (s.script_entry.i > 0i64) {
-            s.opts.entry = raw str_text(@s, s.script_entry);
-        }
-    }
-    if (s.opts.version_script.len > 0i64) {
-        string:vtxt = "";
-        if (!(raw read_text_file(@s, s.opts.version_script, @vtxt))) {
-            drop flush_diagnostics(@s, EXIT_USAGE);
-            exit EXIT_USAGE;
-        }
-        if (!(raw parse_version_script_text(@s, vtxt, s.opts.version_script))) {
-            drop flush_diagnostics(@s, EXIT_LINK);
-            exit EXIT_LINK;
-        }
-    }
-    if (s.opts.dynamic_list.len > 0i64) {
-        string:dtxt = "";
-        if (!(raw read_text_file(@s, s.opts.dynamic_list, @dtxt))) {
-            drop flush_diagnostics(@s, EXIT_USAGE);
-            exit EXIT_USAGE;
-        }
-        if (!(raw parse_dynamic_list_text(@s, dtxt, s.opts.dynamic_list))) {
-            drop flush_diagnostics(@s, EXIT_LINK);
-            exit EXIT_LINK;
-        }
-    }
-
-    // Seed -u / --require-defined before reading inputs so archives extract immediately.
-    drop seed_cli_undefs(@s);
-
-    // Load all CLI inputs through unified archive/ELF/script dispatcher.
-    for (int64:ii in 0i64...s.opts.inputs.count) {
-        InputArg:ia = s.opts.inputs[ii];
-        string:val = raw str_text(@s, ia.value);
-        string:path = "";
-        bool:from_l = false;
-        if (ia.kind == InputArgKind.ArgPath) {
-            path = raw str_copy(val);
-        } else {
-            from_l = true;
-            bool:exact = (ia.kind == InputArgKind.ArgLibFile);
-            path = raw resolve_library(@s, val, exact, ia.bstatic);
-            if (path.len == 0i64) {
-                discard(raw diag_simple(@s, CLI_LIB_NOT_FOUND, val));
-                drop flush_diagnostics(@s, EXIT_LINK);
-                exit EXIT_LINK;
-            }
-        }
-        if (!(raw load_input_path(@s, path, from_l, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64))) {
-            int32:ec = EXIT_LINK;
-            if (s.fatal_count > 0i64 && s.error_count == 0i64) { ec = EXIT_USAGE; }
-            drop flush_diagnostics(@s, ec);
-            exit ec;
-        }
-    }
-
-    if (s.error_count > 0i64 || s.fatal_count > 0i64) {
-        int32:ec = EXIT_LINK;
-        if (s.fatal_count > 0i64 && s.error_count == 0i64) { ec = EXIT_USAGE; }
-        drop flush_diagnostics(@s, ec);
-        exit ec;
-    }
-
-    // Split .eh_frame sections into CIE/FDE records (WP-10).
-    if (!(raw split_all_eh_frames(@s))) {
-        drop flush_diagnostics(@s, EXIT_LINK);
-        exit EXIT_LINK;
-    }
-
-    // Resolution, synthetic & script symbols, exports, --gc-sections & SHF_MERGE, --as-needed.
-    drop check_archive_backrefs(@s);
-    drop register_synth_symbols(@s);
-    drop register_script_symbols(@s);
-    drop compute_symbol_exports(@s);
-    drop run_gc_and_merge(@s);
-    drop finalize_as_needed(@s);
-
-    if (!(raw check_unresolved_symbols(@s))) {
-        drop flush_diagnostics(@s, EXIT_LINK);
-        exit EXIT_LINK;
-    }
-
-    // Pre-layout relocation scan (WP-22): fixes SlotPlan, GOT/PLT/COPY/IFUNC/TLS/GOTPCRELX.
-    if (!(raw scan_x86_64_relocs(@s))) {
-        drop flush_diagnostics(@s, EXIT_LINK);
-        exit EXIT_LINK;
-    }
-
-    // One-pass layout: either -T linker script or standard four-load ELF image.
-    List<ScriptDataPatch>:scr_patches = raw list_init::<ScriptDataPatch>(8i64);
-    uint64:loaded_end = 0u64;
-    if (s.has_script) {
-        loaded_end = raw layout_with_script(@s, @scr_patches);
-    } else {
-        DynSizes:ds = raw plan_dynamic_tables(@s);
-        loaded_end = raw layout_elf_image(@s, ds);
-    }
-
-    if (s.error_count > 0i64 || s.fatal_count > 0i64) {
-        drop flush_diagnostics(@s, EXIT_LINK);
-        exit EXIT_LINK;
-    }
-
-    // Emit final ELF64 or FlatBinary image atomically.
-    if (!(raw emit_output(@s, loaded_end, @scr_patches))) {
-        int32:ec = EXIT_LINK;
-        if (s.fatal_count > 0i64) { ec = EXIT_USAGE; }
-        drop flush_diagnostics(@s, ec);
-        exit ec;
-    }
-
-    if (s.diags.count > 0i64 || s.opts.json_diag) {
-        drop flush_diagnostics(@s, EXIT_OK);
-    }
-    exit EXIT_OK;
+    bool:ok = raw parse_cli(@s, @args);
+    if (ok && s.cli_done) { exit EXIT_OK; }
+    if (ok) { ok = raw link(@s); }
+    int32:code = raw exit_code(@s, ok);
+    if (s.diags.count > 0i64 || s.opts.json_diag) { drop flush_diagnostics(@s, code); }
+    exit code;
 };
 
 func:failsafe = int32(Error:e) {

@@ -163,6 +163,13 @@ func:check_at06 = int32() never fails {
     pass 0i32;
 };
 
+// The version script's rule for a name, as resolve/exports.npk looks it up, or -1.
+func:rule_for = int64(Session->:s, string:name) never fails {
+    StrId:id = raw intern_str(s, name);
+    List<int64>:exact = raw exact_version_rules(s);
+    pass raw version_rule(s, exact[id.i], name);
+};
+
 // AT-07 (version script part): precedence (exact > later pattern > earlier > *) + extern "C++" refused.
 func:check_at07_ver = int32() never fails {
     {
@@ -172,17 +179,21 @@ func:check_at07_ver = int32() never fails {
         if (s.ver_nodes.count != 2i64) { pass 76i32; }
         if (!(raw str_eq_lit(@s, s.ver_nodes[1i64].parent, "V1"))) { pass 77i32; }
         // Exact match beats local wildcard
-        VerMatch:m1 = raw version_script_match(@s, "foo_exact");
-        if (!m1.matched || m1.is_local || m1.node_idx != 0i64) { pass 78i32; }
+        int64:m1 = raw rule_for(@s, "foo_exact");
+        if (m1 < 0i64) { pass 78i32; }
+        if (s.ver_rules[m1].is_local || s.ver_rules[m1].node_idx != 0i64) { pass 78i32; }
         // Later pattern foo_loc* beats earlier foo_*
-        VerMatch:m2 = raw version_script_match(@s, "foo_local1");
-        if (!m2.matched || !m2.is_local) { pass 79i32; }
+        int64:m2 = raw rule_for(@s, "foo_local1");
+        if (m2 < 0i64) { pass 79i32; }
+        if (!s.ver_rules[m2].is_local) { pass 79i32; }
         // Later pattern foo_new* matches V2
-        VerMatch:m3 = raw version_script_match(@s, "foo_new_fn");
-        if (!m3.matched || m3.is_local || m3.node_idx != 1i64) { pass 80i32; }
+        int64:m3 = raw rule_for(@s, "foo_new_fn");
+        if (m3 < 0i64) { pass 80i32; }
+        if (s.ver_rules[m3].is_local || s.ver_rules[m3].node_idx != 1i64) { pass 80i32; }
         // '*' catches unmatched as local
-        VerMatch:m4 = raw version_script_match(@s, "secret");
-        if (!m4.matched || !m4.is_local) { pass 81i32; }
+        int64:m4 = raw rule_for(@s, "secret");
+        if (m4 < 0i64) { pass 81i32; }
+        if (!s.ver_rules[m4].is_local) { pass 81i32; }
         // Character class glob [...] and ?
         if (!(raw glob_match("fn_[a-c]?", "fn_b9"))) { pass 82i32; }
         if (raw glob_match("fn_[a-c]?", "fn_z9")) { pass 83i32; }

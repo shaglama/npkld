@@ -16,6 +16,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
+use "./reloc_view.npk".*;
 
 // DWARF EH pointer encoding constants.
 pub fixed uint8:DW_EH_PE_ABSPTR   = 00hexu8;
@@ -75,20 +76,41 @@ func:skip_sleb = NIL(Session->:s, BinCursor:c, uint64->:off) {
     fail ECursorBounds;
 };
 
-func:find_reloc_at = int64(Session->:s, InputSec:sec, uint64:off) never fails {
-    for (int64:i in 0i64...sec.reloc_count) {
-        if (s.relocs[sec.first_reloc + i].r_offset == off) {
-            pass sec.first_reloc + i;
+// Number of the relocation at `off`, or -1.
+func:find_reloc_at = int64(Session->:s, InputSec->:sec, bool:sorted, uint64:off) never fails {
+    if (sorted) {
+        int64:at = raw reloc_lower_bound(s, sec, off);
+        if (at < sec.reloc_count) {
+            if ((raw reloc_offset(s, sec, at)) == off) { pass at; }
         }
+        pass 0i64 - 1i64;
+    }
+    for (int64:i in 0i64...sec.reloc_count) {
+        if ((raw reloc_offset(s, sec, i)) == off) { pass i; }
+    }
+    pass 0i64 - 1i64;
+};
+
+// The CIE at offset `off`, among those read from this section on, or -1.
+func:find_cie = int64(Session->:s, int64:first, uint64:off) never fails {
+    int64:lo = first;
+    int64:hi = s.eh_cies.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        uint64:at = s.eh_cies[mid].offset;
+        if (at == off) { pass mid; }
+        if (at < off) { lo = mid + 1i64; }
+        else { hi = mid; }
     }
     pass 0i64 - 1i64;
 };
 
 func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
-    InputSec:sec = s.input_secs[sec_id.i - 1i64];
+    InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
     InputFile:f = s.files[sec.file.i - 1i64];
     Place:sp = Place{ file: f.path, member: f.member, section: sec.name,
                       offset: 0i64 - 1i64, symbol: NO_STR };
+    bool:sorted = raw relocs_sorted(s, sec);
     BinCursor:cur = raw cursor_of(f.data_off + (sec.sh_offset =>! int64), sec.sh_size =>! int64);
 
     int64:first_cie = s.eh_cies.count;
@@ -101,7 +123,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         uint64:rec_start = off;
         uint32:len32 = relay cur_u32(s, cur, off);
         if (len32 == 0u32) {
-            if ((raw find_reloc_at(s, sec, off)) >= 0i64) {
+            if ((raw find_reloc_at(s, sec, sorted, off)) >= 0i64) {
                 discard(raw diag_record(s, EHF_TRUNCATED, "relocation targets zero terminator in .eh_frame", sp));
                 pass false;
             }
@@ -124,6 +146,12 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         uint64:id_off = rec_start + hdr_sz;
         uint32:cie_id = relay cur_u32(s, cur, id_off);
         uint64:rec_end = rec_start + total_len;
+        int64:first_rel = 0i64;
+        int64:rel_count = sec.reloc_count;
+        if (sorted) {
+            first_rel = raw reloc_lower_bound(s, sec, rec_start);
+            rel_count = (raw reloc_lower_bound(s, sec, rec_end)) - first_rel;
+        }
 
         if (cie_id == 0u32) {
             // CIE record.
@@ -160,7 +188,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             uint8:fde_enc = DW_EH_PE_ABSPTR;
             uint8:lsda_enc = DW_EH_PE_OMIT;
             uint8:pers_enc = DW_EH_PE_OMIT;
-            SymId:pers_sym = NO_SYM;
+            int64:pers_rel = 0i64 - 1i64;
 
             bool:unsupported_aug = false;
             if (aug_len > 0u64) {
@@ -203,11 +231,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                                 break;
                             }
                             int64:psz = raw eh_enc_size(pers_enc);
-                            int64:prel = raw find_reloc_at(s, sec, p);
-                            if (prel >= 0i64) {
-                                InputSym:psym = s.input_syms[f.first_sym + s.relocs[prel].sym_index];
-                                pers_sym = psym.global_sym;
-                            }
+                            pers_rel = raw find_reloc_at(s, sec, sorted, p);
                             p = p + (psz =>! uint64);
                         } else if (ac == 83u8 || ac == 66u8 || ac == 71u8) {
                             // 'S', 'B', 'G' carry no extra augmentation bytes.
@@ -231,7 +255,8 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             drop list_push(@s.eh_cies, EhCie{
                 idx: cidx, sec: sec_id, offset: rec_start, length: total_len,
                 is_64bit_len: is64, fde_enc: fde_enc, lsda_enc: lsda_enc,
-                pers_enc: pers_enc, personality: pers_sym, live: false,
+                pers_enc: pers_enc, pers_rel: pers_rel,
+                first_rel: first_rel, rel_count: rel_count, live: false,
                 canon_cie: cidx, out_offset: 0u64
             });
         } else {
@@ -242,10 +267,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 pass false;
             }
             uint64:cie_off = id_off - cid64;
-            int64:found_cie = 0i64 - 1i64;
-            for (int64:ci in first_cie...s.eh_cies.count) {
-                if (s.eh_cies[ci].offset == cie_off) { found_cie = ci; break; }
-            }
+            int64:found_cie = raw find_cie(s, first_cie, cie_off);
             if (found_cie < 0i64) {
                 if (s.eh_fallback_raw) {
                     // Belongs to an unsupported-augmentation CIE skipped above; record framing is valid.
@@ -271,9 +293,9 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             // Link FDE to the target section of its initial_location relocation.
             SecId:tsec = NO_SEC;
             uint64:toff = 0u64;
-            int64:irel = raw find_reloc_at(s, sec, init_loc_off);
+            int64:irel = raw find_reloc_at(s, sec, sorted, init_loc_off);
             if (irel >= 0i64) {
-                InputReloc:rl = s.relocs[irel];
+                InputReloc:rl = raw reloc_get(s, sec, irel);
                 InputSym:tsym = s.input_syms[f.first_sym + rl.sym_index];
                 if (tsym.sec.i > 0i64) {
                     tsec = tsym.sec;
@@ -293,9 +315,9 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                 if (aug_p < rec_end) {
                     uint64:alen = relay read_uleb(s, cur, @aug_p);
                     if (alen > 0u64 && (aug_p + alen) <= rec_end) {
-                        int64:lrel = raw find_reloc_at(s, sec, aug_p);
+                        int64:lrel = raw find_reloc_at(s, sec, sorted, aug_p);
                         if (lrel >= 0i64) {
-                            InputReloc:lrl = s.relocs[lrel];
+                            InputReloc:lrl = raw reloc_get(s, sec, lrel);
                             InputSym:lsym = s.input_syms[f.first_sym + lrl.sym_index];
                             lsec = lsym.sec;
                             loff = lsym.value +% (lrl.r_addend =>! uint64);
@@ -307,7 +329,8 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             int64:fid_i = s.eh_fdes.count + 1i64;
             drop list_push(@s.eh_fdes, EhFde{
                 id: FdeId{ i: fid_i }, sec: sec_id, offset: rec_start, length: total_len,
-                is_64bit_len: is64, cie_idx: found_cie, target_sec: tsec, target_off: toff,
+                is_64bit_len: is64, first_rel: first_rel, rel_count: rel_count,
+                cie_idx: found_cie, target_sec: tsec, target_off: toff,
                 pc_range: pc_range, lsda_sec: lsec, lsda_off: loff, live: false,
                 out_offset: 0u64, resolved_pc: 0u64
             });
@@ -330,15 +353,23 @@ pub func:split_eh_frame_section = bool(Session->:s, SecId:sec_id) never fails {
     pass r.value;
 };
 
+pub func:is_eh_frame = bool(Session->:s, InputSec->:sec) never fails {
+    pass sec.sh_type == SHT_X86_64_UNWIND || (raw str_eq_lit(s, sec.name, ".eh_frame"));
+};
+
+// True if .eh_frame is written record by record. Otherwise its input sections
+// are copied like any others.
+pub func:eh_is_compact = bool(Session->:s) never fails {
+    pass !s.eh_fallback_raw && !s.has_script && s.eh_fdes.count > 0i64;
+};
+
 // Split all kept .eh_frame input sections across all loaded object files.
 pub func:split_all_eh_frames = bool(Session->:s) never fails {
     bool:ok = true;
     for (int64:i in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[i];
+        InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
-        if (raw str_eq_lit(s, sec.name, ".eh_frame") || sec.sh_type == SHT_X86_64_UNWIND) {
-            if (!(raw split_eh_frame_section(s, sec.id))) { ok = false; }
-        }
+        if ((raw is_eh_frame(s, sec)) && !(raw split_eh_frame_section(s, sec.id))) { ok = false; }
     }
     pass ok;
 };

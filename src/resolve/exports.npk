@@ -1,0 +1,177 @@
+// What the output exports, what the loader may replace, and which libraries it
+// needs (plan doc 01 sections 1.4, 2.2 & 4, doc 02 section 1.4, doc 05 WP-15).
+
+mod:exports;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../driver/search_paths.npk".*;
+use "../io/diag_json.npk".*;
+use "../input/reloc_view.npk".*;
+use "../input/version_script.npk".*;
+
+// --warn-backrefs: name every symbol that came from an archive although no
+// mention of that archive follows the reference. GNU ld wouldn't find it (doc 01
+// section 2.2).
+pub func:check_archive_backrefs = NIL(Session->:s) never fails {
+    if (!s.opts.warn_backrefs) { pass NIL; }
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:g = s.symbols[i];
+        if (g.def_file.i <= 0i64 || g.first_ref_file.i <= 0i64) { continue; }
+        InputFile:user = s.files[g.first_ref_file.i - 1i64];
+        InputFile:owner = s.files[g.def_file.i - 1i64];
+        if (owner.archive < 0i64) { continue; }
+        if (s.archives[owner.archive].last_pos >= user.pos) { continue; }
+        DiagId:id = raw diag_record(s, SYM_BACKREF, raw str_text(s, g.name),
+                                    raw definition_place(s, g.first_ref_file, NO_SEC, g.name));
+        drop diag_add_related(s, id, "defined in earlier archive",
+                              raw definition_place(s, g.def_file, NO_SEC, g.name));
+    }
+    pass NIL;
+};
+
+// --- exports (doc 02 section 1.4) --------------------------------------------
+
+// Which symbols the dynamic list and --export-dynamic-symbol name.
+func:listed_symbols = List<bool>(Session->:s) never fails {
+    List<bool>:listed = raw list_init::<bool>(s.symbols.count + 1i64);
+    for (int64:i in 0i64...(s.symbols.count + 1i64)) { drop list_push(@listed, false); }
+    for (int64:r in 0i64...s.export_rules.count) {
+        VerRule:rule = s.export_rules[r];
+        if (rule.is_exact) {
+            listed[(raw sym_find(s, rule.pattern)).i] = true;
+            continue;
+        }
+        for (int64:i in 0i64...s.symbols.count) {
+            if (raw rule_matches(s, rule, raw sym_base_name(s, s.symbols[i].name))) { listed[i + 1i64] = true; }
+        }
+    }
+    pass move(listed);
+};
+
+// Which archives --exclude-libs names, by their file name.
+func:excluded_archives = List<bool>(Session->:s) never fails {
+    List<bool>:out = raw list_init::<bool>(s.archives.count + 1i64);
+    for (int64:a in 0i64...s.archives.count) {
+        string:name = raw path_basename(raw str_text(s, s.archives[a].path));
+        bool:hit = false;
+        for (int64:k in 0i64...s.opts.exclude_libs.count) {
+            string:want = raw str_text(s, s.opts.exclude_libs[k]);
+            hit = hit || raw str_eq(want, "ALL") || raw str_eq(want, name);
+        }
+        drop list_push(@out, hit);
+    }
+    pass move(out);
+};
+
+// The version a symbol of this output gets: a node of the version script, or -1.
+func:choose_version = int64(Session->:s, int64:exact, Symbol:g, bool->:hide) never fails {
+    int64:none = 0i64 - 1i64;
+    if (g.version.i > 0i64) {
+        // Named by .symver. Patterns don't apply to it.
+        for (int64:n in 0i64...s.ver_nodes.count) {
+            if (s.ver_nodes[n].name.i == g.version.i) { pass n; }
+        }
+        if (s.opts.mode == LinkMode.SharedDso) {
+            discard(raw diag_record(s, SYM_NO_VERSION, raw str_text(s, g.name),
+                                    raw definition_place(s, g.def_file, g.def_sec, g.name)));
+        }
+        pass none;
+    }
+    if (s.ver_rules.count == 0i64) { pass none; }
+    int64:rule = raw version_rule(s, exact, raw str_text(s, g.name));
+    if (rule < 0i64) { pass none; }
+    if (s.ver_rules[rule].is_local) { (<-hide) = true; pass none; }
+    pass s.ver_rules[rule].node_idx;
+};
+
+// Decide for every symbol whether the output exports it, in which version, and
+// whether the loader may bind it to another module's definition.
+pub func:compute_symbol_exports = NIL(Session->:s) never fails {
+    bool:dso = (s.opts.mode == LinkMode.SharedDso);
+    // A static PIE relocates itself: there's no loader to look anything up.
+    bool:loaded = (raw link_mode_has_dynamic(s.opts.mode)) && s.opts.mode != LinkMode.StaticPie;
+    List<bool>:listed = raw listed_symbols(s);
+    List<bool>:excluded = raw excluded_archives(s);
+    List<int64>:exact = raw exact_version_rules(s);
+
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:g = s.symbols[i];
+        if (g.def == DefKind.None || g.def == DefKind.SharedDef) {
+            s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT;
+            continue;
+        }
+        if (!loaded || g.visibility == STV_HIDDEN || g.visibility == STV_INTERNAL) { continue; }
+        bool:wanted = dso || s.opts.export_dynamic || listed[i + 1i64] || (raw ref_has_shared(g.refs));
+        if (!wanted) { continue; }
+        if (g.def_file.i > 0i64) {
+            int64:from = s.files[g.def_file.i - 1i64].archive;
+            if (from >= 0i64) { if (excluded[from]) { continue; } }
+        }
+        bool:hide = false;
+        int64:node = raw choose_version(s, exact[g.name.i], g, @hide);
+        if (hide) { continue; }
+        s.symbols[i].ver_node = node;
+        s.symbols[i].is_exported = true;
+        // In a shared library -Bsymbolic and a dynamic list bind what they don't name.
+        bool:bound = s.opts.bsymbolic == Symbolic.SymbolicAll || s.opts.dynamic_list.len > 0i64 ||
+                     (s.opts.bsymbolic == Symbolic.SymbolicFunctions &&
+                      (g.def_type == STT_FUNC || g.def_type == STT_GNU_IFUNC));
+        s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);
+    }
+    pass NIL;
+};
+
+// --- needed libraries (doc 01 section 1.4) -----------------------------------
+
+// The library that defines a symbol, if it's not yet known that it's needed.
+func:open_library = int64(Session->:s, SymId:sid) never fails {
+    if (sid.i <= 0i64) { pass 0i64 - 1i64; }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    if (g.def != DefKind.SharedDef || s.files[g.def_file.i - 1i64].needed) { pass 0i64 - 1i64; }
+    pass g.def_file.i - 1i64;
+};
+
+// Decide which --as-needed libraries the output needs: those a strong reference
+// from a kept section is bound to.
+pub func:finalize_as_needed = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind == InputFileKind.SharedFile) { s.files[i].needed = !s.files[i].as_needed; }
+    }
+    // Only a library with a strongly referenced symbol can turn out to be needed.
+    int64:undecided = 0i64;
+    List<bool>:open = raw list_init::<bool>(s.files.count + 1i64);
+    for (int64:i in 0i64...s.files.count) { drop list_push(@open, false); }
+    for (int64:i in 0i64...s.symbols.count) {
+        int64:lib = raw open_library(s, SymId{ i: i + 1i64 });
+        if (lib < 0i64 || !(raw ref_has_strong(s.symbols[i].refs))) { continue; }
+        if (raw ref_has_cli(s.symbols[i].refs)) { s.files[lib].needed = true; }
+        if (!open[lib]) { open[lib] = true; undecided = undecided + 1i64; }
+    }
+    for (int64:i in 0i64...s.files.count) {
+        if (open[i] && s.files[i].needed) { undecided = undecided - 1i64; }
+    }
+    for (int64:si in 0i64...s.input_secs.count) {
+        if (undecided == 0i64) { break; }
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        int64:first_sym = s.files[sec.file.i - 1i64].first_sym;
+        for (int64:ri in 0i64...sec.reloc_count) {
+            InputReloc:rel = raw reloc_get(s, @sec, ri);
+            InputSym->:isym = @s.input_syms[first_sym + rel.sym_index];
+            if (isym.bind == STB_WEAK || rel.r_type == R_X86_64_NONE) { continue; }
+            int64:lib = raw open_library(s, isym.global_sym);
+            if (lib < 0i64) { continue; }
+            s.files[lib].needed = true;
+            undecided = undecided - 1i64;
+        }
+    }
+    drop forget_unneeded_libraries(s);
+    pass NIL;
+};

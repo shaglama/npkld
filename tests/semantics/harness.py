@@ -1,0 +1,228 @@
+"""What the semantics cases are written with.
+
+A case is a function that gets a Box: a directory of its own, in which it
+compiles small sources, links them, and looks at the result. The linker under
+test is build/npkld (or $NPKLD); run_semantics.py --linker lld|bfd runs the same
+cases with another linker, to check that they expect what everybody does.
+"""
+
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from elf_audit import ElfFile  # noqa: E402
+
+LLVM_BIN = os.environ.get("LLVM_BIN", "/usr/lib/llvm-20/bin")
+LINKERS = {
+    "npkld": os.environ.get("NPKLD", str(ROOT / "build/npkld")),
+    "lld": os.path.join(LLVM_BIN, "ld.lld"),
+    "bfd": shutil.which("ld.bfd") or "/usr/bin/ld",
+}
+NOTE_STACK = '\n.section .note.GNU-stack,"",@progbits\n'
+
+SHT_SYMTAB, SHT_DYNSYM = 2, 11
+STB_LOCAL, STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE = 0, 1, 2, 10
+STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION, STT_FILE, STT_TLS, STT_GNU_IFUNC = 0, 1, 2, 3, 4, 6, 10
+STV_DEFAULT, STV_HIDDEN, STV_PROTECTED = 0, 2, 3
+SHN_UNDEF, SHN_ABS = 0, 0xFFF1
+PF_X, PF_W, PF_R = 1, 2, 4
+
+
+class Failed(Exception):
+    """A case didn't get what it expected."""
+
+
+class Case:
+    def __init__(self, func, differs):
+        self.func = func
+        self.name = func.__name__
+        self.topic = func.__module__.removeprefix("cases_")
+        self.doc = (func.__doc__ or "").strip().splitlines()[0]
+        self.differs = differs
+
+
+CASES = []
+
+
+def case(func=None, *, differs=None):
+    """Register a case. `differs` maps a linker to how it's known to differ."""
+    def register(f):
+        CASES.append(Case(f, differs or {}))
+        return f
+    return register(func) if func else register
+
+
+def expect(actual, wanted, what="result"):
+    if actual != wanted:
+        raise Failed(f"{what}: expected {wanted!r}, got {actual!r}")
+
+
+def expect_in(part, whole, what="output"):
+    if part not in whole:
+        raise Failed(f"{what}: expected {part!r} in {whole!r}")
+
+
+def expect_not_in(part, whole, what="output"):
+    if part in whole:
+        raise Failed(f"{what}: didn't expect {part!r} in {whole!r}")
+
+
+class Elf(ElfFile):
+    """An output file, with the questions that the cases ask about it."""
+
+    def symbols(self, typ=SHT_SYMTAB):
+        return self.read_symtab(typ)
+
+    def sym(self, name, typ=SHT_SYMTAB):
+        found = [s for s in self.read_symtab(typ) if s["name"] == name]
+        if len(found) != 1:
+            raise Failed(f"{self.path}: {len(found)} symbols {name!r}")
+        return found[0]
+
+    def dynsym(self, name):
+        return self.sym(name, SHT_DYNSYM)
+
+    def dynsym_names(self):
+        return sorted(s["name"] for s in self.read_symtab(SHT_DYNSYM)[1:])
+
+    def sym_names(self):
+        return sorted(s["name"] for s in self.read_symtab(SHT_SYMTAB)[1:])
+
+    def section(self, name):
+        sh = self.section_by_name(name)
+        if sh is None:
+            raise Failed(f"{self.path}: no section {name}")
+        return sh
+
+    def section_names(self):
+        return [sh["name"] for sh in self.shdrs[1:]]
+
+    def content(self, name):
+        return self.section_bytes(self.section(name))
+
+    def segments(self, p_type):
+        return [p for p in self.phdrs if p["p_type"] == p_type]
+
+    def dynamic(self, tag):
+        return [v for t, v in self.read_dynamic() if t == tag]
+
+    def dynamic_strings(self, tag):
+        table = self.content(".dynstr")
+        return [table[v: table.index(b"\0", v)].decode() for v in self.dynamic(tag)]
+
+    def relocs(self, name):
+        """(offset, type, symbol name, addend) for each entry of a SHT_RELA section."""
+        import struct
+        syms = self.read_symtab(SHT_DYNSYM)
+        data = self.content(name) if self.section_by_name(name) else b""
+        out = []
+        for off, info, add in struct.iter_unpack("<QQq", data):
+            sym = info >> 32
+            out.append((off, info & 0xFFFFFFFF, syms[sym]["name"] if sym else "", add))
+        return out
+
+
+class Result:
+    def __init__(self, proc):
+        self.rc = proc.returncode
+        self.out = proc.stdout.decode(errors="replace")
+        self.err = proc.stderr.decode(errors="replace")
+
+
+class Box:
+    def __init__(self, directory, linker):
+        self.dir = pathlib.Path(directory)
+        self.linker = linker
+        self.ld_path = LINKERS[linker]
+        tools = self.dir / ".tools"
+        tools.mkdir()
+        (tools / "ld").symlink_to(self.ld_path)
+
+    @property
+    def npkld(self):
+        return self.linker == "npkld"
+
+    def command(self, argv, env=None, stdin=None, timeout=60):
+        full = dict(os.environ, LC_ALL="C", **(env or {}))
+        proc = subprocess.run([str(a) for a in argv], cwd=self.dir, env=full, capture_output=True,
+                              input=stdin, timeout=timeout)
+        return Result(proc)
+
+    def must(self, argv, **kw):
+        r = self.command(argv, **kw)
+        if r.rc != 0:
+            raise Failed(f"{' '.join(map(str, argv))}\n{r.err}{r.out}")
+        return r
+
+    # --- inputs --------------------------------------------------------------
+
+    def file(self, name, content):
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(content, str):
+            content = content.encode()
+        path.write_bytes(content)
+        return name
+
+    def obj(self, name, source, *flags):
+        """Compile `source`; the ending of `name` tells its language. The object is NAME.o."""
+        if name.endswith(".s"):
+            source += NOTE_STACK
+        self.file(name, source)
+        out = str(pathlib.PurePath(name).with_suffix(".o"))
+        self.must(["gcc", "-c", name, "-o", out, *flags])
+        return out
+
+    def ar(self, name, *members, flags="rcsD"):
+        self.must(["ar", flags, name, *members])
+        return name
+
+    # --- links ---------------------------------------------------------------
+
+    def cc_link(self, out, *args, cc="gcc"):
+        return self.command([cc, "-B.tools/", "-o", out, *args])
+
+    def link(self, out, *args, cc="gcc"):
+        """Link with the compiler driver, which has to succeed."""
+        self.must([cc, "-B.tools/", "-o", out, *args])
+        return out
+
+    def ld_try(self, *args):
+        return self.command([self.ld_path, *args])
+
+    def ld(self, out, *args):
+        """Call the linker itself."""
+        self.must([self.ld_path, "-o", out, *args])
+        return out
+
+    def refused(self, result, code="", also=""):
+        """The link must have failed, for npkld with this diagnostic."""
+        if result.rc == 0:
+            raise Failed("the link should have been refused")
+        if self.npkld:
+            if "Segmentation" in result.err or result.rc == 3:
+                raise Failed(f"crashed: {result.err}")
+            if code:
+                expect_in(code, result.err, "diagnostics")
+            if also:
+                expect_in(also, result.err, "diagnostics")
+        return result
+
+    # --- outputs -------------------------------------------------------------
+
+    def run(self, exe, *args, env=None):
+        full = {"LD_LIBRARY_PATH": str(self.dir)}
+        full.update(env or {})
+        return self.command([f"./{exe}", *args], env=full, timeout=20)
+
+    def prints(self, exe, text, *args, rc=0, env=None):
+        """The program must print exactly `text`, blanks at the end aside."""
+        r = self.run(exe, *args, env=env)
+        expect((r.rc, r.out.rstrip()), (rc, text), f"{exe} (exit code, output) {r.err}")
+
+    def elf(self, name):
+        return Elf((self.dir / name).read_bytes(), name)

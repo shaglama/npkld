@@ -1,513 +1,634 @@
-// CLI argument parser covering doc 00 section 1 and docs 01..03 (WP-05).
+// The command line (plan doc 00 section 1, docs 01..03, doc 05 WP-05). The options
+// are listed for users in docs/OPTIONS.md.
 //
-// Refuses unknown options cleanly (exit 2) and tracks stateful flags
-// (--as-needed, --whole-archive, -Bstatic, --push-state/--pop-state) per input.
+// Options may be written with one dash or two, as GNU ld and ld.lld allow, with
+// their value behind a '=' or as the next argument. An option that isn't known is
+// refused, never skipped: exit code 2.
 
 mod:cli;
 
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
 
+// What later inputs are subject to; --push-state and --pop-state save it.
 #[derive(Copy)]
-struct:FlagState = {
+struct:InputState = {
     bool:as_needed;
     bool:whole_archive;
     bool:bstatic;
 };
 
-func:push_str = NIL(List<string>->:lst, string:v) never fails {
-    string:c = raw str_copy(v);
-    drop list_push(lst, move(c));
+struct:Parse = {
+    bool:is_static;
+    bool:pie;
+    bool:no_pie;
+    bool:shared;
+    bool:has_interp;
+    bool:done;           // --version or --help said all there is to say
+    bool:in_group;       // between --start-group and --end-group
+    int64:pos;           // of the last input
+    InputState:state;
+    List<InputState>:saved;
+};
+
+#[derive(Copy)]
+enum:Applied = { Yes; No; Refused; };
+
+// --- options without a line of code of their own -----------------------------
+
+// Is `name` one of these words?
+func:one_of = bool(string:words, string:name) pure never fails {
+    if (name.len == 0i64) { pass false; }
+    int64:i = 0i64;
+    while (i < words.len) decreases words.len - i {
+        int64:n = 0i64;
+        while ((i + n) < words.len && words.ptr[i + n] != 32u8) decreases words.len - (i + n) { n = n + 1i64; }
+        if (n == name.len) {
+            int64:same = 0i64;
+            while (same < n && words.ptr[i + same] == name.ptr[same]) decreases n - same { same = same + 1i64; }
+            if (same == n) { pass true; }
+        }
+        i = i + n + 1i64;
+    }
+    pass false;
+};
+
+func:takes_value = bool(string:name) pure never fails {
+    pass raw one_of("o output e entry m l library L library-path z u undefined require-defined", name) ||
+         raw one_of("dynamic-linker I hash-style h soname R rpath rpath-link sysroot T script", name) ||
+         raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
+         raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
+         raw one_of("Ttext-segment unresolved-symbols O plugin plugin-opt", name);
+};
+
+// Accepted because they change nothing here: this linker always, or never, does
+// what they ask for, or they only tune how another linker works.
+func:is_ignored_flag = bool(string:name) pure never fails {
+    pass raw one_of("d dc dp g relax demangle no-demangle no-ld-generated-unwind-info", name) ||
+         raw one_of("ld-generated-unwind-info sort-common check-sections no-check-sections no-icf-sections", name) ||
+         raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
+         raw one_of("keep-memory reduce-memory-overheads no-mmap-output-file no-map-whole-files", name) ||
+         raw one_of("no-warn-mismatch warn-common no-warn-common warn-rwx-segments no-warn-rwx-segments", name) ||
+         raw one_of("warn-execstack no-warn-execstack rosegment no-rosegment secure-plt", name) ||
+         raw one_of("undefined-version no-undefined-version no-add-needed no-copy-dt-needed-entries", name);
+};
+
+func:is_ignored_value = bool(string:name) pure never fails {
+    pass raw one_of("plugin plugin-opt rpath-link O", name);
+};
+
+// Known to other linkers and deliberately not done here.
+func:is_unsupported = bool(string:name) pure never fails {
+    pass raw one_of("r i relocatable q emit-relocs Ttext Tdata Tbss section-start N omagic n nmagic", name) ||
+         raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
+         raw one_of("compress-debug-sections icf pack-dyn-relocs section-ordering-file symbol-ordering-file", name) ||
+         raw one_of("Ur EB EL no-omagic no-nmagic add-needed copy-dt-needed-entries gdb-index", name);
+};
+
+// --- messages ----------------------------------------------------------------
+
+func:refuse = Applied(Session->:s, int64:code, string:what) never fails {
+    discard(raw diag_simple(s, code, what));
+    pass Applied.Refused;
+};
+
+// Build tools look for these words to learn what kind of linker they have.
+func:print_version = NIL() never fails {
+    drop print_out(string_concat("npkld ", string_concat(LINKER_VERSION, " (compatible with GNU linkers)\n")));
     pass NIL;
 };
 
-func:parse_u64_val = uint64(string:s, bool->:ok) never fails {
-    if (s.len == 0i64) { (<-ok) = false; pass 0u64; }
+func:print_help = NIL() never fails {
+    string:t = "Usage: npkld [options] file...\n\n";
+    t = string_concat(t, "Output:   -o FILE  -static  -pie  -shared  -T SCRIPT  --oformat=binary\n");
+    t = string_concat(t, "Inputs:   -lNAME  -LDIR  --as-needed  --whole-archive  -Bstatic  -Bdynamic\n");
+    t = string_concat(t, "Symbols:  -e NAME  -u NAME  --defsym=NAME=VALUE  --wrap=NAME  -E  --version-script=FILE\n");
+    t = string_concat(t, "Dynamic:  -soname NAME  -rpath DIR  -dynamic-linker FILE  -Bsymbolic  -z now|lazy|relro|defs\n");
+    t = string_concat(t, "Size:     --gc-sections  -s  -S  -x\n");
+    t = string_concat(t, "Reports:  -Map=FILE  --json-diag[=FILE]  --trace  --print-gc-sections  --version\n\n");
+    t = string_concat(t, "All options are described in docs/OPTIONS.md.\n\n");
+    t = string_concat(t, "npkld: supported targets: elf64-x86-64\nnpkld: supported emulations: elf_x86_64\n");
+    drop print_out(t);
+    pass NIL;
+};
+
+// --- values ------------------------------------------------------------------
+
+// Read a decimal or 0x-hexadecimal number that is all of `t`.
+pub func:parse_number = bool(string:t, uint64->:out) never fails {
     int64:i = 0i64;
     uint64:base = 10u64;
-    if (s.len >= 2i64 && s.ptr[0i64] == 48u8 && (s.ptr[1i64] == 120u8 || s.ptr[1i64] == 88u8)) {
-        base = 16u64;
-        i = 2i64;
-        if (i >= s.len) { (<-ok) = false; pass 0u64; }
-    }
-    uint64:val = 0u64;
-    while (i < s.len) decreases s.len - i {
-        uint8:ch = s.ptr[i];
+    if (t.len > 2i64 && t.ptr[0i64] == 48u8 && (t.ptr[1i64] | 32u8) == 120u8) { base = 16u64; i = 2i64; }
+    if (i >= t.len) { pass false; }
+    uint64:v = 0u64;
+    while (i < t.len) decreases t.len - i {
+        uint8:c = t.ptr[i];
         uint64:d = 99u64;
-        if (ch >= 48u8 && ch <= 57u8) { d = (ch - 48u8) => uint64; }
-        else if (base == 16u64 && ch >= 97u8 && ch <= 102u8) { d = ((ch - 97u8) + 10u8) => uint64; }
-        else if (base == 16u64 && ch >= 65u8 && ch <= 70u8) { d = ((ch - 65u8) + 10u8) => uint64; }
-        if (d >= base) { (<-ok) = false; pass 0u64; }
-        if (val > ((~0u64 - d) / base)) { (<-ok) = false; pass 0u64; }
-        val = (val * base) + d;
+        if (c >= 48u8 && c <= 57u8) { d = (c - 48u8) => uint64; }
+        else if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { d = ((c | 32u8) - 87u8) => uint64; }
+        if (d >= base || v > ((~0u64 - d) / base)) { pass false; }
+        v = (v * base) + d;
         i = i + 1i64;
     }
-    (<-ok) = true;
-    pass val;
+    (<-out) = v;
+    pass true;
 };
 
-func:apply_z_opt = bool(Session->:s, string:arg) never fails {
-    if (raw str_eq(arg, "relro")) { s.opts.relro = true; pass true; }
-    if (raw str_eq(arg, "norelro")) { s.opts.relro = false; pass true; }
-    if (raw str_eq(arg, "now")) { s.opts.bind_now = true; pass true; }
-    if (raw str_eq(arg, "lazy")) { s.opts.bind_now = false; pass true; }
-    if (raw str_eq(arg, "noexecstack")) { s.opts.execstack = false; pass true; }
-    if (raw str_eq(arg, "execstack")) { s.opts.execstack = true; pass true; }
-    if (raw str_eq(arg, "text")) { pass true; } // -z text is always on
-    if (raw str_eq(arg, "defs")) { s.opts.z_defs = true; pass true; }
-    if (raw str_eq(arg, "undefs")) { s.opts.z_defs = false; pass true; }
-    if (raw str_eq(arg, "muldefs")) { s.opts.z_muldefs = true; pass true; }
-    if (raw str_eq(arg, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass true; }
-    if (raw str_eq(arg, "nodelete")) { s.opts.z_nodelete = true; pass true; }
-    if (raw str_eq(arg, "start-stop-gc")) { s.opts.start_stop_gc = true; pass true; }
-    if (raw str_eq(arg, "nostart-stop-gc")) { s.opts.start_stop_gc = false; pass true; }
-    if (raw str_eq(arg, "separate-code") || raw str_eq(arg, "combreloc") ||
-        raw str_eq(arg, "nocombreloc") || raw str_eq(arg, "origin") ||
-        raw str_eq(arg, "interpose") || raw str_eq(arg, "initfirst") ||
-        raw str_eq(arg, "notext") == false && raw str_eq(arg, "common-page-size=4096")) {
-        pass true;
+func:index_of = int64(string:t, uint8:c) pure never fails {
+    for (int64:i in 0i64...t.len) {
+        if (t.ptr[i] == c) { pass i; }
     }
-    if (raw str_eq(arg, "notext")) {
-        discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, "-z notext is refused (-z text is always enforced)"));
-        pass false;
+    pass 0i64 - 1i64;
+};
+
+func:apply_z = Applied(Session->:s, string:a) never fails {
+    if (raw str_eq(a, "relro")) { s.opts.relro = true; pass Applied.Yes; }
+    if (raw str_eq(a, "norelro")) { s.opts.relro = false; pass Applied.Yes; }
+    if (raw str_eq(a, "now")) { s.opts.bind_now = true; pass Applied.Yes; }
+    if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
+    if (raw str_eq(a, "execstack")) { s.opts.execstack = true; pass Applied.Yes; }
+    if (raw str_eq(a, "noexecstack")) { s.opts.execstack = false; pass Applied.Yes; }
+    if (raw str_eq(a, "defs")) { s.opts.z_defs = true; pass Applied.Yes; }
+    if (raw str_eq(a, "undefs")) { s.opts.z_defs = false; pass Applied.Yes; }
+    if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
+    if (raw str_eq(a, "copyreloc")) { s.opts.z_nocopyreloc = false; pass Applied.Yes; }
+    if (raw str_eq(a, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass Applied.Yes; }
+    if (raw str_eq(a, "start-stop-gc")) { s.opts.start_stop_gc = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nostart-stop-gc")) { s.opts.start_stop_gc = false; pass Applied.Yes; }
+    // Flags for the loader.
+    if (raw str_eq(a, "origin")) {
+        s.opts.dt_flags = s.opts.dt_flags | DF_ORIGIN;
+        s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_ORIGIN;
+        pass Applied.Yes;
     }
-    if (raw str_eq(arg, "ibt") || raw str_eq(arg, "shstk")) {
-        discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", arg)));
-        pass false;
+    if (raw str_eq(a, "nodelete")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODELETE; pass Applied.Yes; }
+    if (raw str_eq(a, "nodlopen")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NOOPEN; pass Applied.Yes; }
+    if (raw str_eq(a, "nodefaultlib")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODEFLIB; pass Applied.Yes; }
+    if (raw str_eq(a, "initfirst")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INITFIRST; pass Applied.Yes; }
+    if (raw str_eq(a, "interpose")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INTERPOSE; pass Applied.Yes; }
+    if (raw str_eq(a, "global")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAL; pass Applied.Yes; }
+    // Code is always apart from data, .rela.dyn always sorted, and text never relocated.
+    if (raw one_of("text separate-code noseparate-code combreloc nocombreloc nopack-relative-relocs", a)) {
+        pass Applied.Yes;
     }
-    if (raw str_starts(arg, "max-page-size=")) {
-        string:num = raw str_slice_safe(arg, 14i64, arg.len);
-        bool:ok = false;
-        uint64:ps = raw parse_u64_val(num, @ok);
-        if (!ok || !(raw is_pow2_u64(ps)) || ps < 4096u64 || ps > ALIGN_MAX) {
-            discard(raw diag_simple(s, CLI_USAGE, string_concat("invalid -z max-page-size: ", num)));
-            pass false;
+    if (raw one_of("notext textoff ibt shstk pack-relative-relocs keep-text-section-prefix", a)) {
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
+    }
+    int64:eq = raw index_of(a, 61u8);
+    if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
+    string:key = raw str_slice_safe(a, 0i64, eq);
+    uint64:n = 0u64;
+    bool:is_page = raw one_of("max-page-size common-page-size", key);
+    if (!is_page && !(raw str_eq(key, "stack-size"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
+    bool:ok = raw parse_number(raw str_slice_safe(a, eq + 1i64, a.len), @n);
+    if (is_page && ok) { ok = (raw is_pow2_u64(n)) && n >= 4096u64 && n <= ALIGN_MAX; }
+    if (!ok || n > ADDR_MAX) { pass raw refuse(s, CLI_USAGE, string_concat("bad number in -z ", a)); }
+    if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
+    else if (!is_page) { s.opts.stack_size = n; }
+    pass Applied.Yes;
+};
+
+func:apply_build_id = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "none")) { s.opts.build_id = BuildIdKind.BuildIdNone; pass Applied.Yes; }
+    if (raw str_eq(v, "fast") || raw str_eq(v, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
+    if (raw str_eq(v, "sha1")) { s.opts.build_id = BuildIdKind.BuildIdSha1; pass Applied.Yes; }
+    if (raw str_eq(v, "uuid")) {
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, "--build-id=uuid: the same inputs must give the same output");
+    }
+    if (raw str_eq(v, "md5")) { pass raw refuse(s, CLI_UNSUPPORTED_OPT, "--build-id=md5"); }
+    if (!(raw str_starts(v, "0x"))) { pass raw refuse(s, CLI_OPTION, string_concat("--build-id=", v)); }
+    // Pairs of digits, which '-' and ':' may separate.
+    string:digits = "";
+    for (int64:i in 2i64...v.len) {
+        uint8:c = v.ptr[i];
+        bool:hex = (c >= 48u8 && c <= 57u8) || ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8);
+        if (hex) { digits = string_concat(digits, raw str_slice_safe(v, i, i + 1i64)); }
+        else if (c != 45u8 && c != 58u8) {
+            pass raw refuse(s, CLI_USAGE, string_concat("not a hexadecimal number: --build-id=", v));
         }
-        s.opts.max_page_size = ps;
-        pass true;
     }
-    if (raw str_starts(arg, "common-page-size=")) {
-        pass true;
+    if (digits.len == 0i64 || (digits.len % 2i64) != 0i64) {
+        pass raw refuse(s, CLI_USAGE, string_concat("not a whole number of bytes: --build-id=", v));
     }
-    discard(raw diag_simple(s, CLI_OPTION, string_concat("-z ", arg)));
-    pass false;
+    s.opts.build_id = BuildIdKind.BuildIdHex;
+    s.opts.build_id_hex = move(digits);
+    pass Applied.Yes;
 };
 
-func:apply_build_id = bool(Session->:s, string:val) never fails {
-    if (raw str_eq(val, "none")) { s.opts.build_id = BuildIdKind.BuildIdNone; pass true; }
-    if (raw str_eq(val, "fast") || raw str_eq(val, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass true; }
-    if (raw str_eq(val, "sha1")) { s.opts.build_id = BuildIdKind.BuildIdSha1; pass true; }
-    if (raw str_eq(val, "uuid")) {
-        discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, "--build-id=uuid is non-deterministic and refused"));
+// --defsym=NAME=VALUE, where VALUE is a number, a symbol, or a symbol and an offset.
+func:apply_defsym = Applied(Session->:s, string:v) never fails {
+    int64:eq = raw index_of(v, 61u8);
+    if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--defsym needs NAME=VALUE: ", v)); }
+    string:name = raw str_slice_safe(v, 0i64, eq);
+    string:value = raw str_slice_safe(v, eq + 1i64, v.len);
+    uint64:n = 0u64;
+    if (raw parse_number(value, @n)) {
+        drop list_push(@s.opts.defsyms, DefSym{ name: raw intern_str(s, name), target: NO_STR, offset: n });
+        pass Applied.Yes;
+    }
+    int64:sign = 0i64 - 1i64;
+    for (int64:i in 1i64...value.len) {
+        if (value.ptr[i] == 43u8 || value.ptr[i] == 45u8) { sign = i; }
+    }
+    string:target = raw str_copy(value);
+    if (sign > 0i64 && (raw parse_number(raw str_slice_safe(value, sign + 1i64, value.len), @n))) {
+        if (value.ptr[sign] == 45u8) { n = 0u64 -% n; }
+        target = raw str_slice_safe(value, 0i64, sign);
+    }
+    bool:is_name = target.len > 0i64;
+    for (int64:i in 0i64...target.len) {
+        uint8:c = target.ptr[i];
+        bool:letter = ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) || c == 95u8 || c == 46u8 || c == 36u8 || c == 64u8;
+        if (!letter && (i == 0i64 || c < 48u8 || c > 57u8)) { is_name = false; }
+    }
+    if (!is_name) {
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--defsym with an expression: ", v));
+    }
+    drop list_push(@s.opts.defsyms, DefSym{
+        name: raw intern_str(s, name), target: raw intern_str(s, target), offset: n
+    });
+    pass Applied.Yes;
+};
+
+func:apply_orphans = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "place")) { s.opts.orphan_handling = OrphanMode.OrphanPlace; pass Applied.Yes; }
+    if (raw str_eq(v, "warn")) { s.opts.orphan_handling = OrphanMode.OrphanWarn; pass Applied.Yes; }
+    if (raw str_eq(v, "error")) { s.opts.orphan_handling = OrphanMode.OrphanError; pass Applied.Yes; }
+    if (raw str_eq(v, "discard")) { s.opts.orphan_handling = OrphanMode.OrphanDiscard; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("--orphan-handling=", v));
+};
+
+func:apply_unresolved = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "report-all")) { s.opts.ignore_undefined = false; s.opts.shlib_undefined = ShlibCheck.ShlibCheckOn; pass Applied.Yes; }
+    if (raw str_eq(v, "ignore-all")) { s.opts.ignore_undefined = true; s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
+    if (raw str_eq(v, "ignore-in-object-files")) { s.opts.ignore_undefined = true; pass Applied.Yes; }
+    if (raw str_eq(v, "ignore-in-shared-libs")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("--unresolved-symbols=", v));
+};
+
+// Add the names of a list like "a:b,c".
+func:add_excluded_libs = NIL(Session->:s, string:v) never fails {
+    int64:start = 0i64;
+    for (int64:i in 0i64...(v.len + 1i64)) {
+        if (i < v.len && v.ptr[i] != 58u8 && v.ptr[i] != 44u8) { continue; }
+        if (i > start) {
+            drop list_push(@s.opts.exclude_libs, raw intern_str(s, raw str_slice_safe(v, start, i)));
+        }
+        start = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:add_input = NIL(Session->:s, Parse->:ps, InputArgKind:kind, string:value) never fails {
+    if (!ps.in_group) { ps.pos = ps.pos + 1i64; }
+    drop list_push(@s.opts.inputs, InputArg{
+        kind: kind, value: raw intern_str(s, value), as_needed: ps.state.as_needed,
+        whole_archive: ps.state.whole_archive, bstatic: ps.state.bstatic, pos: ps.pos
+    });
+    pass NIL;
+};
+
+func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never fails {
+    if (raw str_eq(name, "l") || raw str_eq(name, "library")) {
+        if (v.len > 1i64 && v.ptr[0i64] == 58u8) {
+            drop add_input(s, ps, InputArgKind.ArgLibFile, raw str_slice_safe(v, 1i64, v.len));
+        } else {
+            drop add_input(s, ps, InputArgKind.ArgLib, v);
+        }
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "L") || raw str_eq(name, "library-path")) {
+        string:dir = raw str_copy(v);
+        drop list_push(@s.opts.lib_paths, move(dir));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "o") || raw str_eq(name, "output")) { s.opts.output = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "m")) {
+        if (raw str_eq(v, "elf_x86_64")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-m ", v));
+    }
+    if (raw str_eq(name, "z")) { pass raw apply_z(s, v); }
+    if (raw str_eq(name, "e") || raw str_eq(name, "entry")) {
+        s.opts.entry = raw str_copy(v);
+        s.opts.entry_given = true;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "I") || raw str_eq(name, "dynamic-linker")) {
+        s.opts.interp = raw str_copy(v);
+        ps.has_interp = true;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "hash-style")) {
+        if (raw str_eq(v, "gnu")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--hash-style=", v));
+    }
+    if (raw str_eq(name, "h") || raw str_eq(name, "soname")) { s.opts.soname = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "R") || raw str_eq(name, "rpath")) {
+        string:dir = raw str_copy(v);
+        drop list_push(@s.opts.rpaths, move(dir));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "u") || raw str_eq(name, "undefined")) {
+        drop list_push(@s.opts.undef_syms, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "require-defined")) {
+        drop list_push(@s.opts.req_def_syms, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "defsym")) { pass raw apply_defsym(s, v); }
+    if (raw str_eq(name, "wrap")) {
+        drop list_push(@s.opts.wraps, WrapName{
+            name: raw intern_str(s, v), wrapper: raw intern_str(s, string_concat("__wrap_", v)),
+            original: raw intern_str(s, string_concat("__real_", v))
+        });
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "exclude-libs")) { drop add_excluded_libs(s, v); pass Applied.Yes; }
+    if (raw str_eq(name, "T") || raw str_eq(name, "script")) { s.opts.script_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "version-script")) { s.opts.version_script = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "dynamic-list")) { s.opts.dynamic_list = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "export-dynamic-symbol-list")) { s.opts.export_list = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "export-dynamic-symbol")) {
+        drop list_push(@s.opts.export_syms, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "sysroot")) { s.opts.sysroot = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "init")) { s.opts.init_sym = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "fini")) { s.opts.fini_sym = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "orphan-handling")) { pass raw apply_orphans(s, v); }
+    if (raw str_eq(name, "unresolved-symbols")) { pass raw apply_unresolved(s, v); }
+    if (raw str_eq(name, "oformat")) {
+        s.opts.oformat_binary = raw str_eq(v, "binary");
+        if (s.opts.oformat_binary || raw str_eq(v, "elf64-x86-64")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--oformat=", v));
+    }
+    if (raw str_eq(name, "image-base") || raw str_eq(name, "Ttext-segment")) {
+        uint64:base = 0u64;
+        if (!(raw parse_number(v, @base)) || (base % 4096u64) != 0u64 || base > ADDR_MAX) {
+            pass raw refuse(s, CLI_USAGE, string_concat("not the address of a page: ", v));
+        }
+        s.opts.image_base = base;
+        s.opts.has_image_base = true;
+        pass Applied.Yes;
+    }
+    pass Applied.No;
+};
+
+// --- options without a value -------------------------------------------------
+
+func:apply_input_state = Applied(Session->:s, Parse->:ps, string:name) never fails {
+    if (raw one_of("Bstatic dn non_shared static", name)) {
+        ps.state.bstatic = true;
+        if (raw str_eq(name, "static")) { ps.is_static = true; }
+        pass Applied.Yes;
+    }
+    if (raw one_of("Bdynamic dy call_shared", name)) { ps.state.bstatic = false; pass Applied.Yes; }
+    if (raw str_eq(name, "as-needed")) { ps.state.as_needed = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-as-needed")) { ps.state.as_needed = false; pass Applied.Yes; }
+    if (raw str_eq(name, "whole-archive")) { ps.state.whole_archive = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-whole-archive")) { ps.state.whole_archive = false; pass Applied.Yes; }
+    if (raw str_eq(name, "push-state")) {
+        InputState:now = ps.state;
+        drop list_push(@ps.saved, now);
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "pop-state")) {
+        if (ps.saved.count == 0i64) {
+            pass raw refuse(s, CLI_USAGE, "--pop-state without matching --push-state");
+        }
+        InputState:before = raw list_pop(@ps.saved);
+        ps.state = before;
+        pass Applied.Yes;
+    }
+    // Archives need no groups here: the order of the inputs doesn't matter (doc 01
+    // section 2.2). --warn-backrefs asks which of them are in one.
+    if (raw one_of("start-group (", name)) { ps.in_group = true; ps.pos = ps.pos + 1i64; pass Applied.Yes; }
+    if (raw one_of("end-group )", name)) { ps.in_group = false; pass Applied.Yes; }
+    pass Applied.No;
+};
+
+func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
+    Applied:state = raw apply_input_state(s, ps, name);
+    if (state != Applied.No) { pass state; }
+
+    // The kind of output.
+    if (raw one_of("pie pic-executable", name)) { ps.pie = true; pass Applied.Yes; }
+    if (raw one_of("no-pie nopie", name)) { ps.no_pie = true; pass Applied.Yes; }
+    if (raw one_of("shared Bshareable", name)) { ps.shared = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
+    if (raw str_eq(name, "nostdlib")) { s.opts.nostdlib = true; pass Applied.Yes; }
+
+    // What it exports.
+    if (raw one_of("E export-dynamic", name)) { s.opts.export_dynamic = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-export-dynamic")) { s.opts.export_dynamic = false; pass Applied.Yes; }
+    if (raw str_eq(name, "Bsymbolic")) { s.opts.bsymbolic = Symbolic.SymbolicAll; pass Applied.Yes; }
+    if (raw str_eq(name, "Bsymbolic-functions")) { s.opts.bsymbolic = Symbolic.SymbolicFunctions; pass Applied.Yes; }
+    if (raw str_eq(name, "Bno-symbolic")) { s.opts.bsymbolic = Symbolic.SymbolicNone; pass Applied.Yes; }
+    if (raw str_eq(name, "disable-new-dtags")) { s.opts.disable_new_dtags = true; pass Applied.Yes; }
+    if (raw str_eq(name, "enable-new-dtags")) { s.opts.disable_new_dtags = false; pass Applied.Yes; }
+    if (raw str_eq(name, "gnu-unique")) { s.opts.gnu_unique = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-gnu-unique")) { s.opts.gnu_unique = false; pass Applied.Yes; }
+
+    // What it leaves out.
+    if (raw one_of("s strip-all", name)) { s.opts.strip_all = true; pass Applied.Yes; }
+    if (raw one_of("S strip-debug", name)) { s.opts.strip_debug = true; pass Applied.Yes; }
+    if (raw one_of("x discard-all", name)) { s.opts.locals = LocalSyms.LocalsNone; pass Applied.Yes; }
+    if (raw one_of("X discard-locals", name)) { s.opts.locals = LocalSyms.LocalsNoTemps; pass Applied.Yes; }
+    if (raw str_eq(name, "discard-none")) { s.opts.locals = LocalSyms.LocalsAll; pass Applied.Yes; }
+    if (raw str_eq(name, "gc-sections")) { s.opts.gc_sections = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-gc-sections")) { s.opts.gc_sections = false; pass Applied.Yes; }
+    if (raw str_eq(name, "print-gc-sections")) { s.opts.print_gc = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
+    if (raw str_eq(name, "eh-frame-hdr")) { s.opts.eh_frame_hdr = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-eh-frame-hdr")) { s.opts.eh_frame_hdr = false; pass Applied.Yes; }
+    if (raw str_eq(name, "no-relax")) { s.opts.no_relax = true; pass Applied.Yes; }
+    if (raw str_eq(name, "build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
+
+    // What it complains about.
+    if (raw str_eq(name, "no-undefined")) { s.opts.z_defs = true; pass Applied.Yes; }
+    if (raw str_eq(name, "allow-multiple-definition")) { s.opts.z_muldefs = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-allow-multiple-definition")) { s.opts.z_muldefs = false; pass Applied.Yes; }
+    if (raw str_eq(name, "allow-shlib-undefined")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOff; pass Applied.Yes; }
+    if (raw str_eq(name, "no-allow-shlib-undefined")) { s.opts.shlib_undefined = ShlibCheck.ShlibCheckOn; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-unresolved-symbols")) { s.opts.warn_undefined = true; pass Applied.Yes; }
+    if (raw str_eq(name, "error-unresolved-symbols")) { s.opts.warn_undefined = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
+    if (raw str_eq(name, "fatal-warnings")) { s.opts.fatal_warnings = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-fatal-warnings")) { s.opts.fatal_warnings = false; pass Applied.Yes; }
+    if (raw one_of("w no-warnings", name)) { s.opts.no_warnings = true; pass Applied.Yes; }
+
+    // What it tells about itself and the link.
+    if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
+    if (raw one_of("M print-map", name)) { s.opts.map_file = "-"; pass Applied.Yes; }
+    if (raw one_of("t trace", name)) { s.opts.trace = true; pass Applied.Yes; }
+    if (raw one_of("v V verbose", name)) { drop print_version(); ps.done = ps.done || s.opts.inputs.count == 0i64; pass Applied.Yes; }
+    if (raw str_eq(name, "version")) { drop print_version(); ps.done = true; pass Applied.Yes; }
+    if (raw str_eq(name, "help")) { drop print_help(); ps.done = true; pass Applied.Yes; }
+    pass Applied.No;
+};
+
+// Options whose value is optional and must follow a '='.
+func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
+    if (raw str_eq(name, "build-id")) { pass raw apply_build_id(s, v); }
+    if (raw str_eq(name, "json-diag")) {
+        s.opts.json_diag = true;
+        s.opts.json_diag_file = raw str_copy(v);
+        pass Applied.Yes;
+    }
+    if (raw one_of("threads color-diagnostics demangle sort-common", name)) { pass Applied.Yes; }
+    if (raw one_of("icf compress-debug-sections pack-dyn-relocs", name) && raw str_eq(v, "none")) { pass Applied.Yes; }
+    pass Applied.No;
+};
+
+// --- the argument list -------------------------------------------------------
+
+// Split the text of a response file into arguments, as the shell would: blanks
+// separate them, quotes and backslashes keep them together.
+func:split_response = NIL(string:text, List<string>->:out) never fails {
+    int64:i = 0i64;
+    while (i < text.len) decreases text.len - i {
+        uint8:c = text.ptr[i];
+        if (c == 32u8 || (c >= 9u8 && c <= 13u8)) { i = i + 1i64; continue; }
+        string:word = "";
+        uint8:quote = 0u8;
+        while (i < text.len) decreases text.len - i {
+            c = text.ptr[i];
+            if (quote == 0u8 && (c == 32u8 || (c >= 9u8 && c <= 13u8))) { break; }
+            i = i + 1i64;
+            if (quote == 0u8 && (c == 34u8 || c == 39u8)) { quote = c; continue; }
+            if (quote != 0u8 && c == quote) { quote = 0u8; continue; }
+            if (c == 92u8 && quote != 39u8 && i < text.len) { i = i + 1i64; }
+            word = string_concat(word, raw str_slice_safe(text, i - 1i64, i));
+        }
+        drop list_push(out, move(word));
+    }
+    pass NIL;
+};
+
+// Put the arguments in the place of every @FILE that can be read.
+func:expand_responses = NIL(List<string>->:args, List<string>->:out, int64:depth) decreases depth never fails {
+    for (int64:i in 0i64...args.count) {
+        string:a = raw str_copy((<-args)[i]);
+        if (depth > 0i64 && a.len > 1i64 && a.ptr[0i64] == 64u8) {
+            Result<cstring>:path = to_cstring(raw str_slice_safe(a, 1i64, a.len));
+            if (!path.is_error) {
+                Result<string>:text = read_file(path.value);
+                if (!text.is_error) {
+                    List<string>:words = raw list_init::<string>(16i64);
+                    drop split_response(text.value, @words);
+                    drop expand_responses(@words, out, depth - 1i64);
+                    continue;
+                }
+            }
+        }
+        drop list_push(out, move(a));
+    }
+    pass NIL;
+};
+
+// Apply the option `a`. `next` is the argument behind it, and `used` tells
+// whether that was its value.
+func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool:has_next, bool->:used) never fails {
+    int64:dashes = is (a.len > 1i64 && a.ptr[1i64] == 45u8) : 2i64 : 1i64;
+    string:body = raw str_slice_safe(a, dashes, a.len);
+    // With one dash, everything that starts with an o is -o.
+    bool:is_long = body.len > 1i64 && !(dashes == 1i64 && body.ptr[0i64] == 111u8);
+    if (is_long || body.len == 1i64) {
+        int64:eq = is (is_long) : (raw index_of(body, 61u8)) : (0i64 - 1i64);
+        string:name = is (eq > 0i64) : (raw str_slice_safe(body, 0i64, eq)) : (raw str_copy(body));
+        if (raw is_unsupported(name) && !(eq > 0i64 && raw str_eq(raw str_slice_safe(body, eq + 1i64, body.len), "none"))) {
+            pass raw refuse(s, CLI_UNSUPPORTED_OPT, a);
+        }
+        if (raw takes_value(name)) {
+            if (eq <= 0i64 && !has_next) { pass raw refuse(s, CLI_USAGE, string_concat(a, " needs a value")); }
+            if (eq <= 0i64) { (<-used) = true; }
+            if (raw is_ignored_value(name)) { pass Applied.Yes; }
+            if (eq > 0i64) { pass raw apply_value(s, ps, name, raw str_slice_safe(body, eq + 1i64, body.len)); }
+            pass raw apply_value(s, ps, name, next);
+        }
+        Applied:r = Applied.No;
+        if (eq > 0i64) { r = raw apply_optional(s, name, raw str_slice_safe(body, eq + 1i64, body.len)); }
+        else { r = raw apply_flag(s, ps, name); }
+        if (r != Applied.No) { pass r; }
+        if (eq <= 0i64 && raw is_ignored_flag(name)) { pass Applied.Yes; }
+    }
+    // A letter with its value right behind it.
+    if (dashes == 1i64 && body.len > 1i64) {
+        string:letter = raw str_slice_safe(body, 0i64, 1i64);
+        if (raw is_ignored_value(letter)) { pass Applied.Yes; }
+        if (raw one_of("o e m l L z u I h R T", letter)) {
+            pass raw apply_value(s, ps, letter, raw str_slice_safe(body, 1i64, body.len));
+        }
+    }
+    pass raw refuse(s, CLI_OPTION, a);
+};
+
+// Work out the kind of output (doc 00 section 2).
+func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
+    string:clash = "";
+    if (ps.shared && ps.is_static) { clash = "-shared cannot be combined with -static"; }
+    else if (ps.shared && ps.pie) { clash = "-shared cannot be combined with -pie"; }
+    else if (ps.pie && ps.no_pie) { clash = "-pie cannot be combined with -no-pie"; }
+    if (clash.len > 0i64) {
+        discard(raw diag_simple(s, CLI_CONFLICT, clash));
         pass false;
     }
-    if (raw str_starts(val, "0x") && val.len > 2i64) {
-        s.opts.build_id = BuildIdKind.BuildIdHex;
-        s.opts.build_id_hex = raw str_slice_safe(val, 2i64, val.len);
-        pass true;
+    LinkMode:mode = LinkMode.DynamicExec;
+    if (s.opts.oformat_binary) { mode = LinkMode.FlatBinary; }
+    else if (ps.shared) { mode = LinkMode.SharedDso; }
+    else if (ps.is_static) { mode = is (ps.pie) : LinkMode.StaticPie : LinkMode.StaticExec; }
+    else if (ps.pie) { mode = LinkMode.PieExec; }
+    s.opts.mode = mode;
+    bool:loaded = (mode == LinkMode.DynamicExec || mode == LinkMode.PieExec);
+    if (loaded && !ps.has_interp && !s.opts.no_dynamic_linker) {
+        s.opts.interp = "/lib64/ld-linux-x86-64.so.2";
     }
-    discard(raw diag_simple(s, CLI_OPTION, string_concat("--build-id=", val)));
-    pass false;
+    pass true;
 };
 
-// Parse argv[1..] into Session.opts. Returns true on success, false on CLI error.
-pub func:parse_cli = bool(Session->:s, List<string>->:args) never fails {
-    bool:want_static = false;
-    bool:want_pie = false;
-    bool:want_shared = false;
-    bool:want_no_pie = false;
-    bool:has_interp = false;
-    FlagState:st = FlagState{ as_needed: false, whole_archive: false, bstatic: false };
-    List<FlagState>:st_stack = raw list_init::<FlagState>(8i64);
-
+// Parse the arguments into Session.opts. False when they are wrong; Session.cli_done
+// when they only asked for --version or --help.
+pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
+    List<string>:args = raw list_init::<string>(argv.count + 1i64);
+    drop expand_responses(argv, @args, 8i64);
+    Parse:ps = Parse{
+        is_static: false, pie: false, no_pie: false, shared: false, has_interp: false,
+        done: false, in_group: false, pos: 0i64,
+        state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
+        saved: raw list_init::<InputState>(4i64)
+    };
     int64:i = 0i64;
-    int64:n = args.count;
-    while (i < n) decreases n - i {
-        string:a = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
+    while (i < args.count) decreases args.count - i {
+        string:a = string_from_bytes(args[i].ptr, args[i].len);
+        bool:has_next = (i + 1i64) < args.count;
         i = i + 1i64;
         if (a.len == 0i64) { continue; }
-
-        if (a.ptr[0i64] != 45u8) {
-            StrId:vid = raw intern_str(s, a);
-            drop list_push(@s.opts.inputs, InputArg{
-                kind: InputArgKind.ArgPath, value: vid,
-                as_needed: st.as_needed, whole_archive: st.whole_archive, bstatic: st.bstatic
-            });
+        if (a.ptr[0i64] != 45u8 || a.len == 1i64) {
+            drop add_input(s, @ps, InputArgKind.ArgPath, a);
             continue;
         }
-
-        // Single-token flags
-        if (raw str_eq(a, "-static") || raw str_eq(a, "-Bstatic") || raw str_eq(a, "-dn") || raw str_eq(a, "-non_shared")) {
-            if (raw str_eq(a, "-static")) { want_static = true; }
-            st.bstatic = true;
-            continue;
-        }
-        if (raw str_eq(a, "-Bdynamic") || raw str_eq(a, "-dy") || raw str_eq(a, "-call_shared")) {
-            st.bstatic = false;
-            continue;
-        }
-        if (raw str_eq(a, "-pie") || raw str_eq(a, "--pic-executable")) { want_pie = true; continue; }
-        if (raw str_eq(a, "-no-pie") || raw str_eq(a, "--no-pie") || raw str_eq(a, "-nopie")) { want_no_pie = true; continue; }
-        if (raw str_eq(a, "-shared") || raw str_eq(a, "-Bshareable")) { want_shared = true; continue; }
-        if (raw str_eq(a, "--no-dynamic-linker")) { s.opts.no_dynamic_linker = true; continue; }
-        if (raw str_eq(a, "-E") || raw str_eq(a, "--export-dynamic")) { s.opts.export_dynamic = true; continue; }
-        if (raw str_eq(a, "-s") || raw str_eq(a, "--strip-all")) { s.opts.strip_all = true; continue; }
-        if (raw str_eq(a, "--gc-sections")) { s.opts.gc_sections = true; continue; }
-        if (raw str_eq(a, "--no-gc-sections")) { s.opts.gc_sections = false; continue; }
-        if (raw str_eq(a, "--eh-frame-hdr")) { s.opts.eh_frame_hdr = true; continue; }
-        if (raw str_eq(a, "--no-eh-frame-hdr")) { s.opts.eh_frame_hdr = false; continue; }
-        if (raw str_eq(a, "--as-needed")) { st.as_needed = true; continue; }
-        if (raw str_eq(a, "--no-as-needed")) { st.as_needed = false; continue; }
-        if (raw str_eq(a, "--whole-archive")) { st.whole_archive = true; continue; }
-        if (raw str_eq(a, "--no-whole-archive")) { st.whole_archive = false; continue; }
-        if (raw str_eq(a, "--push-state")) { drop list_push(@st_stack, st); continue; }
-        if (raw str_eq(a, "--pop-state")) {
-            if (st_stack.count == 0i64) {
-                discard(raw diag_simple(s, CLI_USAGE, "--pop-state without matching --push-state"));
-                s.cli_failed = true;
-                pass false;
-            }
-            st = raw list_pop(@st_stack);
-            continue;
-        }
-        if (raw str_eq(a, "--start-group") || raw str_eq(a, "-(") ||
-            raw str_eq(a, "--end-group") || raw str_eq(a, "-)")) {
-            continue; // global lazy archive memoization resolves all cycles automatically
-        }
-        if (raw str_eq(a, "-Bsymbolic")) { s.opts.bsymbolic = true; continue; }
-        if (raw str_eq(a, "--disable-new-dtags")) { s.opts.disable_new_dtags = true; continue; }
-        if (raw str_eq(a, "--enable-new-dtags")) { s.opts.disable_new_dtags = false; continue; }
-        if (raw str_eq(a, "--warn-backrefs")) { s.opts.warn_backrefs = true; continue; }
-        if (raw str_eq(a, "--no-undefined")) { s.opts.z_defs = true; continue; }
-        if (raw str_eq(a, "--allow-multiple-definition")) { s.opts.z_muldefs = true; continue; }
-        if (raw str_eq(a, "--undefined-version")) { continue; } // accepted for lld compatibility (npkcee TOOLS.md)
-        if (raw str_eq(a, "--build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; continue; }
-        if (raw str_eq(a, "--json-diag")) { s.opts.json_diag = true; continue; }
-        if (raw str_eq(a, "-r") || raw str_eq(a, "--relocatable")) {
-            discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, "-r (relocatable output) is not supported"));
+        bool:used = false;
+        string:next = "";
+        if (has_next) { next = string_from_bytes(args[i].ptr, args[i].len); }
+        if ((raw apply_option(s, @ps, a, next, has_next, @used)) == Applied.Refused) {
             s.cli_failed = true;
             pass false;
         }
-
-        // Options taking a value (separate arg or joined)
-        if (raw str_eq(a, "-o") || raw str_eq(a, "--output")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-o requires an output path")); s.cli_failed = true; pass false; }
-            s.opts.output = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--output=")) {
-            s.opts.output = raw str_slice_safe(a, 9i64, a.len);
-            continue;
-        }
-        if (raw str_starts(a, "-o") && a.len > 2i64) {
-            s.opts.output = raw str_slice_safe(a, 2i64, a.len);
-            continue;
-        }
-
-        if (raw str_eq(a, "-m")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-m requires an emulation")); s.cli_failed = true; pass false; }
-            string:em = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
-            i = i + 1i64;
-            if (!(raw str_eq(em, "elf_x86_64"))) {
-                discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, string_concat("-m ", em)));
-                s.cli_failed = true;
-                pass false;
-            }
-            continue;
-        }
-        if (raw str_starts(a, "-m") && a.len > 2i64) {
-            string:em = raw str_slice_safe(a, 2i64, a.len);
-            if (!(raw str_eq(em, "elf_x86_64"))) {
-                discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, a));
-                s.cli_failed = true;
-                pass false;
-            }
-            continue;
-        }
-
-        if (raw str_eq(a, "-e") || raw str_eq(a, "--entry")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-e requires a symbol name")); s.cli_failed = true; pass false; }
-            s.opts.entry = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--entry=")) {
-            s.opts.entry = raw str_slice_safe(a, 8i64, a.len);
-            continue;
-        }
-
-        if (raw str_eq(a, "-dynamic-linker") || raw str_eq(a, "--dynamic-linker") || raw str_eq(a, "-I")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-dynamic-linker requires a path")); s.cli_failed = true; pass false; }
-            s.opts.interp = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            has_interp = true;
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--dynamic-linker=")) {
-            s.opts.interp = raw str_slice_safe(a, 17i64, a.len);
-            has_interp = true;
-            continue;
-        }
-        if (raw str_starts(a, "-dynamic-linker=")) {
-            s.opts.interp = raw str_slice_safe(a, 16i64, a.len);
-            has_interp = true;
-            continue;
-        }
-
-        if (raw str_eq(a, "--hash-style")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--hash-style requires a value")); s.cli_failed = true; pass false; }
-            string:hs = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
-            i = i + 1i64;
-            if (!(raw str_eq(hs, "gnu"))) {
-                discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, string_concat("--hash-style=", hs)));
-                s.cli_failed = true;
-                pass false;
-            }
-            continue;
-        }
-        if (raw str_starts(a, "--hash-style=")) {
-            string:hs = raw str_slice_safe(a, 13i64, a.len);
-            if (!(raw str_eq(hs, "gnu"))) {
-                discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, a));
-                s.cli_failed = true;
-                pass false;
-            }
-            continue;
-        }
-
-        if (raw str_eq(a, "-L") || raw str_eq(a, "--library-path")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-L requires a directory")); s.cli_failed = true; pass false; }
-            drop push_str(@s.opts.lib_paths, string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "-L") && a.len > 2i64) {
-            drop push_str(@s.opts.lib_paths, raw str_slice_safe(a, 2i64, a.len));
-            continue;
-        }
-        if (raw str_starts(a, "--library-path=")) {
-            drop push_str(@s.opts.lib_paths, raw str_slice_safe(a, 15i64, a.len));
-            continue;
-        }
-
-        if (raw str_eq(a, "-l")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-l requires a library name")); s.cli_failed = true; pass false; }
-            string:lv = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
-            i = i + 1i64;
-            InputArgKind:k = InputArgKind.ArgLib;
-            string:nm = raw str_copy(lv);
-            if (lv.len > 0i64 && lv.ptr[0i64] == 58u8) {
-                k = InputArgKind.ArgLibFile;
-                nm = raw str_slice_safe(lv, 1i64, lv.len);
-            }
-            drop list_push(@s.opts.inputs, InputArg{
-                kind: k, value: raw intern_str(s, nm),
-                as_needed: st.as_needed, whole_archive: st.whole_archive, bstatic: st.bstatic
-            });
-            continue;
-        }
-        if (raw str_starts(a, "-l") && a.len > 2i64) {
-            string:lv = raw str_slice_safe(a, 2i64, a.len);
-            InputArgKind:k = InputArgKind.ArgLib;
-            string:nm = raw str_copy(lv);
-            if (lv.len > 0i64 && lv.ptr[0i64] == 58u8) {
-                k = InputArgKind.ArgLibFile;
-                nm = raw str_slice_safe(lv, 1i64, lv.len);
-            }
-            drop list_push(@s.opts.inputs, InputArg{
-                kind: k, value: raw intern_str(s, nm),
-                as_needed: st.as_needed, whole_archive: st.whole_archive, bstatic: st.bstatic
-            });
-            continue;
-        }
-
-        if (raw str_eq(a, "-z")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-z requires an argument")); s.cli_failed = true; pass false; }
-            string:zv = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
-            i = i + 1i64;
-            if (!(raw apply_z_opt(s, zv))) { s.cli_failed = true; pass false; }
-            continue;
-        }
-        if (raw str_starts(a, "-z") && a.len > 2i64) {
-            if (!(raw apply_z_opt(s, raw str_slice_safe(a, 2i64, a.len)))) { s.cli_failed = true; pass false; }
-            continue;
-        }
-
-        if (raw str_eq(a, "-soname") || raw str_eq(a, "--soname") || raw str_eq(a, "-h")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-soname requires a name")); s.cli_failed = true; pass false; }
-            s.opts.soname = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "-soname=")) { s.opts.soname = raw str_slice_safe(a, 8i64, a.len); continue; }
-        if (raw str_starts(a, "--soname=")) { s.opts.soname = raw str_slice_safe(a, 9i64, a.len); continue; }
-
-        if (raw str_eq(a, "-rpath") || raw str_eq(a, "--rpath")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-rpath requires a path")); s.cli_failed = true; pass false; }
-            drop push_str(@s.opts.rpaths, string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "-rpath=")) { drop push_str(@s.opts.rpaths, raw str_slice_safe(a, 7i64, a.len)); continue; }
-        if (raw str_starts(a, "--rpath=")) { drop push_str(@s.opts.rpaths, raw str_slice_safe(a, 8i64, a.len)); continue; }
-
-        if (raw str_eq(a, "-u") || raw str_eq(a, "--undefined")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-u requires a symbol")); s.cli_failed = true; pass false; }
-            drop push_str(@s.opts.undef_syms, string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--undefined=")) { drop push_str(@s.opts.undef_syms, raw str_slice_safe(a, 12i64, a.len)); continue; }
-        if (raw str_starts(a, "-u") && a.len > 2i64) { drop push_str(@s.opts.undef_syms, raw str_slice_safe(a, 2i64, a.len)); continue; }
-
-        if (raw str_eq(a, "--require-defined")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--require-defined requires a symbol")); s.cli_failed = true; pass false; }
-            drop push_str(@s.opts.req_def_syms, string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--require-defined=")) {
-            drop push_str(@s.opts.req_def_syms, raw str_slice_safe(a, 18i64, a.len));
-            continue;
-        }
-
-        if (raw str_eq(a, "-T") || raw str_eq(a, "--script")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-T requires a script file")); s.cli_failed = true; pass false; }
-            s.opts.script_file = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--script=")) { s.opts.script_file = raw str_slice_safe(a, 9i64, a.len); continue; }
-        if (raw str_starts(a, "-T") && a.len > 2i64) { s.opts.script_file = raw str_slice_safe(a, 2i64, a.len); continue; }
-
-        if (raw str_eq(a, "--oformat")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--oformat requires a format")); s.cli_failed = true; pass false; }
-            string:fmt = string_from_bytes((<-args)[i].ptr, (<-args)[i].len);
-            i = i + 1i64;
-            if (raw str_eq(fmt, "binary")) { s.opts.oformat_binary = true; continue; }
-            if (raw str_eq(fmt, "elf64-x86-64")) { s.opts.oformat_binary = false; continue; }
-            discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, string_concat("--oformat=", fmt)));
-            s.cli_failed = true;
-            pass false;
-        }
-        if (raw str_starts(a, "--oformat=")) {
-            string:fmt = raw str_slice_safe(a, 10i64, a.len);
-            if (raw str_eq(fmt, "binary")) { s.opts.oformat_binary = true; continue; }
-            if (raw str_eq(fmt, "elf64-x86-64")) { s.opts.oformat_binary = false; continue; }
-            discard(raw diag_simple(s, CLI_UNSUPPORTED_OPT, a));
-            s.cli_failed = true;
-            pass false;
-        }
-
-        if (raw str_eq(a, "--version-script")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--version-script requires a file")); s.cli_failed = true; pass false; }
-            s.opts.version_script = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--version-script=")) { s.opts.version_script = raw str_slice_safe(a, 17i64, a.len); continue; }
-
-        if (raw str_eq(a, "--dynamic-list")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--dynamic-list requires a file")); s.cli_failed = true; pass false; }
-            s.opts.dynamic_list = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--dynamic-list=")) { s.opts.dynamic_list = raw str_slice_safe(a, 15i64, a.len); continue; }
-
-        if (raw str_eq(a, "--sysroot")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "--sysroot requires a dir")); s.cli_failed = true; pass false; }
-            s.opts.sysroot = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--sysroot=")) { s.opts.sysroot = raw str_slice_safe(a, 10i64, a.len); continue; }
-
-        if (raw str_eq(a, "-Map") || raw str_eq(a, "--Map")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-Map requires a file")); s.cli_failed = true; pass false; }
-            s.opts.map_file = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "-Map=")) { s.opts.map_file = raw str_slice_safe(a, 5i64, a.len); continue; }
-        if (raw str_starts(a, "--Map=")) { s.opts.map_file = raw str_slice_safe(a, 6i64, a.len); continue; }
-
-        if (raw str_starts(a, "--build-id=")) {
-            if (!(raw apply_build_id(s, raw str_slice_safe(a, 11i64, a.len)))) { s.cli_failed = true; pass false; }
-            continue;
-        }
-
-        if (raw str_starts(a, "--orphan-handling=")) {
-            string:om = raw str_slice_safe(a, 18i64, a.len);
-            if (raw str_eq(om, "place")) { s.opts.orphan_handling = OrphanMode.OrphanPlace; continue; }
-            if (raw str_eq(om, "warn")) { s.opts.orphan_handling = OrphanMode.OrphanWarn; continue; }
-            if (raw str_eq(om, "error")) { s.opts.orphan_handling = OrphanMode.OrphanError; continue; }
-            if (raw str_eq(om, "discard")) { s.opts.orphan_handling = OrphanMode.OrphanDiscard; continue; }
-            discard(raw diag_simple(s, CLI_OPTION, a));
-            s.cli_failed = true;
-            pass false;
-        }
-
-        if (raw str_eq(a, "-init")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-init requires a symbol")); s.cli_failed = true; pass false; }
-            s.opts.init_sym = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_eq(a, "-fini")) {
-            if (i >= n) { discard(raw diag_simple(s, CLI_USAGE, "-fini requires a symbol")); s.cli_failed = true; pass false; }
-            s.opts.fini_sym = raw str_copy(string_from_bytes((<-args)[i].ptr, (<-args)[i].len));
-            i = i + 1i64;
-            continue;
-        }
-        if (raw str_starts(a, "--json-diag=")) {
-            s.opts.json_diag = true;
-            s.opts.json_diag_file = raw str_slice_safe(a, 12i64, a.len);
-            continue;
-        }
-
-        discard(raw diag_simple(s, CLI_OPTION, a));
+        if (used) { i = i + 1i64; }
+    }
+    s.cli_done = ps.done;
+    if (ps.done) { pass true; }
+    if (!(raw choose_mode(s, @ps))) {
         s.cli_failed = true;
         pass false;
-    }
-
-    // Validate option combinations and resolve LinkMode (doc 00 section 2).
-    if (want_shared && want_static) {
-        discard(raw diag_simple(s, CLI_CONFLICT, "-shared cannot be combined with -static"));
-        s.cli_failed = true;
-        pass false;
-    }
-    if (want_shared && want_pie) {
-        discard(raw diag_simple(s, CLI_CONFLICT, "-shared cannot be combined with -pie"));
-        s.cli_failed = true;
-        pass false;
-    }
-    if (want_pie && want_no_pie) {
-        discard(raw diag_simple(s, CLI_CONFLICT, "-pie cannot be combined with -no-pie"));
-        s.cli_failed = true;
-        pass false;
-    }
-    if (s.opts.oformat_binary) {
-        s.opts.mode = LinkMode.FlatBinary;
-    } else if (want_shared) {
-        s.opts.mode = LinkMode.SharedDso;
-    } else if (want_static && want_pie) {
-        s.opts.mode = LinkMode.StaticPie;
-    } else if (want_static) {
-        s.opts.mode = LinkMode.StaticExec;
-    } else if (want_pie) {
-        s.opts.mode = LinkMode.PieExec;
-    } else {
-        s.opts.mode = LinkMode.DynamicExec;
-    }
-    if ((s.opts.mode == LinkMode.DynamicExec || s.opts.mode == LinkMode.PieExec) &&
-        !has_interp && !s.opts.no_dynamic_linker) {
-        s.opts.interp = "/lib64/ld-linux-x86-64.so.2";
     }
     if (s.opts.inputs.count == 0i64) {
         discard(raw diag_simple(s, CLI_NO_INPUTS, ""));

@@ -1,0 +1,69 @@
+// Undefined symbols: one diagnostic for each, with the places that refer to it
+// (plan doc 02 section 1.3).
+//
+// Only a relocation of a kept section makes a missing definition an error, so
+// the relocation scan reports what it meets and the messages are made at its end.
+
+mod:undefined;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../input/reloc_view.npk".*;
+use "../io/diag_json.npk".*;
+
+// How many further places a message names.
+fixed int64:MAX_PLACES = 3i64;
+
+pub func:note_undefined = NIL(Session->:s, SymId:sym, SecId:sec, int64:rel) never fails {
+    drop list_push(@s.undef_uses, UndefUse{ sym: sym, sec: sec, rel: rel });
+    pass NIL;
+};
+
+func:use_place = Place(Session->:s, int64:i) never fails {
+    UndefUse:u = s.undef_uses[i];
+    pass raw reloc_place(s, @s.input_secs[u.sec.i - 1i64], u.rel);
+};
+
+pub func:report_undefined = NIL(Session->:s) never fails {
+    int64:n = s.undef_uses.count;
+    if (n == 0i64) { pass NIL; }
+    int64:none = 0i64 - 1i64;
+    // Chain the uses of each symbol, and note the first use of every one.
+    List<int64>:next = raw list_init::<int64>(n);
+    for (int64:i in 0i64...n) { drop list_push(@next, none); }
+    List<int64>:last = raw list_init::<int64>(s.symbols.count + 1i64);
+    for (int64:i in 0i64...(s.symbols.count + 1i64)) { drop list_push(@last, none); }
+    List<int64>:firsts = raw list_init::<int64>(16i64);
+    for (int64:i in 0i64...n) {
+        int64:sym = s.undef_uses[i].sym.i;
+        if (last[sym] == none) { drop list_push(@firsts, i); }
+        else { next[last[sym]] = i; }
+        last[sym] = i;
+    }
+    for (int64:k in 0i64...firsts.count) {
+        int64:i = firsts[k];
+        Symbol:g = s.symbols[s.undef_uses[i].sym.i - 1i64];
+        string:what = raw str_copy(raw str_text(s, g.name));
+        if (g.visibility != STV_DEFAULT) {
+            what = string_concat(what, " (hidden, so no other module can define it)");
+        }
+        DiagSeverity:severity = is (s.opts.warn_undefined) : DiagSeverity.Warning : DiagSeverity.Error;
+        DiagId:id = raw diag_record_as(s, SYM_UNDEFINED, severity, what, raw use_place(s, i));
+        int64:more = 0i64;
+        int64:j = next[i];
+        while (j != none) decreases n - more {
+            if (more < MAX_PLACES) { drop diag_add_related(s, id, "also referenced here", raw use_place(s, j)); }
+            more = more + 1i64;
+            j = next[j];
+        }
+        if (more > MAX_PLACES) {
+            string:rest = string_concat("and ", string_concat(int_to_string(more - MAX_PLACES), " more"));
+            drop diag_add_related(s, id, rest, raw no_place());
+        }
+    }
+    pass NIL;
+};

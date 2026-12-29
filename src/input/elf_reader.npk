@@ -86,13 +86,462 @@ func:split_symver = StrId(Session->:s, StrId:raw_name, StrId->:out_ver, bool->:o
     pass raw intern_str(s, base);
 };
 
-// Lookup a version name in Session.shared_verdefs for `file` and `ndx`.
-func:lookup_shared_ver = StrId(Session->:s, FileId:fid, uint16:ndx) never fails {
-    for (int64:i in 0i64...s.shared_verdefs.count) {
-        SharedVerDef:vd = s.shared_verdefs[i];
-        if (vd.file.i == fid.i && vd.ndx == ndx) { pass vd.name; }
+// The name of version `ndx` of the library whose versions start at `first`.
+// Linkers number them from 2 in order, so the first guess is nearly always right.
+func:lookup_shared_ver = StrId(Session->:s, int64:first, uint16:ndx) never fails {
+    int64:guess = first + (ndx => int64) - 2i64;
+    if (guess >= first && guess < s.shared_verdefs.count) {
+        if (s.shared_verdefs[guess].ndx == ndx) { pass s.shared_verdefs[guess].name; }
+    }
+    for (int64:i in first...s.shared_verdefs.count) {
+        if (s.shared_verdefs[i].ndx == ndx) { pass s.shared_verdefs[i].name; }
     }
     pass NO_STR;
+};
+
+// What is known of a file while its tables are read.
+struct:FileScan = {
+    BinCursor:cur;
+    FileId:fid;
+    Place:place;
+    bool:is_dso;
+    int64:first_sec;
+    int64:sec_count;
+    int64:first_sym;
+    int64:sym_count;
+    int64:local_sym_end;
+    StrId:soname;
+    // Section numbers of the tables, -1 when the file has none.
+    int64:symtab;
+    int64:symtab_shndx;
+    int64:dynsym;
+    int64:dynamic;
+    int64:versym;
+    int64:verdef;
+    bool:has_groups;
+    bool:has_gnu_stack;
+    bool:gnu_stack_exec;
+    bool:has_code;
+    uint64:relro_lo;
+    uint64:relro_hi;
+};
+
+func:refuse = bool(Session->:s, FileScan->:fs, int64:code, string:why) never fails {
+    discard(raw diag_record(s, code, why, fs.place));
+    pass false;
+};
+
+func:section_at = InputSec(Session->:s, FileScan->:fs, int64:shndx) never fails {
+    pass s.input_secs[fs.first_sec + shndx];
+};
+
+// Read every section header. The table was checked against the file's length.
+func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
+    BinCursor:cur = fs.cur;
+    int64:table = cur.base + (vh.shoff =>! int64);
+    drop list_reserve(@s.input_secs, fs.sec_count);
+    for (int64:si in 0i64...fs.sec_count) {
+        int64:hdr = table + (si * 64i64);
+        uint8[]:raw_b = s.raw_bytes;
+        uint32:sh_name = raw load_u32(raw_b, hdr);
+        uint32:sh_type = raw load_u32(raw_b, hdr + 4i64);
+        uint64:sh_flags = raw load_u64(raw_b, hdr + 8i64);
+        uint64:sh_offset = raw load_u64(raw_b, hdr + 24i64);
+        uint64:sh_size = raw load_u64(raw_b, hdr + 32i64);
+        uint64:align = raw load_u64(raw_b, hdr + 48i64);
+
+        StrId:sname = NO_STR;
+        if (si > 0i64) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
+        if (!fs.is_dso) {
+            if ((sh_flags & SHF_COMPRESSED) != 0u64) {
+                pass raw refuse(s, fs, ELF_COMPRESSED, raw str_text(s, sname));
+            }
+            if (sh_type == SHT_REL) {
+                pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)");
+            }
+        }
+        if (si > 0i64 && sh_type != SHT_NOBITS && sh_type != SHT_NULL && sh_size > 0u64) {
+            relay cur_check(cur, sh_offset, sh_size);
+        }
+        if (!fs.is_dso) {
+            if (sh_type == SHT_NOBITS && sh_size > 040000000hexu64) {
+                pass raw refuse(s, fs, ELF_BAD_HEADER, "SHT_NOBITS section size exceeds 1 GiB limit");
+            }
+            if ((sh_flags & SHF_ALLOC) != 0u64) {
+                if (align > 0u64 && (align > 0200000hexu64 || !(raw is_pow2_u64(align)))) {
+                    pass raw refuse(s, fs, ELF_BAD_HEADER, "invalid or excessive section sh_addralign");
+                }
+                if ((sh_flags & SHF_EXECINSTR) != 0u64 && sh_size > 0u64) { fs.has_code = true; }
+            }
+            if (raw str_eq_lit(s, sname, ".note.GNU-stack")) {
+                fs.has_gnu_stack = true;
+                if ((sh_flags & SHF_EXECINSTR) != 0u64) { fs.gnu_stack_exec = true; }
+            }
+        }
+        if (sh_type == SHT_SYMTAB) { fs.symtab = si; }
+        else if (sh_type == SHT_SYMTAB_SHNDX) { fs.symtab_shndx = si; }
+        else if (sh_type == SHT_DYNSYM) { fs.dynsym = si; }
+        else if (sh_type == SHT_DYNAMIC) { fs.dynamic = si; }
+        else if (sh_type == SHT_GNU_VERSYM) { fs.versym = si; }
+        else if (sh_type == SHT_GNU_VERDEF) { fs.verdef = si; }
+        else if (sh_type == SHT_GROUP) { fs.has_groups = true; }
+
+        if (align == 0u64) { align = 1u64; }
+        InputSec:sec = raw no_input_sec();
+        sec.id = SecId{ i: s.input_secs.count + 1i64 };
+        sec.file = fs.fid;
+        sec.shndx = si;
+        sec.name = sname;
+        sec.sh_type = sh_type;
+        sec.sh_flags = sh_flags;
+        sec.sh_addr = raw load_u64(raw_b, hdr + 16i64);
+        sec.sh_offset = sh_offset;
+        sec.sh_size = sh_size;
+        sec.sh_link = raw load_u32(raw_b, hdr + 40i64);
+        sec.sh_info = raw load_u32(raw_b, hdr + 44i64);
+        sec.sh_addralign = align;
+        sec.sh_entsize = raw load_u64(raw_b, hdr + 56i64);
+        sec.discarded = si == 0i64 || fs.is_dso;
+        drop list_push(@s.input_secs, sec);
+    }
+    pass true;
+};
+
+// --- shared libraries (doc 01 sections 1.4 & 4) ------------------------------
+
+// The name the library goes by in DT_NEEDED when it has no DT_SONAME.
+func:default_soname = StrId(Session->:s, StrId:path_id, bool:from_dash_l) never fails {
+    if (from_dash_l) { pass raw intern_str(s, raw path_basename(raw str_text(s, path_id))); }
+    pass path_id;
+};
+
+func:read_dynamic = NIL(Session->:s, FileScan->:fs, BinCursor:names) {
+    if (fs.dynamic < 0i64) { pass NIL; }
+    InputSec:table = raw section_at(s, fs, fs.dynamic);
+    int64:n = (table.sh_size / ELF64_DYN_SIZE) =>! int64;
+    for (int64:i in 0i64...n) {
+        uint64:at = table.sh_offset + ((i =>! uint64) * ELF64_DYN_SIZE);
+        uint64:tag = relay cur_u64(s, fs.cur, at);
+        uint64:val = relay cur_u64(s, fs.cur, at + 8u64);
+        if (tag == DT_NULL) { break; }
+        if (tag == DT_SONAME) { fs.soname = relay cur_intern_cstr(s, names, val); }
+    }
+    pass NIL;
+};
+
+// Record the versions a library defines, from .gnu.version_d.
+func:read_verdefs = NIL(Session->:s, FileScan->:fs, BinCursor:names) {
+    if (fs.verdef < 0i64) { pass NIL; }
+    InputSec:vds = raw section_at(s, fs, fs.verdef);
+    uint64:size = vds.sh_size;
+    BinCursor:vd = relay cur_sub(fs.cur, vds.sh_offset, size);
+    int64:guard = (vds.sh_info => int64) + 1i64;
+    uint64:off = 0u64;
+    while (off < size && guard > 0i64) decreases guard {
+        guard = guard - 1i64;
+        relay cur_check(vd, off, 20u64);
+        uint16:flags = relay cur_u16(s, vd, off + 2u64);
+        uint16:ndx   = relay cur_u16(s, vd, off + 4u64);
+        uint16:cnt   = relay cur_u16(s, vd, off + 6u64);
+        uint32:hash  = relay cur_u32(s, vd, off + 8u64);
+        uint32:aux   = relay cur_u32(s, vd, off + 12u64);
+        uint32:next  = relay cur_u32(s, vd, off + 16u64);
+        // Index 1 (VER_FLG_BASE) is the library's own soname, not a symbol version (doc 01 section 4).
+        if ((flags & VER_FLG_BASE) == 0u16 && ndx > 1u16 && cnt > 0u16) {
+            uint64:aoff = off + (aux => uint64);
+            relay cur_check(vd, aoff, 8u64);
+            uint32:nm = relay cur_u32(s, vd, aoff);
+            StrId:vname = relay cur_intern_cstr(s, names, nm => uint64);
+            drop list_push(@s.shared_verdefs, SharedVerDef{ file: fs.fid, ndx: ndx, name: vname, hash: hash });
+        }
+        if (next == 0u32) { break; }
+        off = off + (next => uint64);
+    }
+    pass NIL;
+};
+
+// Find PT_GNU_RELRO. A program that copies an object from there keeps the copy
+// read-only too (doc 02 section 1.5).
+func:read_relro = NIL(Session->:s, FileScan->:fs) {
+    uint64:table = relay cur_u64(s, fs.cur, 32u64);
+    uint16:entry = relay cur_u16(s, fs.cur, 54u64);
+    uint64:n = (relay cur_u16(s, fs.cur, 56u64)) => uint64;
+    if (n == 0u64 || entry != ELF64_PHDR_SIZE) { pass NIL; }
+    relay cur_check_table(fs.cur, table, n, 56u64);
+    for (int64:i in 0i64...(n =>! int64)) {
+        uint64:at = table + ((i =>! uint64) * 56u64);
+        if ((relay cur_u32(s, fs.cur, at)) != PT_GNU_RELRO) { continue; }
+        fs.relro_lo = relay cur_u64(s, fs.cur, at + 16u64);
+        fs.relro_hi = fs.relro_lo +% (relay cur_u64(s, fs.cur, at + 40u64));
+    }
+    pass NIL;
+};
+
+// The name of the library. One that is already in the link isn't read again.
+func:read_soname = bool(Session->:s, FileScan->:fs, StrId:path_id, bool:from_dash_l) {
+    if (fs.dynamic >= 0i64) {
+        InputSec:table = raw section_at(s, fs, fs.dynamic);
+        if ((table.sh_link => int64) < fs.sec_count) {
+            InputSec:strs = raw section_at(s, fs, table.sh_link => int64);
+            BinCursor:names = relay cur_sub(fs.cur, strs.sh_offset, strs.sh_size);
+            relay read_dynamic(s, fs, names);
+        }
+    }
+    if (fs.soname.i == 0i64) { fs.soname = raw default_soname(s, path_id, from_dash_l); }
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind != InputFileKind.SharedFile || s.files[i].soname.i != fs.soname.i) { continue; }
+        fs.fid = s.files[i].id;
+        pass true;
+    }
+    pass false;
+};
+
+func:read_dynsyms = bool(Session->:s, FileScan->:fs) {
+    fs.first_sym = s.input_syms.count;
+    if (fs.dynsym < 0i64) { pass true; }
+    InputSec:ds = raw section_at(s, fs, fs.dynsym);
+    if (ds.sh_entsize != ELF64_SYM_SIZE || (ds.sh_size % ELF64_SYM_SIZE) != 0u64 ||
+        (ds.sh_link => int64) >= fs.sec_count) {
+        pass raw refuse(s, fs, ELF_BAD_SYMBOL, "bad .dynsym header");
+    }
+    InputSec:strs = raw section_at(s, fs, ds.sh_link => int64);
+    BinCursor:names = relay cur_sub(fs.cur, strs.sh_offset, strs.sh_size);
+    int64:first_ver = s.shared_verdefs.count;
+    relay read_verdefs(s, fs, names);
+
+    int64:n = (ds.sh_size / ELF64_SYM_SIZE) =>! int64;
+    bool:has_versym = false;
+    int64:versyms = 0i64;
+    if (fs.versym >= 0i64) {
+        InputSec:vss = raw section_at(s, fs, fs.versym);
+        if (vss.sh_size == ((n =>! uint64) * 2u64)) {
+            BinCursor:vc = relay cur_sub(fs.cur, vss.sh_offset, vss.sh_size);
+            versyms = vc.base;
+            has_versym = true;
+        }
+    }
+    BinCursor:table = relay cur_sub(fs.cur, ds.sh_offset, ds.sh_size);
+    drop list_reserve(@s.input_syms, n);
+    for (int64:k in 0i64...n) {
+        int64:at = table.base + (k * 24i64);
+        uint8[]:raw_b = s.raw_bytes;
+        uint32:st_name = raw load_u32(raw_b, at);
+        uint8:st_info = raw_b[at + 4i64];
+        uint8:vis = raw elf64_st_vis(raw_b[at + 5i64]);
+        uint32:shndx = (raw load_u16(raw_b, at + 6i64)) => uint32;
+
+        StrId:nm = NO_STR;
+        if (st_name > 0u32) { nm = relay cur_intern_cstr(s, names, st_name => uint64); }
+        StrId:ver = NO_STR;
+        bool:ver_def = true;
+        bool:ver_local = false;
+        if (has_versym) {
+            uint16:vs = raw load_u16(raw_b, versyms + (k * 2i64));
+            if (vs == VER_NDX_LOCAL) {
+                ver_local = true;
+            } else if (vs != VER_NDX_GLOBAL) {
+                if ((vs & VER_NDX_HIDDEN) != 0u16) { ver_def = false; }
+                uint16:ndx = vs & 07FFFhexu16;
+                if (ndx > 1u16) { ver = raw lookup_shared_ver(s, first_ver, ndx); }
+            }
+        }
+        uint8:bind = raw elf64_st_bind(st_info);
+        // Hidden, internal and local-version symbols aren't taken (doc 01 section 1.4).
+        // GNU ld gives a library's undefined symbols version index 0 too: those count.
+        if ((ver_local && shndx != SHN_UNDEF) || vis == STV_HIDDEN || vis == STV_INTERNAL) {
+            bind = STB_LOCAL;
+        }
+        SecId:ssec = NO_SEC;
+        if (shndx > 0u32 && shndx < SHN_LORESERVE && (shndx => int64) < fs.sec_count) {
+            ssec = SecId{ i: fs.first_sec + (shndx => int64) + 1i64 };
+        }
+        drop list_push(@s.input_syms, InputSym{
+            name: nm, version: ver, ver_default: ver_def,
+            bind: bind, typ: raw elf64_st_type(st_info), vis: vis,
+            shndx: shndx, sec: ssec,
+            value: raw load_u64(raw_b, at + 8i64), size: raw load_u64(raw_b, at + 16i64),
+            global_sym: NO_SYM
+        });
+    }
+    fs.sym_count = n;
+    fs.local_sym_end = ds.sh_info => int64;
+    pass true;
+};
+
+// --- objects -----------------------------------------------------------------
+
+// The section a symbol lies in, or a diagnosed refusal. `shndx` comes back
+// resolved through SHT_SYMTAB_SHNDX.
+func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uint64:value,
+                          uint64:size, uint32->:shndx, SecId->:sec) never fails {
+    uint32:nx = <-shndx;
+    if (nx == SHN_UNDEF || nx == SHN_ABS) { pass true; }
+    if (nx == SHN_COMMON) {
+        if (size > 040000000hexu64 || value > 01000000hexu64 ||
+            (value > 0u64 && !(raw is_pow2_u64(value)))) {
+            pass raw refuse(s, fs, ELF_BAD_SYMBOL, "invalid SHN_COMMON size or alignment");
+        }
+        pass true;
+    }
+    if (nx == SHN_XINDEX) {
+        if (xindex < 0i64) { pass raw refuse(s, fs, ELF_BAD_SHNDX, "SHN_XINDEX without SHT_SYMTAB_SHNDX"); }
+        nx = raw load_u32(s.raw_bytes, xindex + (k * 4i64));
+        (<-shndx) = nx;
+        if ((nx => int64) >= fs.sec_count) {
+            pass raw refuse(s, fs, ELF_BAD_SHNDX, "extended shndx past last section");
+        }
+        if (nx == 0u32) { pass true; }
+    } else if (nx >= SHN_LORESERVE) {
+        pass raw refuse(s, fs, ELF_BAD_SHNDX, "unsupported reserved st_shndx");
+    } else if ((nx => int64) >= fs.sec_count) {
+        pass raw refuse(s, fs, ELF_BAD_SHNDX, "st_shndx past last section");
+    }
+    if (value > 040000000hexu64) {
+        pass raw refuse(s, fs, ELF_BAD_SYMBOL, "symbol st_value out of range");
+    }
+    (<-sec) = SecId{ i: fs.first_sec + (nx => int64) + 1i64 };
+    pass true;
+};
+
+// Read .symtab and its optional SHT_SYMTAB_SHNDX.
+func:read_symbols = bool(Session->:s, FileScan->:fs) {
+    fs.first_sym = s.input_syms.count;
+    if (fs.symtab < 0i64) { pass true; }
+    InputSec:st = raw section_at(s, fs, fs.symtab);
+    if (st.sh_entsize != ELF64_SYM_SIZE || (st.sh_size % ELF64_SYM_SIZE) != 0u64) {
+        pass raw refuse(s, fs, ELF_BAD_SYMBOL, "bad .symtab entsize or size");
+    }
+    if ((st.sh_link => int64) >= fs.sec_count) {
+        pass raw refuse(s, fs, ELF_BAD_SYMBOL, ".symtab sh_link out of range");
+    }
+    InputSec:strs = raw section_at(s, fs, st.sh_link => int64);
+    BinCursor:names = relay cur_sub(fs.cur, strs.sh_offset, strs.sh_size);
+    int64:n = (st.sh_size / ELF64_SYM_SIZE) =>! int64;
+
+    int64:xindex = 0i64 - 1i64; // where the extended section indexes lie
+    if (fs.symtab_shndx >= 0i64) {
+        InputSec:xs = raw section_at(s, fs, fs.symtab_shndx);
+        if ((xs.sh_link => int64) == fs.symtab) {
+            if (xs.sh_size != ((n =>! uint64) * 4u64)) {
+                pass raw refuse(s, fs, ELF_BAD_SHNDX, "SHT_SYMTAB_SHNDX size mismatch");
+            }
+            BinCursor:xc = relay cur_sub(fs.cur, xs.sh_offset, xs.sh_size);
+            xindex = xc.base;
+        }
+    }
+
+    BinCursor:table = relay cur_sub(fs.cur, st.sh_offset, st.sh_size);
+    drop list_reserve(@s.input_syms, n);
+    for (int64:k in 0i64...n) {
+        int64:at = table.base + (k * 24i64);
+        uint8[]:raw_b = s.raw_bytes;
+        uint32:st_name = raw load_u32(raw_b, at);
+        uint8:st_info = raw_b[at + 4i64];
+        uint64:value = raw load_u64(raw_b, at + 8i64);
+        uint64:size = raw load_u64(raw_b, at + 16i64);
+        StrId:nm = NO_STR;
+        if (st_name > 0u32) { nm = relay cur_intern_cstr(s, names, st_name => uint64); }
+        uint8:bind = raw elf64_st_bind(st_info);
+        StrId:ver = NO_STR;
+        bool:ver_def = true;
+        if (bind != STB_LOCAL) { nm = raw split_symver(s, nm, @ver, @ver_def); }
+        uint32:shndx = (raw load_u16(raw_b, at + 6i64)) => uint32;
+        SecId:sec = NO_SEC;
+        if (!(raw locate_symbol(s, fs, xindex, k, value, size, @shndx, @sec))) { pass false; }
+        drop list_push(@s.input_syms, InputSym{
+            name: nm, version: ver, ver_default: ver_def,
+            bind: bind, typ: raw elf64_st_type(st_info),
+            vis: raw elf64_st_vis(raw_b[at + 5i64]), shndx: shndx, sec: sec,
+            value: value, size: size, global_sym: NO_SYM
+        });
+    }
+    fs.sym_count = n;
+    fs.local_sym_end = st.sh_info => int64;
+    pass true;
+};
+
+// Read the SHT_GROUP sections and drop the members of every COMDAT group whose
+// signature an earlier file already brought (doc 01 section 1.2).
+func:read_groups = bool(Session->:s, FileScan->:fs) {
+    if (!fs.has_groups) { pass true; }
+    for (int64:gi in 0i64...fs.sec_count) {
+        InputSec:gs = raw section_at(s, fs, gi);
+        if (gs.sh_type != SHT_GROUP) { continue; }
+        if (gs.sh_size < 4u64 || (gs.sh_size % 4u64) != 0u64) {
+            pass raw refuse(s, fs, ELF_BAD_GROUP, "SHT_GROUP size must be a positive multiple of 4");
+        }
+        if ((gs.sh_link => int64) != fs.symtab || (gs.sh_info => int64) >= fs.sym_count) {
+            pass raw refuse(s, fs, ELF_BAD_GROUP, "SHT_GROUP sh_link/sh_info out of range");
+        }
+        InputSym:sig_sym = s.input_syms[fs.first_sym + (gs.sh_info => int64)];
+        StrId:sig = sig_sym.name;
+        if (sig_sym.typ == STT_SECTION && sig_sym.sec.i > 0i64) {
+            sig = s.input_secs[sig_sym.sec.i - 1i64].name;
+        }
+        uint32:flags = relay cur_u32(s, fs.cur, gs.sh_offset);
+        GroupId:grp = GroupId{ i: s.groups.count + 1i64 };
+        bool:keep = true;
+        if ((flags & GRP_COMDAT) != 0u32) {
+            if (s.strings[sig.i].group.i > 0i64) { keep = false; }
+            else { s.strings[sig.i].group = grp; }
+        }
+        drop list_push(@s.groups, ComdatGroup{
+            id: grp, file: fs.fid, signature: sig, flags: flags, kept: keep
+        });
+        int64:words = (gs.sh_size / 4u64) =>! int64;
+        for (int64:wi in 1i64...words) {
+            uint32:member = relay cur_u32(s, fs.cur, gs.sh_offset + ((wi =>! uint64) * 4u64));
+            int64:mi = member => int64;
+            if (mi <= 0i64 || mi >= fs.sec_count || mi == gi) {
+                pass raw refuse(s, fs, ELF_BAD_GROUP, "group lists itself or an invalid section");
+            }
+            InputSec:ms = raw section_at(s, fs, mi);
+            if (ms.group.i != 0i64) {
+                pass raw refuse(s, fs, ELF_BAD_GROUP, "section listed in two groups");
+            }
+            s.input_secs[fs.first_sec + mi].group = grp;
+            if (!keep) { s.input_secs[fs.first_sec + mi].discarded = true; }
+        }
+        // The SHT_GROUP section itself never reaches the output.
+        s.input_secs[fs.first_sec + gi].discarded = true;
+    }
+    pass true;
+};
+
+// Attach every SHT_RELA section to the section it relocates.
+func:read_relocs = bool(Session->:s, FileScan->:fs) {
+    for (int64:ri in 0i64...fs.sec_count) {
+        InputSec:rs = raw section_at(s, fs, ri);
+        if (rs.sh_type != SHT_RELA) { continue; }
+        if (rs.sh_entsize != ELF64_RELA_SIZE || (rs.sh_size % ELF64_RELA_SIZE) != 0u64) {
+            pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "bad SHT_RELA entsize or size");
+        }
+        int64:target = rs.sh_info => int64;
+        if (target <= 0i64 || target >= fs.sec_count) {
+            pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_RELA sh_info out of range");
+        }
+        int64:n = (rs.sh_size / ELF64_RELA_SIZE) =>! int64;
+        if (n == 0i64) { continue; }
+        InputSec:ts = raw section_at(s, fs, target);
+        if (ts.discarded) { continue; } // a dropped COMDAT member is never relocated
+        if (ts.reloc_count > 0i64) {
+            pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "two SHT_RELA sections relocate one section");
+        }
+        BinCursor:table = relay cur_sub(fs.cur, rs.sh_offset, rs.sh_size);
+        for (int64:m in 0i64...n) {
+            uint32:sym = raw load_u32(s.raw_bytes, table.base + (m * 24i64) + 12i64);
+            if ((sym => int64) >= fs.sym_count) {
+                pass raw refuse(s, fs, REL_BAD_SYM, "relocation symbol index out of range");
+            }
+        }
+        int64:ti = fs.first_sec + target;
+        s.input_secs[ti].rel_off = table.base;
+        s.input_secs[ti].first_reloc = s.rel_map.used;
+        s.input_secs[ti].reloc_count = n;
+        if (!(raw region_grow(@s.rel_map, n))) { !!! HeapOom; }
+        s.rel_state = raw region_view(s.rel_map);
+    }
+    pass true;
 };
 
 func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
@@ -100,477 +549,49 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
                               bool:from_dash_l, bool:as_needed) {
     Place:fp = raw file_place(path_id, member_id);
     BinCursor:cur = raw cursor_of(data_off, data_len);
-
     ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp);
     if (!vh.ok) { pass NO_FILE; }
 
-    int64:fid_i = s.files.count + 1i64;
-    FileId:fid = FileId{ i: fid_i };
-    int64:first_sec = s.input_secs.count;
-    int64:sec_count = vh.shnum =>! int64;
-    bool:is_dso = (vh.e_type == ET_DYN);
-
-    bool:has_gnu_stack = false;
-    bool:gnu_stack_exec = false;
-    bool:has_code = false;
-    int64:symtab_shndx = 0i64 - 1i64;
-    int64:shndx_tbl_shndx = 0i64 - 1i64;
-    int64:dynsym_shndx = 0i64 - 1i64;
-    int64:dynamic_shndx = 0i64 - 1i64;
-    int64:versym_shndx = 0i64 - 1i64;
-    int64:verdef_shndx = 0i64 - 1i64;
-
-    // 1. Read all section headers.
-    int64:si = 0i64;
-    while (si < sec_count) decreases sec_count - si {
-        uint64:hdr = vh.shoff + ((si =>! uint64) * 64u64);
-        uint32:sn  = relay cur_u32(s, cur, hdr + 0u64);
-        uint32:st  = relay cur_u32(s, cur, hdr + 4u64);
-        uint64:sf  = relay cur_u64(s, cur, hdr + 8u64);
-        uint64:sa  = relay cur_u64(s, cur, hdr + 16u64);
-        uint64:so  = relay cur_u64(s, cur, hdr + 24u64);
-        uint64:ss  = relay cur_u64(s, cur, hdr + 32u64);
-        uint32:sl  = relay cur_u32(s, cur, hdr + 40u64);
-        uint32:sin = relay cur_u32(s, cur, hdr + 44u64);
-        uint64:sal = relay cur_u64(s, cur, hdr + 48u64);
-        uint64:se  = relay cur_u64(s, cur, hdr + 56u64);
-
-        StrId:sname = NO_STR;
-        if (si > 0i64) {
-            sname = relay cur_intern_cstr(s, vh.shstr_cur, sn => uint64);
+    FileScan:fs = FileScan{
+        cur: cur, fid: FileId{ i: s.files.count + 1i64 }, place: fp,
+        is_dso: (vh.e_type == ET_DYN),
+        first_sec: s.input_secs.count, sec_count: vh.shnum =>! int64,
+        first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR,
+        symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
+        dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
+        has_groups: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        relro_lo: 0u64, relro_hi: 0u64
+    };
+    if (!(relay read_sections(s, @fs, vh))) { pass NO_FILE; }
+    if (fs.is_dso) {
+        if (relay read_soname(s, @fs, path_id, from_dash_l)) {
+            drop list_truncate(@s.input_secs, fs.first_sec);
+            pass fs.fid;
         }
-        if (!is_dso && (sf & SHF_COMPRESSED) != 0u64) {
-            discard(raw diag_record(s, ELF_COMPRESSED, raw str_text(s, sname), fp));
-            pass NO_FILE;
-        }
-        if (!is_dso && st == SHT_REL) {
-            discard(raw diag_record(s, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)", fp));
-            pass NO_FILE;
-        }
-        if (si > 0i64 && st != SHT_NOBITS && st != SHT_NULL && ss > 0u64) {
-            relay cur_check(cur, so, ss);
-        }
-        if (!is_dso && st == SHT_NOBITS && ss > 040000000hexu64) {
-            discard(raw diag_record(s, ELF_BAD_HEADER, "SHT_NOBITS section size exceeds 1 GiB limit", fp));
-            pass NO_FILE;
-        }
-        if (!is_dso && (sf & SHF_ALLOC) != 0u64 && sal > 0u64) {
-            if (sal > 0200000hexu64 || !(raw is_pow2_u64(sal))) {
-                discard(raw diag_record(s, ELF_BAD_HEADER, "invalid or excessive section sh_addralign", fp));
-                pass NO_FILE;
-            }
-        }
-        if (st == SHT_SYMTAB) { symtab_shndx = si; }
-        if (st == SHT_SYMTAB_SHNDX) { shndx_tbl_shndx = si; }
-        if (st == SHT_DYNSYM) { dynsym_shndx = si; }
-        if (st == SHT_DYNAMIC) { dynamic_shndx = si; }
-        if (st == SHT_GNU_VERSYM) { versym_shndx = si; }
-        if (st == SHT_GNU_VERDEF) { verdef_shndx = si; }
-        if (!is_dso && raw str_eq_lit(s, sname, ".note.GNU-stack")) {
-            has_gnu_stack = true;
-            if ((sf & SHF_EXECINSTR) != 0u64) { gnu_stack_exec = true; }
-        }
-        if (!is_dso && (sf & SHF_ALLOC) != 0u64 && (sf & SHF_EXECINSTR) != 0u64 && ss > 0u64) {
-            has_code = true;
-        }
-        uint64:al = sal;
-        if (al == 0u64) { al = 1u64; }
-        int64:sec_id_i = s.input_secs.count + 1i64;
-        drop list_push(@s.input_secs, InputSec{
-            id: SecId{ i: sec_id_i },
-            file: fid,
-            shndx: si,
-            name: sname,
-            sh_type: st,
-            sh_flags: sf,
-            sh_addr: sa,
-            sh_offset: so,
-            sh_size: ss,
-            sh_link: sl,
-            sh_info: sin,
-            sh_addralign: al,
-            sh_entsize: se,
-            first_reloc: 0i64,
-            reloc_count: 0i64,
-            group: NO_GROUP,
-            discarded: (si == 0i64 || is_dso),
-            live: false,
-            merged: false,
-            first_frag: 0i64,
-            frag_count: 0i64,
-            out_sec: NO_OUT_SEC,
-            out_offset: 0u64
-        });
-        si = si + 1i64;
+        if (!(relay read_dynsyms(s, @fs))) { pass NO_FILE; }
+        relay read_relro(s, @fs);
+    } else {
+        if (!(relay read_symbols(s, @fs))) { pass NO_FILE; }
+        if (!(relay read_groups(s, @fs))) { pass NO_FILE; }
+        if (!(relay read_relocs(s, @fs))) { pass NO_FILE; }
     }
-
-    // 2. ET_DYN shared library path (doc 01 sections 1.4 & 4).
-    if (is_dso) {
-        StrId:soname = NO_STR;
-        if (dynsym_shndx < 0i64) {
-            // Empty or unusual DSO with no .dynsym: still derive soname.
-            string:pstr = raw str_text(s, path_id);
-            if (from_dash_l) { soname = raw intern_str(s, raw path_basename(pstr)); }
-            else { soname = path_id; }
-            drop list_push(@s.files, InputFile{
-                id: fid, kind: InputFileKind.SharedFile, path: path_id, member: NO_STR,
-                soname: soname, data_off: data_off, data_len: data_len, order: order,
-                first_sec: first_sec, sec_count: sec_count, first_sym: s.input_syms.count,
-                sym_count: 0i64, local_sym_end: 0i64, as_needed: as_needed,
-                needed: !as_needed, has_gnu_stack: true, gnu_stack_exec: false, has_code: false
-            });
-            pass fid;
-        }
-
-        InputSec:ds_sec = s.input_secs[first_sec + dynsym_shndx];
-        if (ds_sec.sh_entsize != ELF64_SYM_SIZE || (ds_sec.sh_size % ELF64_SYM_SIZE) != 0u64 ||
-            (ds_sec.sh_link => int64) >= sec_count) {
-            discard(raw diag_record(s, ELF_BAD_SYMBOL, "bad .dynsym header", fp));
-            pass NO_FILE;
-        }
-        InputSec:dstr_sec = s.input_secs[first_sec + (ds_sec.sh_link => int64)];
-        BinCursor:dstr_cur = relay cur_sub(cur, dstr_sec.sh_offset, dstr_sec.sh_size);
-
-        // Extract DT_SONAME from .dynamic if present.
-        if (dynamic_shndx >= 0i64) {
-            InputSec:dyn_s = s.input_secs[first_sec + dynamic_shndx];
-            int64:dcnt = (dyn_s.sh_size / ELF64_DYN_SIZE) =>! int64;
-            int64:di = 0i64;
-            while (di < dcnt) decreases dcnt - di {
-                uint64:doff = dyn_s.sh_offset + ((di =>! uint64) * ELF64_DYN_SIZE);
-                uint64:dtag = relay cur_u64(s, cur, doff);
-                uint64:dval = relay cur_u64(s, cur, doff + 8u64);
-                if (dtag == DT_NULL) { break; }
-                if (dtag == DT_SONAME) {
-                    soname = relay cur_intern_cstr(s, dstr_cur, dval);
-                }
-                di = di + 1i64;
-            }
-        }
-        if (soname.i == 0i64) {
-            string:pstr = raw str_text(s, path_id);
-            if (from_dash_l) { soname = raw intern_str(s, raw path_basename(pstr)); }
-            else { soname = path_id; }
-        }
-
-        // Parse .gnu.version_d if present.
-        if (verdef_shndx >= 0i64) {
-            InputSec:vds = s.input_secs[first_sec + verdef_shndx];
-            BinCursor:vd_cur = relay cur_sub(cur, vds.sh_offset, vds.sh_size);
-            uint64:voff = 0u64;
-            int64:vd_guard = (vds.sh_info => int64) + 1i64;
-            if (vd_guard < 1i64) { vd_guard = 1024i64; }
-            while (voff < vds.sh_size && vd_guard > 0i64) decreases vd_guard {
-                vd_guard = vd_guard - 1i64;
-                relay cur_check(vd_cur, voff, 20u64);
-                uint16:vd_flags = relay cur_u16(s, vd_cur, voff + 2u64);
-                uint16:vd_ndx   = relay cur_u16(s, vd_cur, voff + 4u64);
-                uint16:vd_cnt   = relay cur_u16(s, vd_cur, voff + 6u64);
-                uint32:vd_hash  = relay cur_u32(s, vd_cur, voff + 8u64);
-                uint32:vd_aux   = relay cur_u32(s, vd_cur, voff + 12u64);
-                uint32:vd_next  = relay cur_u32(s, vd_cur, voff + 16u64);
-                // Index 1 (VER_FLG_BASE) is the library's own soname, not a symbol version (doc 01 section 4).
-                if ((vd_flags & VER_FLG_BASE) == 0u16 && vd_ndx > 1u16 && vd_cnt > 0u16) {
-                    uint64:aoff = voff + (vd_aux => uint64);
-                    relay cur_check(vd_cur, aoff, 8u64);
-                    uint32:vda_name = relay cur_u32(s, vd_cur, aoff);
-                    StrId:vname = relay cur_intern_cstr(s, dstr_cur, vda_name => uint64);
-                    drop list_push(@s.shared_verdefs, SharedVerDef{
-                        file: fid, ndx: vd_ndx, name: vname, hash: vd_hash
-                    });
-                }
-                if (vd_next == 0u32) { break; }
-                voff = voff + (vd_next => uint64);
-            }
-        }
-
-        int64:first_sym = s.input_syms.count;
-        int64:sym_count = (ds_sec.sh_size / ELF64_SYM_SIZE) =>! int64;
-        bool:has_versym = false;
-        BinCursor:vs_cur = raw cursor_of(0i64, 0i64);
-        if (versym_shndx >= 0i64) {
-            InputSec:vss = s.input_secs[first_sec + versym_shndx];
-            if (vss.sh_size == ((sym_count =>! uint64) * 2u64)) {
-                vs_cur = relay cur_sub(cur, vss.sh_offset, vss.sh_size);
-                has_versym = true;
-            }
-        }
-
-        int64:k = 0i64;
-        while (k < sym_count) decreases sym_count - k {
-            uint64:soff = ds_sec.sh_offset + ((k =>! uint64) * ELF64_SYM_SIZE);
-            uint32:sym_nm = relay cur_u32(s, cur, soff + 0u64);
-            uint8:sym_inf = relay cur_u8(s, cur, soff + 4u64);
-            uint8:sym_oth = relay cur_u8(s, cur, soff + 5u64);
-            uint16:sym_sh = relay cur_u16(s, cur, soff + 6u64);
-            uint64:sym_vl = relay cur_u64(s, cur, soff + 8u64);
-            uint64:sym_sz = relay cur_u64(s, cur, soff + 16u64);
-
-            StrId:nm = NO_STR;
-            if (sym_nm > 0u32) { nm = relay cur_intern_cstr(s, dstr_cur, sym_nm => uint64); }
-            StrId:ver_nm = NO_STR;
-            bool:ver_def = true;
-            bool:ver_local = false;
-            if (has_versym) {
-                uint16:vs = relay cur_u16(s, vs_cur, (k =>! uint64) * 2u64);
-                if (vs == VER_NDX_LOCAL) {
-                    ver_local = true;
-                } else if (vs != VER_NDX_GLOBAL) {
-                    if ((vs & VER_NDX_HIDDEN) != 0u16) { ver_def = false; }
-                    uint16:vndx = vs & 07FFFhexu16;
-                    if (vndx > 1u16) { ver_nm = raw lookup_shared_ver(s, fid, vndx); }
-                }
-            }
-            uint8:vis = raw elf64_st_vis(sym_oth);
-            uint8:bind = raw elf64_st_bind(sym_inf);
-            if (ver_local || vis == STV_HIDDEN || vis == STV_INTERNAL) {
-                bind = STB_LOCAL; // hidden/internal/local-version symbols aren't taken (doc 01 section 1.4)
-            }
-            SecId:ssec = NO_SEC;
-            uint32:shndx = sym_sh => uint32;
-            if (shndx > 0u32 && shndx < SHN_LORESERVE && (shndx => int64) < sec_count) {
-                ssec = s.input_secs[first_sec + (shndx => int64)].id;
-            }
-            drop list_push(@s.input_syms, InputSym{
-                file: fid, elf_index: k, name: nm, version: ver_nm, ver_default: ver_def,
-                bind: bind, typ: raw elf64_st_type(sym_inf), vis: vis,
-                shndx: shndx, sec: ssec, value: sym_vl, size: sym_sz, global_sym: NO_SYM
-            });
-            k = k + 1i64;
-        }
-
-        drop list_push(@s.files, InputFile{
-            id: fid, kind: InputFileKind.SharedFile, path: path_id, member: NO_STR,
-            soname: soname, data_off: data_off, data_len: data_len, order: order,
-            first_sec: first_sec, sec_count: sec_count, first_sym: first_sym,
-            sym_count: sym_count, local_sym_end: ds_sec.sh_info => int64,
-            as_needed: as_needed, needed: !as_needed,
-            has_gnu_stack: true, gnu_stack_exec: false, has_code: false
-        });
-        pass fid;
-    }
-
-    // 3. ET_REL: Read .symtab (and optional SHT_SYMTAB_SHNDX).
-    int64:first_sym = s.input_syms.count;
-    int64:sym_count = 0i64;
-    int64:local_sym_end = 0i64;
-    if (symtab_shndx >= 0i64) {
-        InputSec:st_sec = s.input_secs[first_sec + symtab_shndx];
-        if (st_sec.sh_entsize != ELF64_SYM_SIZE || (st_sec.sh_size % ELF64_SYM_SIZE) != 0u64) {
-            discard(raw diag_record(s, ELF_BAD_SYMBOL, "bad .symtab entsize or size", fp));
-            pass NO_FILE;
-        }
-        if ((st_sec.sh_link => int64) >= sec_count) {
-            discard(raw diag_record(s, ELF_BAD_SYMBOL, ".symtab sh_link out of range", fp));
-            pass NO_FILE;
-        }
-        InputSec:strsec = s.input_secs[first_sec + (st_sec.sh_link => int64)];
-        BinCursor:str_cur = relay cur_sub(cur, strsec.sh_offset, strsec.sh_size);
-
-        sym_count = (st_sec.sh_size / ELF64_SYM_SIZE) =>! int64;
-        local_sym_end = st_sec.sh_info => int64;
-
-        bool:has_xindex_tbl = false;
-        BinCursor:xindex_cur = raw cursor_of(0i64, 0i64);
-        if (shndx_tbl_shndx >= 0i64) {
-            InputSec:xs = s.input_secs[first_sec + shndx_tbl_shndx];
-            if ((xs.sh_link => int64) == symtab_shndx) {
-                if (xs.sh_size != ((sym_count =>! uint64) * 4u64)) {
-                    discard(raw diag_record(s, ELF_BAD_SHNDX, "SHT_SYMTAB_SHNDX size mismatch", fp));
-                    pass NO_FILE;
-                }
-                xindex_cur = relay cur_sub(cur, xs.sh_offset, xs.sh_size);
-                has_xindex_tbl = true;
-            }
-        }
-
-        int64:k = 0i64;
-        while (k < sym_count) decreases sym_count - k {
-            uint64:soff = st_sec.sh_offset + ((k =>! uint64) * ELF64_SYM_SIZE);
-            uint32:sym_nm = relay cur_u32(s, cur, soff + 0u64);
-            uint8:sym_inf = relay cur_u8(s, cur, soff + 4u64);
-            uint8:sym_oth = relay cur_u8(s, cur, soff + 5u64);
-            uint16:sym_sh = relay cur_u16(s, cur, soff + 6u64);
-            uint64:sym_vl = relay cur_u64(s, cur, soff + 8u64);
-            uint64:sym_sz = relay cur_u64(s, cur, soff + 16u64);
-
-            StrId:raw_nm = NO_STR;
-            if (sym_nm > 0u32) {
-                raw_nm = relay cur_intern_cstr(s, str_cur, sym_nm => uint64);
-            }
-            StrId:ver_nm = NO_STR;
-            bool:ver_def = true;
-            StrId:nm = raw split_symver(s, raw_nm, @ver_nm, @ver_def);
-
-            uint32:shndx = sym_sh => uint32;
-            SecId:sym_sec = NO_SEC;
-            if (shndx == SHN_XINDEX) {
-                if (!has_xindex_tbl) {
-                    discard(raw diag_record(s, ELF_BAD_SHNDX, "SHN_XINDEX without SHT_SYMTAB_SHNDX", fp));
-                    pass NO_FILE;
-                }
-                shndx = relay cur_u32(s, xindex_cur, (k =>! uint64) * 4u64);
-                if ((shndx => int64) >= sec_count) {
-                    discard(raw diag_record(s, ELF_BAD_SHNDX, "extended shndx past last section", fp));
-                    pass NO_FILE;
-                }
-                if (shndx > 0u32) { sym_sec = s.input_secs[first_sec + (shndx => int64)].id; }
-            } else if (shndx >= SHN_LORESERVE) {
-                if (shndx != SHN_ABS && shndx != SHN_COMMON) {
-                    discard(raw diag_record(s, ELF_BAD_SHNDX, "unsupported reserved st_shndx", fp));
-                    pass NO_FILE;
-                }
-                if (shndx == SHN_COMMON) {
-                    if (sym_sz > 040000000hexu64 || sym_vl > 01000000hexu64 ||
-                        (sym_vl > 0u64 && !(raw is_pow2_u64(sym_vl)))) {
-                        discard(raw diag_record(s, ELF_BAD_SYMBOL, "invalid SHN_COMMON size or alignment", fp));
-                        pass NO_FILE;
-                    }
-                }
-            } else if (shndx > 0u32) {
-                if ((shndx => int64) >= sec_count) {
-                    discard(raw diag_record(s, ELF_BAD_SHNDX, "st_shndx past last section", fp));
-                    pass NO_FILE;
-                }
-                if (sym_vl > 040000000hexu64) {
-                    discard(raw diag_record(s, ELF_BAD_SYMBOL, "symbol st_value out of range", fp));
-                    pass NO_FILE;
-                }
-                sym_sec = s.input_secs[first_sec + (shndx => int64)].id;
-            }
-            drop list_push(@s.input_syms, InputSym{
-                file: fid, elf_index: k, name: nm, version: ver_nm, ver_default: ver_def,
-                bind: raw elf64_st_bind(sym_inf), typ: raw elf64_st_type(sym_inf),
-                vis: raw elf64_st_vis(sym_oth), shndx: shndx, sec: sym_sec,
-                value: sym_vl, size: sym_sz, global_sym: NO_SYM
-            });
-            k = k + 1i64;
-        }
-    }
-
-    // 4. Parse SHT_GROUP sections (doc 01 section 1.2).
-    int64:gi = 0i64;
-    while (gi < sec_count) decreases sec_count - gi {
-        InputSec:gs = s.input_secs[first_sec + gi];
-        if (gs.sh_type == SHT_GROUP) {
-            if (gs.sh_size < 4u64 || (gs.sh_size % 4u64) != 0u64) {
-                discard(raw diag_record(s, ELF_BAD_GROUP, "SHT_GROUP size must be a positive multiple of 4", fp));
-                pass NO_FILE;
-            }
-            if ((gs.sh_link => int64) != symtab_shndx || (gs.sh_info => int64) >= sym_count) {
-                discard(raw diag_record(s, ELF_BAD_GROUP, "SHT_GROUP sh_link/sh_info out of range", fp));
-                pass NO_FILE;
-            }
-            InputSym:sig_sym = s.input_syms[first_sym + (gs.sh_info => int64)];
-            StrId:sig = sig_sym.name;
-            if (sig_sym.typ == STT_SECTION && sig_sym.sec.i > 0i64) {
-                sig = s.input_secs[sig_sym.sec.i - 1i64].name;
-            }
-            uint32:gflags = relay cur_u32(s, cur, gs.sh_offset);
-            bool:is_comdat = (gflags & GRP_COMDAT) != 0u32;
-            bool:keep_group = true;
-            if (is_comdat) {
-                for (int64:prev in 0i64...s.groups.count) {
-                    ComdatGroup:pg = s.groups[prev];
-                    if ((pg.flags & GRP_COMDAT) != 0u32 && pg.kept && pg.signature.i == sig.i) {
-                        keep_group = false;
-                        break;
-                    }
-                }
-            }
-            int64:gid_i = s.groups.count + 1i64;
-            GroupId:grp_id = GroupId{ i: gid_i };
-            drop list_push(@s.groups, ComdatGroup{
-                id: grp_id, file: fid, signature: sig, flags: gflags, kept: keep_group
-            });
-            int64:wcnt = (gs.sh_size / 4u64) =>! int64;
-            int64:wi = 1i64;
-            while (wi < wcnt) decreases wcnt - wi {
-                uint32:msh = relay cur_u32(s, cur, gs.sh_offset + ((wi =>! uint64) * 4u64));
-                int64:midx = msh => int64;
-                if (midx <= 0i64 || midx >= sec_count || midx == gi) {
-                    discard(raw diag_record(s, ELF_BAD_GROUP, "group lists itself or an invalid section", fp));
-                    pass NO_FILE;
-                }
-                InputSec:ms = s.input_secs[first_sec + midx];
-                if (ms.group.i != 0i64) {
-                    discard(raw diag_record(s, ELF_BAD_GROUP, "section listed in two groups", fp));
-                    pass NO_FILE;
-                }
-                ms.group = grp_id;
-                if (!keep_group) { ms.discarded = true; }
-                s.input_secs[first_sec + midx] = ms;
-                wi = wi + 1i64;
-            }
-            // Mark the SHT_GROUP metadata section itself discarded for output.
-            gs.discarded = true;
-            s.input_secs[first_sec + gi] = gs;
-        }
-        gi = gi + 1i64;
-    }
-
-    // 5. Read all SHT_RELA sections and attach to their target section.
-    int64:rj = 0i64;
-    while (rj < sec_count) decreases sec_count - rj {
-        InputSec:rs = s.input_secs[first_sec + rj];
-        if (rs.sh_type == SHT_RELA) {
-            if (rs.sh_entsize != ELF64_RELA_SIZE || (rs.sh_size % ELF64_RELA_SIZE) != 0u64) {
-                discard(raw diag_record(s, ELF_BAD_RELOC_SEC, "bad SHT_RELA entsize or size", fp));
-                pass NO_FILE;
-            }
-            int64:target_idx = rs.sh_info => int64;
-            if (target_idx <= 0i64 || target_idx >= sec_count) {
-                discard(raw diag_record(s, ELF_BAD_RELOC_SEC, "SHT_RELA sh_info out of range", fp));
-                pass NO_FILE;
-            }
-            SecId:tsec_id = s.input_secs[first_sec + target_idx].id;
-            int64:first_rel = s.relocs.count;
-            int64:rcnt = (rs.sh_size / ELF64_RELA_SIZE) =>! int64;
-            int64:m = 0i64;
-            while (m < rcnt) decreases rcnt - m {
-                uint64:roff = rs.sh_offset + ((m =>! uint64) * ELF64_RELA_SIZE);
-                uint64:r_off  = relay cur_u64(s, cur, roff + 0u64);
-                uint64:r_info = relay cur_u64(s, cur, roff + 8u64);
-                int64:r_add   = relay cur_i64(s, cur, roff + 16u64);
-                int64:sym_i = (raw elf64_r_sym(r_info)) => int64;
-                if (sym_i >= sym_count) {
-                    discard(raw diag_record(s, REL_BAD_SYM, "relocation symbol index out of range", fp));
-                    pass NO_FILE;
-                }
-                int64:rel_id = s.relocs.count + 1i64;
-                drop list_push(@s.relocs, InputReloc{
-                    id: RelocId{ i: rel_id },
-                    sec: tsec_id,
-                    r_offset: r_off,
-                    r_type: raw elf64_r_type(r_info),
-                    sym_index: sym_i,
-                    r_addend: r_add,
-                    tls_relax: TlsRelaxKind.TlsNone,
-                    got_relaxed: false,
-                    consumed: false,
-                    got_slot: NO_GOT_SLOT
-                });
-                m = m + 1i64;
-            }
-            InputSec:ts = s.input_secs[first_sec + target_idx];
-            ts.first_reloc = first_rel;
-            ts.reloc_count = rcnt;
-            s.input_secs[first_sec + target_idx] = ts;
-        }
-        rj = rj + 1i64;
-    }
-
     drop list_push(@s.files, InputFile{
-        id: fid, kind: InputFileKind.ObjFile, path: path_id, member: member_id,
-        soname: NO_STR, data_off: data_off, data_len: data_len, order: order,
-        first_sec: first_sec, sec_count: sec_count, first_sym: first_sym,
-        sym_count: sym_count, local_sym_end: local_sym_end, as_needed: false,
-        needed: false, has_gnu_stack: has_gnu_stack, gnu_stack_exec: gnu_stack_exec,
-        has_code: has_code
+        id: fs.fid,
+        kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile,
+        path: path_id,
+        member: is (fs.is_dso) : NO_STR : member_id,
+        soname: fs.soname, data_off: data_off, data_len: data_len, order: order, pos: s.input_pos,
+        first_sec: fs.first_sec, sec_count: fs.sec_count,
+        first_sym: fs.first_sym, sym_count: fs.sym_count, local_sym_end: fs.local_sym_end,
+        as_needed: fs.is_dso && as_needed, needed: fs.is_dso && !as_needed,
+        has_gnu_stack: fs.is_dso || fs.has_gnu_stack, gnu_stack_exec: fs.gnu_stack_exec,
+        has_code: fs.has_code, archive: 0i64 - 1i64, relro_lo: fs.relro_lo, relro_hi: fs.relro_hi
     });
-    pass fid;
+    pass fs.fid;
 };
 
+// Read an object or a shared library. For a library that's already in the link
+// (by its soname) the answer is that file.
 pub func:read_elf_file = FileId(Session->:s, StrId:path_id, StrId:member_id,
                                 int64:data_off, int64:data_len, int64:order,
                                 bool:from_dash_l, bool:as_needed) never fails {

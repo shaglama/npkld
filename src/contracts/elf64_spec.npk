@@ -36,6 +36,8 @@ pub fixed uint8:REF_NONE       = 0u8;
 pub fixed uint8:REF_STRONG_OBJ = 1u8;
 pub fixed uint8:REF_WEAK_OBJ   = 2u8;
 pub fixed uint8:REF_SHARED     = 4u8;
+pub fixed uint8:REF_CLI        = 8u8;  // named by -u or --require-defined
+pub fixed uint8:REF_LIB_STRONG = 16u8; // strong and without a version, from a shared library
 
 #[derive(Copy)]
 pub struct:RefFlags = { uint8:bits; };
@@ -43,6 +45,10 @@ pub struct:RefFlags = { uint8:bits; };
 pub func:ref_empty = RefFlags() pure never fails { pass RefFlags{ bits: REF_NONE }; };
 pub func:ref_has_strong = bool(RefFlags:r) pure never fails { pass (r.bits & REF_STRONG_OBJ) != 0u8; };
 pub func:ref_has_weak = bool(RefFlags:r) pure never fails { pass (r.bits & REF_WEAK_OBJ) != 0u8; };
+pub func:ref_has_cli = bool(RefFlags:r) pure never fails {
+    pass (r.bits & REF_CLI) != 0u8;
+};
+
 pub func:ref_has_shared = bool(RefFlags:r) pure never fails { pass (r.bits & REF_SHARED) != 0u8; };
 pub func:ref_add = RefFlags(RefFlags:r, uint8:flag) pure never fails { pass RefFlags{ bits: r.bits | flag }; };
 pub func:ref_union = RefFlags(RefFlags:a, RefFlags:b) pure never fails { pass RefFlags{ bits: a.bits | b.bits }; };
@@ -110,7 +116,8 @@ pub func:def_combine = DefOutcome(DefKind:cur, DefKind:inc) pure never fails {
 // Doc 02 section 1.2: after every mention, a strong reference with no
 // definition and a known archive candidate takes that member.
 pub func:should_extract_archive = bool(RefFlags:refs, DefKind:cur_def, bool:has_candidate) pure never fails {
-    pass (raw ref_has_strong(refs)) && cur_def == DefKind.None && has_candidate;
+    bool:strong = (refs.bits & (REF_STRONG_OBJ | REF_LIB_STRONG)) != 0u8;
+    pass strong && cur_def == DefKind.None && has_candidate;
 };
 
 // ELF visibility strictness: STV_INTERNAL(1) > STV_HIDDEN(2) > STV_PROTECTED(3) > STV_DEFAULT(0).

@@ -1,6 +1,8 @@
-// Dynamic tables (.dynsym, .dynstr, .gnu.version, .gnu.version_d, .gnu.version_r,
-// .rela.dyn, .rela.plt, .rela.iplt, .dynamic) planner & emitter (PORT-10,
-// plan doc 01 §4, doc 03 §2, doc 05 WP-29).
+// Dynamic tables: .dynstr, .dynsym, symbol versions and .dynamic (PORT-10, plan
+// doc 01 section 4, doc 03 section 2, doc 05 WP-29).
+//
+// plan_dynamic_tables decides on the contents, and so on every size, before
+// layout. emit_dynamic_tables fills in what layout has fixed.
 
 mod:dyn_eh;
 
@@ -11,9 +13,10 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
-use "../resolve/str_merge.npk".*;
+use "../reloc/addresses.npk".*;
 use "../io/cursor.npk".*;
-use "../input/version_script.npk".*;
+use "../io/region.npk".*;
+use "./dyn_relocs.npk".*;
 use "./gnu_hash.npk".*;
 use "./eh_frame_hdr.npk".*;
 
@@ -47,6 +50,7 @@ func:join_rpaths = string(Session->:s) never fails {
     pass out;
 };
 
+// The sizes of the synthetic sections. Those of size 0 aren't made.
 #[derive(Copy)]
 pub struct:DynSizes = {
     uint64:interp_sz;
@@ -69,724 +73,422 @@ pub struct:DynSizes = {
     int64:verneed_num;
 };
 
+// --- .dynamic ----------------------------------------------------------------
+
+func:dt_value = NIL(Session->:s, uint64:tag, uint64:value) never fails {
+    drop list_push(@s.dyn_entries, DynEntry{
+        tag: tag, kind: DynValue.PlainValue, value: value, sec: NO_STR, sym: NO_SYM
+    });
+    pass NIL;
+};
+
+func:dt_section = NIL(Session->:s, uint64:tag, DynValue:kind, string:name) never fails {
+    drop list_push(@s.dyn_entries, DynEntry{
+        tag: tag, kind: kind, value: 0u64, sec: raw intern_str(s, name), sym: NO_SYM
+    });
+    pass NIL;
+};
+
+// The address of the function `name`, if this module defines it.
+func:dt_function = NIL(Session->:s, uint64:tag, string:name) never fails {
+    SymId:sid = raw sym_find(s, raw intern_str(s, name));
+    if (sid.i <= 0i64) { pass NIL; }
+    DefKind:def = s.symbols[sid.i - 1i64].def;
+    if (def == DefKind.None || def == DefKind.SharedDef) { pass NIL; }
+    drop list_push(@s.dyn_entries, DynEntry{
+        tag: tag, kind: DynValue.SymAddress, value: 0u64, sec: NO_STR, sym: sid
+    });
+    pass NIL;
+};
+
+func:dt_array = NIL(Session->:s, uint64:tag, uint64:size_tag, uint32:sh_type, string:name) never fails {
+    bool:found = false;
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_size == 0u64) { continue; }
+        if (sec.sh_type == sh_type || (raw str_starts_lit(s, sec.name, name))) { found = true; break; }
+    }
+    if (!found) { pass NIL; }
+    drop dt_section(s, tag, DynValue.SecAddress, name);
+    drop dt_section(s, size_tag, DynValue.SecSize, name);
+    pass NIL;
+};
+
+func:plan_dynamic = NIL(Session->:s, DynSizes->:ds, uint32:rpath_off) never fails {
+    for (int64:i in 0i64...s.needed_offs.count) {
+        drop dt_value(s, DT_NEEDED, s.needed_offs[i] => uint64);
+    }
+    if (s.opts.soname.len > 0i64) { drop dt_value(s, DT_SONAME, s.soname_off => uint64); }
+    if (rpath_off != 0u32) {
+        drop dt_value(s, is (s.opts.disable_new_dtags) : DT_RPATH : DT_RUNPATH, rpath_off => uint64);
+    }
+    drop dt_function(s, DT_INIT, s.opts.init_sym);
+    drop dt_function(s, DT_FINI, s.opts.fini_sym);
+    if (s.opts.mode != LinkMode.SharedDso) {
+        drop dt_array(s, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, SHT_PREINIT_ARRAY, ".preinit_array");
+    }
+    drop dt_array(s, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, SHT_INIT_ARRAY, ".init_array");
+    drop dt_array(s, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, SHT_FINI_ARRAY, ".fini_array");
+
+    drop dt_section(s, DT_GNU_HASH, DynValue.SecAddress, ".gnu.hash");
+    drop dt_section(s, DT_STRTAB, DynValue.SecAddress, ".dynstr");
+    drop dt_section(s, DT_SYMTAB, DynValue.SecAddress, ".dynsym");
+    drop dt_section(s, DT_STRSZ, DynValue.SecSize, ".dynstr");
+    drop dt_value(s, DT_SYMENT, ELF64_SYM_SIZE);
+    if (s.opts.mode != LinkMode.SharedDso) { drop dt_value(s, DT_DEBUG, 0u64); }
+    if (ds.rela_dyn_sz > 0u64) {
+        drop dt_section(s, DT_RELA, DynValue.SecAddress, ".rela.dyn");
+        drop dt_section(s, DT_RELASZ, DynValue.SecSize, ".rela.dyn");
+        drop dt_value(s, DT_RELAENT, ELF64_RELA_SIZE);
+        if (s.slot_plan.relacount > 0i64) { drop dt_value(s, DT_RELACOUNT, s.slot_plan.relacount =>! uint64); }
+    }
+    if (ds.rela_plt_sz > 0u64) {
+        drop dt_section(s, DT_PLTGOT, DynValue.SecAddress, ".got.plt");
+        drop dt_section(s, DT_PLTRELSZ, DynValue.SecSize, ".rela.plt");
+        drop dt_value(s, DT_PLTREL, DT_RELA);
+        drop dt_section(s, DT_JMPREL, DynValue.SecAddress, ".rela.plt");
+    }
+
+    uint64:flags = 0u64;
+    if (s.opts.bind_now) { flags = flags | DF_BIND_NOW; }
+    if (s.slot_plan.has_static_tls) { flags = flags | DF_STATIC_TLS; }
+    if (s.opts.bsymbolic == Symbolic.SymbolicAll) { flags = flags | DF_SYMBOLIC; }
+    flags = flags | s.opts.dt_flags;
+    if (flags != 0u64) { drop dt_value(s, DT_FLAGS, flags); }
+    uint64:flags_1 = 0u64;
+    if (s.opts.bind_now) { flags_1 = flags_1 | DF_1_NOW; }
+    if (s.opts.mode == LinkMode.PieExec || s.opts.mode == LinkMode.StaticPie) { flags_1 = flags_1 | DF_1_PIE; }
+    flags_1 = flags_1 | s.opts.dt_flags_1;
+    if (flags_1 != 0u64) { drop dt_value(s, DT_FLAGS_1, flags_1); }
+
+    if (ds.versym_sz > 0u64) { drop dt_section(s, DT_VERSYM, DynValue.SecAddress, ".gnu.version"); }
+    if (ds.verdef_num > 0i64) {
+        drop dt_section(s, DT_VERDEF, DynValue.SecAddress, ".gnu.version_d");
+        drop dt_value(s, DT_VERDEFNUM, ds.verdef_num =>! uint64);
+    }
+    if (ds.verneed_num > 0i64) {
+        drop dt_section(s, DT_VERNEED, DynValue.SecAddress, ".gnu.version_r");
+        drop dt_value(s, DT_VERNEEDNUM, ds.verneed_num =>! uint64);
+    }
+    drop dt_value(s, DT_NULL, 0u64);
+    pass NIL;
+};
+
+func:dyn_entry_value = uint64(Session->:s, DynEntry:e) never fails {
+    if (e.kind == DynValue.PlainValue) { pass e.value; }
+    if (e.kind == DynValue.SymAddress) { pass raw sym_address(s, e.sym); }
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if (os.name.i == e.sec.i) { pass is (e.kind == DynValue.SecSize) : os.size : os.vaddr; }
+    }
+    pass 0u64;
+};
+
+// --- symbol versions (doc 01 section 4) --------------------------------------
+
+func:named_versions = int64(Session->:s) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.ver_nodes.count) {
+        if (s.ver_nodes[i].name.i > 0i64) { n = n + 1i64; }
+    }
+    pass n;
+};
+
+func:version_node = int64(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.ver_nodes.count) {
+        if (s.ver_nodes[i].name.i == name.i) { pass i; }
+    }
+    pass 0i64 - 1i64;
+};
+
+// The .gnu.version entry of a symbol this output defines.
+func:export_version = uint16(Session->:s, Symbol->:g) never fails {
+    if (g.ver_node < 0i64) { pass VER_NDX_GLOBAL; }
+    uint16:ndx = s.ver_nodes[g.ver_node].out_ndx;
+    if (ndx < 2u16) { pass VER_NDX_GLOBAL; } // the anonymous version
+    // foo@V, unlike foo@@V, is only for programs that were linked to it.
+    if (g.version.i > 0i64 && (raw sym_base_name(s, g.name)).len < (raw str_len(s, g.name))) {
+        pass ndx | VER_NDX_HIDDEN;
+    }
+    pass ndx;
+};
+
+// Number the versions of the version script and give them to the symbols.
+// Returns the size of .gnu.version_d.
+func:plan_verdefs = uint64(Session->:s) never fails {
+    if (s.soname_off == 0u32) { s.soname_off = raw dynstr_add(s, s.opts.output); }
+    uint64:size = 28u64; // the library itself, version 1
+    uint16:ndx = 2u16;
+    for (int64:i in 0i64...s.ver_nodes.count) {
+        if (s.ver_nodes[i].name.i <= 0i64) { continue; }
+        s.ver_nodes[i].out_ndx = ndx;
+        uint32:name_off = raw dynstr_add(s, raw str_text(s, s.ver_nodes[i].name));
+        s.ver_nodes[i].name_off = name_off;
+        ndx = ndx + 1u16;
+        size = size + (is (s.ver_nodes[i].parent.i > 0i64) : 36u64 : 28u64);
+    }
+    for (int64:i in s.dyn_tbls.symoffset...s.dynsym_items.count) {
+        uint16:versym = raw export_version(s, @s.symbols[s.dynsym_items[i].sym.i - 1i64]);
+        s.dynsym_items[i].versym = versym;
+    }
+    pass size;
+};
+
+// The library a versioned symbol comes from, or NO_FILE for other symbols.
+func:version_source = FileId(Session->:s, SymId:sid) never fails {
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    if (g.def != DefKind.SharedDef || g.version.i <= 0i64) { pass NO_FILE; }
+    pass g.def_file;
+};
+
+// List the versions this module needs of each library. `first_ndx` is the first
+// free version number. Returns the size of .gnu.version_r.
+func:plan_verneeds = uint64(Session->:s, uint16:first_ndx) never fails {
+    int64:none = 0i64 - 1i64;
+    List<int64>:lib_of = raw list_init::<int64>(s.files.count + 1i64); // by file
+    for (int64:i in 0i64...(s.files.count + 1i64)) { drop list_push(@lib_of, none); }
+    List<int64>:aux_of = raw list_init::<int64>(s.dynsym_items.count); // by .dynsym entry
+    drop list_push(@aux_of, none);
+    for (int64:i in 1i64...s.dynsym_items.count) {
+        SymId:sid = s.dynsym_items[i].sym;
+        FileId:file = raw version_source(s, sid);
+        if (file.i <= 0i64) { drop list_push(@aux_of, none); continue; }
+        if (lib_of[file.i] == none) {
+            StrId:soname = s.files[file.i - 1i64].soname;
+            lib_of[file.i] = s.verneed_libs.count;
+            drop list_push(@s.verneed_libs, VerNeedLib{
+                soname: soname, soname_off: raw needed_name_off(s, soname),
+                first_aux: none, last_aux: none, aux_count: 0i64
+            });
+        }
+        VerNeedLib->:lib = @s.verneed_libs[lib_of[file.i]];
+        Symbol->:g = @s.symbols[sid.i - 1i64];
+        bool:weak = !(raw ref_has_strong(g.refs)) && (raw ref_has_weak(g.refs));
+        int64:a = lib.first_aux;
+        while (a != none && s.verneed_auxs[a].ver_name.i != g.version.i) decreases s.verneed_auxs.count - a {
+            a = s.verneed_auxs[a].next;
+        }
+        if (a == none) {
+            a = s.verneed_auxs.count;
+            string:name = raw str_text(s, g.version);
+            drop list_push(@s.verneed_auxs, VerNeedAux{
+                ver_name: g.version, ver_name_off: raw dynstr_add(s, name),
+                elf_hash: raw elf_sysv_hash(name), out_ndx: 0u16, weak_only: true, next: none
+            });
+            if (lib.last_aux == none) { lib.first_aux = a; }
+            else { s.verneed_auxs[lib.last_aux].next = a; }
+            lib.last_aux = a;
+            lib.aux_count = lib.aux_count + 1i64;
+        }
+        if (!weak) { s.verneed_auxs[a].weak_only = false; }
+        drop list_push(@aux_of, a);
+    }
+    uint16:ndx = first_ndx;
+    for (int64:l in 0i64...s.verneed_libs.count) {
+        int64:a = s.verneed_libs[l].first_aux;
+        while (a != none) decreases s.verneed_auxs.count - a {
+            s.verneed_auxs[a].out_ndx = ndx;
+            ndx = ndx + 1u16;
+            a = s.verneed_auxs[a].next;
+        }
+    }
+    for (int64:i in 1i64...s.dynsym_items.count) {
+        if (aux_of[i] != none) { s.dynsym_items[i].versym = s.verneed_auxs[aux_of[i]].out_ndx; }
+    }
+    pass ((s.verneed_libs.count + s.verneed_auxs.count) =>! uint64) * 16u64;
+};
+
+// Offset in .dynstr of a library's name, which DT_NEEDED has put there.
+func:needed_name_off = uint32(Session->:s, StrId:soname) never fails {
+    for (int64:i in 0i64...s.needed_names.count) {
+        if (s.needed_names[i].i == soname.i) { pass s.needed_offs[i]; }
+    }
+    pass raw dynstr_add(s, raw str_text(s, soname));
+};
+
+func:plan_needed = NIL(Session->:s) never fails {
+    if (s.opts.mode == LinkMode.StaticPie) { pass NIL; }
+    for (int64:i in 0i64...s.files.count) {
+        InputFile->:f = @s.files[i];
+        if (f.kind != InputFileKind.SharedFile || !f.needed || f.soname.i <= 0i64) { continue; }
+        bool:known = false;
+        for (int64:k in 0i64...s.needed_names.count) {
+            if (s.needed_names[k].i == f.soname.i) { known = true; break; }
+        }
+        if (known) { continue; }
+        drop list_push(@s.needed_names, f.soname);
+        drop list_push(@s.needed_offs, raw dynstr_add(s, raw str_text(s, f.soname)));
+    }
+    pass NIL;
+};
+
 // Pre-layout: fix .dynsym order, .dynstr, versions, and exact sizes of ALL synthetic sections.
 pub func:plan_dynamic_tables = DynSizes(Session->:s) never fails {
     drop plan_eh_frame(s);
-
     bool:has_dyn = raw link_mode_has_dynamic(s.opts.mode);
     s.dyn_tbls.active = has_dyn;
+    uint64:plts = s.slot_plan.plt_count =>! uint64;
 
-    uint64:interp_sz = 0u64;
+    DynSizes:ds = DynSizes{
+        interp_sz: 0u64, gnu_hash_sz: 0u64, dynsym_sz: 0u64, dynstr_sz: 0u64,
+        versym_sz: 0u64, verdef_sz: 0u64, verneed_sz: 0u64,
+        rela_dyn_sz: (s.slot_plan.rela_dyn_count =>! uint64) * ELF64_RELA_SIZE,
+        rela_plt_sz: (s.slot_plan.rela_plt_count =>! uint64) * ELF64_RELA_SIZE,
+        rela_iplt_sz: (s.slot_plan.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE,
+        // PLT0 and the three reserved words of .got.plt serve all stubs.
+        plt_sz: is (plts > 0u64) : (16u64 + (plts * 16u64)) : 0u64,
+        plt_got_sz: (s.slot_plan.plt_got_count =>! uint64) * 8u64,
+        iplt_sz: (s.slot_plan.iplt_count =>! uint64) * 16u64,
+        dynamic_sz: 0u64,
+        got_sz: (s.slot_plan.got_count =>! uint64) * 8u64,
+        got_plt_sz: is (has_dyn || plts > 0u64) : (24u64 + (plts * 8u64)) : 0u64,
+        verdef_num: 0i64, verneed_num: 0i64
+    };
+    if (!has_dyn) { pass ds; }
+
     if ((s.opts.mode == LinkMode.DynamicExec || s.opts.mode == LinkMode.PieExec) &&
         s.opts.interp.len > 0i64 && !s.opts.no_dynamic_linker) {
-        interp_sz = (s.opts.interp.len + 1i64) =>! uint64;
+        ds.interp_sz = (s.opts.interp.len + 1i64) =>! uint64;
     }
+    ds.gnu_hash_sz = raw plan_dynsym_and_gnu_hash(s);
+    ds.dynsym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * ELF64_SYM_SIZE;
 
-    uint64:plt_sz = 0u64;
-    if (s.slot_plan.plt_count > 0i64) {
-        plt_sz = 16u64 + ((s.slot_plan.plt_count =>! uint64) * 16u64);
-    }
-    uint64:plt_got_sz = (s.slot_plan.plt_got_count =>! uint64) * 8u64;
-    uint64:iplt_sz = (s.slot_plan.iplt_count =>! uint64) * 16u64;
-    uint64:got_sz = (s.slot_plan.got_count =>! uint64) * 8u64;
-    uint64:got_plt_sz = 0u64;
-    if (has_dyn || s.slot_plan.plt_count > 0i64) {
-        // .got.plt always has 3 reserved words (24B) + 1 word per PLT entry in dynamic outputs.
-        got_plt_sz = 24u64 + ((s.slot_plan.plt_count =>! uint64) * 8u64);
-    }
-    uint64:rela_dyn_sz  = (s.slot_plan.rela_dyn_count =>! uint64) * ELF64_RELA_SIZE;
-    uint64:rela_plt_sz  = (s.slot_plan.rela_plt_count =>! uint64) * ELF64_RELA_SIZE;
-    uint64:rela_iplt_sz = (s.slot_plan.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE;
-
-    if (!has_dyn) {
-        pass DynSizes{
-            interp_sz: 0u64, gnu_hash_sz: 0u64, dynsym_sz: 0u64, dynstr_sz: 0u64,
-            versym_sz: 0u64, verdef_sz: 0u64, verneed_sz: 0u64,
-            rela_dyn_sz: rela_dyn_sz, rela_plt_sz: rela_plt_sz, rela_iplt_sz: rela_iplt_sz,
-            plt_sz: plt_sz, plt_got_sz: plt_got_sz, iplt_sz: iplt_sz,
-            dynamic_sz: 0u64, got_sz: got_sz, got_plt_sz: got_plt_sz,
-            verdef_num: 0i64, verneed_num: 0i64
-        };
-    }
-
-    // 1. Order .dynsym and compute .gnu.hash size.
-    uint64:gnu_hash_sz = raw plan_dynsym_and_gnu_hash(s);
-    uint64:dynsym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * ELF64_SYM_SIZE;
-
-    // 2. Build .dynstr: empty byte 0, needed sonames, SONAME, RUNPATH, symbol names, version names.
-    drop list_clear(@s.dynstr_bytes);
     drop list_push(@s.dynstr_bytes, 0u8);
-    drop list_clear(@s.needed_offs);
-    drop list_clear(@s.verneed_libs);
-    drop list_clear(@s.verneed_auxs);
-
-    // Collect unique DT_NEEDED sonames in CLI order (none for StaticPie).
-    List<StrId>:seen_needed = raw list_init::<StrId>(8i64);
-    if (s.opts.mode != LinkMode.StaticPie) {
-        for (int64:fi in 0i64...s.files.count) {
-            InputFile:f = s.files[fi];
-            if (f.kind != InputFileKind.SharedFile || !f.needed || f.soname.i <= 0i64) { continue; }
-            bool:dup = false;
-            for (int64:si in 0i64...seen_needed.count) {
-                if (seen_needed[si].i == f.soname.i) { dup = true; break; }
-            }
-            if (!dup) {
-                drop list_push(@seen_needed, f.soname);
-                drop list_push(@s.needed_offs, raw dynstr_add(s, raw str_text(s, f.soname)));
-            }
-        }
-    }
-
-    s.soname_off = 0u32;
-    if (s.opts.soname.len > 0i64) {
-        s.soname_off = raw dynstr_add(s, s.opts.soname);
-    }
-    s.rpath_off = 0u32;
-    string:rpath_joined = raw join_rpaths(s);
-    if (rpath_joined.len > 0i64) {
-        s.rpath_off = raw dynstr_add(s, rpath_joined);
-    }
-
-    // Add every .dynsym symbol's base name to .dynstr.
+    drop plan_needed(s);
+    s.soname_off = raw dynstr_add(s, s.opts.soname);
+    uint32:rpath_off = raw dynstr_add(s, raw join_rpaths(s));
     for (int64:i in 1i64...s.dynsym_items.count) {
-        DynSymItem:it = s.dynsym_items[i];
-        Symbol:gs = s.symbols[it.sym.i - 1i64];
-        it.dynstr_off = raw dynstr_add(s, raw sym_base_name(s, gs.name));
-        s.dynsym_items[i] = it;
+        StrId:name = s.symbols[s.dynsym_items[i].sym.i - 1i64].name;
+        uint32:name_off = raw dynstr_add(s, raw sym_base_name(s, name));
+        s.dynsym_items[i].dynstr_off = name_off;
     }
 
-    // 3. Build output version definitions (.gnu.version_d) from named version script nodes.
-    int64:verdef_num = 0i64;
-    uint64:verdef_sz = 0u64;
-    uint16:next_ver_ndx = 2u16;
-    if (s.opts.mode == LinkMode.SharedDso) {
-        int64:named_nodes = 0i64;
-        for (int64:ni in 0i64...s.ver_nodes.count) {
-            if (s.ver_nodes[ni].name.i > 0i64) { named_nodes = named_nodes + 1i64; }
-        }
-        if (named_nodes > 0i64) {
-            // Base version entry (index 1, VER_FLG_BASE): 20B Verdef + 8B Verdaux = 28B.
-            verdef_num = 1i64 + named_nodes;
-            verdef_sz = 28u64;
-            if (s.soname_off == 0u32) {
-                s.soname_off = raw dynstr_add(s, s.opts.output);
-            }
-            for (int64:ni in 0i64...s.ver_nodes.count) {
-                VerNode:vn = s.ver_nodes[ni];
-                if (vn.name.i <= 0i64) { continue; }
-                vn.out_ndx = next_ver_ndx;
-                next_ver_ndx = next_ver_ndx + 1u16;
-                s.ver_nodes[ni] = vn;
-                discard(raw dynstr_add(s, raw str_text(s, vn.name)));
-                int64:aux_cnt = is (vn.parent.i > 0i64) : 2i64 : 1i64;
-                verdef_sz = verdef_sz + 20u64 + ((aux_cnt =>! uint64) * 8u64);
-            }
-            // Assign versym indices to exported symbols matched by named version nodes.
-            for (int64:i in s.dyn_tbls.symoffset...s.dynsym_items.count) {
-                DynSymItem:it = s.dynsym_items[i];
-                Symbol:gs = s.symbols[it.sym.i - 1i64];
-                if (gs.version.i > 0i64) {
-                    // Explicit .symver on defined symbol
-                    for (int64:ni in 0i64...s.ver_nodes.count) {
-                        if (s.ver_nodes[ni].name.i == gs.version.i && s.ver_nodes[ni].out_ndx >= 2u16) {
-                            uint16:v = s.ver_nodes[ni].out_ndx;
-                            // Non-default @V1 has hidden bit set (doc 01 §4)
-                            string:kn = raw str_text(s, gs.name);
-                            bool:is_nondef = false;
-                            for (int64:c in 0i64...kn.len) { if (kn.ptr[c] == 64u8) { is_nondef = true; break; } }
-                            if (is_nondef) { v = v | VER_NDX_HIDDEN; }
-                            it.versym = v;
-                            break;
-                        }
-                    }
-                } else {
-                    VerMatch:vm = raw version_script_match(s, raw sym_base_name(s, gs.name));
-                    if (vm.matched && !vm.is_local && vm.node_idx >= 0i64) {
-                        uint16:vndx = s.ver_nodes[vm.node_idx].out_ndx;
-                        if (vndx >= 2u16) { it.versym = vndx; }
-                    }
-                }
-                s.dynsym_items[i] = it;
-            }
-        }
+    int64:named = is (s.opts.mode == LinkMode.SharedDso) : (raw named_versions(s)) : 0i64;
+    if (named > 0i64) {
+        ds.verdef_num = named + 1i64;
+        ds.verdef_sz = raw plan_verdefs(s);
     }
-
-    // 4. Build .gnu.version_r (Verneed + Vernaux) for versioned imported symbols (doc 01 §4).
-    for (int64:i in 1i64...s.dynsym_items.count) {
-        DynSymItem:it = s.dynsym_items[i];
-        Symbol:gs = s.symbols[it.sym.i - 1i64];
-        if (gs.def != DefKind.SharedDef || gs.version.i <= 0i64 || gs.def_file.i <= 0i64) { continue; }
-        StrId:lib_so = s.files[gs.def_file.i - 1i64].soname;
-        // Find or create VerNeedLib for lib_so.
-        int64:li = 0i64 - 1i64;
-        for (int64:j in 0i64...s.verneed_libs.count) {
-            if (s.verneed_libs[j].soname.i == lib_so.i) { li = j; break; }
-        }
-        if (li < 0i64) {
-            li = s.verneed_libs.count;
-            uint32:soff = 0u32;
-            for (int64:ni in 0i64...seen_needed.count) {
-                if (seen_needed[ni].i == lib_so.i) { soff = s.needed_offs[ni]; break; }
-            }
-            if (soff == 0u32) { soff = raw dynstr_add(s, raw str_text(s, lib_so)); }
-            drop list_push(@s.verneed_libs, VerNeedLib{
-                soname: lib_so, soname_off: soff, first_aux: 0i64, aux_count: 0i64
-            });
-        }
-        // Check if Vernaux for (lib_so, gs.version) already exists.
-        bool:is_weak_ref = !(raw ref_has_strong(gs.refs)) && (raw ref_has_weak(gs.refs));
-        int64:found_aux = 0i64 - 1i64;
-        for (int64:ai in 0i64...s.verneed_auxs.count) {
-            // Note: we encode lib index temporarily in elf_hash? No, check matching ver_name + assign grouped below!
-            // Keep simple: search existing auxs belonging to same lib via a parallel pass below.
-        }
-        discard(found_aux);
-        discard(is_weak_ref);
+    ds.verneed_sz = raw plan_verneeds(s, (named + 2i64) =>! uint16);
+    ds.verneed_num = s.verneed_libs.count;
+    if (ds.verdef_num > 0i64 || ds.verneed_num > 0i64) {
+        ds.versym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * 2u64;
     }
+    ds.dynstr_sz = s.dynstr_bytes.count =>! uint64;
 
-    // Build VerNeedLib -> contiguous Vernaux slices cleanly per needed library.
-    drop list_clear(@s.verneed_auxs);
-    for (int64:li in 0i64...s.verneed_libs.count) {
-        VerNeedLib:vl = s.verneed_libs[li];
-        vl.first_aux = s.verneed_auxs.count;
-        for (int64:i in 1i64...s.dynsym_items.count) {
-            DynSymItem:it = s.dynsym_items[i];
-            Symbol:gs = s.symbols[it.sym.i - 1i64];
-            if (gs.def != DefKind.SharedDef || gs.version.i <= 0i64 || gs.def_file.i <= 0i64) { continue; }
-            if (s.files[gs.def_file.i - 1i64].soname.i != vl.soname.i) { continue; }
-            bool:is_weak_ref = !(raw ref_has_strong(gs.refs)) && (raw ref_has_weak(gs.refs));
-            int64:ai = 0i64 - 1i64;
-            for (int64:k in vl.first_aux...s.verneed_auxs.count) {
-                if (s.verneed_auxs[k].ver_name.i == gs.version.i) { ai = k; break; }
-            }
-            if (ai < 0i64) {
-                ai = s.verneed_auxs.count;
-                string:vn_txt = raw str_text(s, gs.version);
-                uint32:voff = raw dynstr_add(s, vn_txt);
-                uint32:vh = raw elf_sysv_hash(vn_txt);
-                uint16:ondx = next_ver_ndx;
-                next_ver_ndx = next_ver_ndx + 1u16;
-                drop list_push(@s.verneed_auxs, VerNeedAux{
-                    ver_name: gs.version, ver_name_off: voff, elf_hash: vh,
-                    out_ndx: ondx, weak_only: is_weak_ref
-                });
-            } else if (!is_weak_ref) {
-                VerNeedAux:va = s.verneed_auxs[ai];
-                va.weak_only = false;
-                s.verneed_auxs[ai] = va;
-            }
-            it.versym = s.verneed_auxs[ai].out_ndx;
-            s.dynsym_items[i] = it;
-        }
-        vl.aux_count = s.verneed_auxs.count - vl.first_aux;
-        s.verneed_libs[li] = vl;
-    }
-
-    int64:verneed_num = s.verneed_libs.count;
-    uint64:verneed_sz = ((verneed_num =>! uint64) * 16u64) + ((s.verneed_auxs.count =>! uint64) * 16u64);
-    uint64:versym_sz = 0u64;
-    if (verdef_num > 0i64 || verneed_num > 0i64) {
-        versym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * 2u64;
-    }
-
-    // 5. Count exact DT_* entries for .dynamic (doc 03 §2.1).
-    int64:dt_cnt = s.needed_offs.count; // DT_NEEDED
-    if (s.opts.soname.len > 0i64) { dt_cnt = dt_cnt + 1i64; } // DT_SONAME
-    if (rpath_joined.len > 0i64)  { dt_cnt = dt_cnt + 1i64; } // DT_RUNPATH / DT_RPATH
-
-    uint64:df = 0u64;
-    if (s.opts.bind_now) { df = df | DF_BIND_NOW; }
-    if (s.slot_plan.has_static_tls) { df = df | DF_STATIC_TLS; }
-    if (s.opts.bsymbolic) { df = df | DF_SYMBOLIC; }
-    if (df != 0u64) { dt_cnt = dt_cnt + 1i64; } // DT_FLAGS
-
-    uint64:df1 = 0u64;
-    if (s.opts.bind_now) { df1 = df1 | DF_1_NOW; }
-    if (s.opts.mode == LinkMode.PieExec || s.opts.mode == LinkMode.StaticPie) { df1 = df1 | DF_1_PIE; }
-    if (s.opts.z_nodelete) { df1 = df1 | DF_1_NODELETE; }
-    if (df1 != 0u64) { dt_cnt = dt_cnt + 1i64; } // DT_FLAGS_1
-
-    if (s.opts.mode != LinkMode.SharedDso) { dt_cnt = dt_cnt + 1i64; } // DT_DEBUG
-    if (rela_dyn_sz > 0u64) {
-        dt_cnt = dt_cnt + 3i64; // DT_RELA, DT_RELASZ, DT_RELAENT
-        if (s.slot_plan.relacount > 0i64) { dt_cnt = dt_cnt + 1i64; } // DT_RELACOUNT
-    }
-    if (rela_plt_sz > 0u64) {
-        dt_cnt = dt_cnt + 4i64; // DT_JMPREL, DT_PLTRELSZ, DT_PLTREL, DT_PLTGOT
-    }
-    dt_cnt = dt_cnt + 5i64; // DT_SYMTAB, DT_SYMENT, DT_STRTAB, DT_STRSZ, DT_GNU_HASH
-
-    // Check presence of non-empty arrays & _init / _fini
-    bool:has_preinit = false; bool:has_init_arr = false; bool:has_fini_arr = false;
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_size == 0u64) { continue; }
-        if (sec.sh_type == SHT_PREINIT_ARRAY || raw str_starts_lit(s, sec.name, ".preinit_array")) { has_preinit = true; }
-        if (sec.sh_type == SHT_INIT_ARRAY || raw str_starts_lit(s, sec.name, ".init_array")) { has_init_arr = true; }
-        if (sec.sh_type == SHT_FINI_ARRAY || raw str_starts_lit(s, sec.name, ".fini_array")) { has_fini_arr = true; }
-    }
-    if (has_preinit)  { dt_cnt = dt_cnt + 2i64; }
-    if (has_init_arr) { dt_cnt = dt_cnt + 2i64; }
-    if (has_fini_arr) { dt_cnt = dt_cnt + 2i64; }
-
-    SymId:init_s = raw sym_find(s, raw intern_str(s, s.opts.init_sym));
-    if (init_s.i > 0i64 && s.symbols[init_s.i - 1i64].def != DefKind.None &&
-        s.symbols[init_s.i - 1i64].def != DefKind.SharedDef) {
-        dt_cnt = dt_cnt + 1i64; // DT_INIT
-    }
-    SymId:fini_s = raw sym_find(s, raw intern_str(s, s.opts.fini_sym));
-    if (fini_s.i > 0i64 && s.symbols[fini_s.i - 1i64].def != DefKind.None &&
-        s.symbols[fini_s.i - 1i64].def != DefKind.SharedDef) {
-        dt_cnt = dt_cnt + 1i64; // DT_FINI
-    }
-    if (versym_sz > 0u64)  { dt_cnt = dt_cnt + 1i64; } // DT_VERSYM
-    if (verdef_num > 0i64) { dt_cnt = dt_cnt + 2i64; } // DT_VERDEF, DT_VERDEFNUM
-    if (verneed_num > 0i64) { dt_cnt = dt_cnt + 2i64; } // DT_VERNEED, DT_VERNEEDNUM
-    dt_cnt = dt_cnt + 1i64; // DT_NULL
-
-    s.dyn_tbls.dyn_entries = dt_cnt;
-
-    pass DynSizes{
-        interp_sz: interp_sz,
-        gnu_hash_sz: gnu_hash_sz,
-        dynsym_sz: dynsym_sz,
-        dynstr_sz: s.dynstr_bytes.count =>! uint64,
-        versym_sz: versym_sz,
-        verdef_sz: verdef_sz,
-        verneed_sz: verneed_sz,
-        rela_dyn_sz: rela_dyn_sz,
-        rela_plt_sz: rela_plt_sz,
-        rela_iplt_sz: rela_iplt_sz,
-        plt_sz: plt_sz,
-        plt_got_sz: plt_got_sz,
-        iplt_sz: iplt_sz,
-        dynamic_sz: (dt_cnt =>! uint64) * ELF64_DYN_SIZE,
-        got_sz: got_sz,
-        got_plt_sz: got_plt_sz,
-        verdef_num: verdef_num,
-        verneed_num: verneed_num
-    };
+    drop plan_dynamic(s, @ds, rpath_off);
+    ds.dynamic_sz = (s.dyn_entries.count =>! uint64) * ELF64_DYN_SIZE;
+    pass ds;
 };
 
-// Compute link-time VMA of a DynReloc's target offset.
-func:dyn_reloc_r_offset = uint64(Session->:s, DynReloc:dr) never fails {
-    if (dr.target_is_got && s.dyn_tbls.sec_got.i > 0i64) {
-        pass s.out_secs[s.dyn_tbls.sec_got.i - 1i64].vaddr + dr.offset;
-    }
-    if (dr.target_is_got_plt && s.dyn_tbls.sec_got_plt.i > 0i64) {
-        pass s.out_secs[s.dyn_tbls.sec_got_plt.i - 1i64].vaddr + dr.offset;
-    }
-    if (dr.target_is_copy_bss && s.dyn_tbls.sec_bss.i > 0i64) {
-        pass s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].vaddr + s.dyn_tbls.copy_bss_base + dr.offset;
-    }
-    if (dr.target_is_copy_relro && s.dyn_tbls.sec_bss_relro.i > 0i64) {
-        pass s.out_secs[s.dyn_tbls.sec_bss_relro.i - 1i64].vaddr + dr.offset;
-    }
-    if (dr.in_sec.i > 0i64) {
-        InputSec:isec = s.input_secs[dr.in_sec.i - 1i64];
-        if (isec.out_sec.i > 0i64) {
-            pass s.out_secs[isec.out_sec.i - 1i64].vaddr + isec.out_offset + dr.offset;
-        }
-    }
-    if (dr.target_sec.i > 0i64) {
-        pass s.out_secs[dr.target_sec.i - 1i64].vaddr + dr.offset;
-    }
-    pass dr.offset;
+// --- writing -----------------------------------------------------------------
+
+func:sec_pos = int64(Session->:s, OutSecId:os) never fails {
+    pass s.out_secs[os.i - 1i64].file_off =>! int64;
 };
 
-// Emit all dynamic tables into `img` after layout has fixed all VMAs.
+func:emit_dynsym = NIL(Session->:s, uint8[]:img) never fails {
+    int64:base = raw sec_pos(s, s.dyn_tbls.sec_dynsym);
+    for (int64:i in 1i64...s.dynsym_items.count) {
+        Symbol->:g = @s.symbols[s.dynsym_items[i].sym.i - 1i64];
+        SymEntry:e = raw sym_entry(s, g);
+        int64:dst = base + (i * 24i64);
+        drop patch_u32(img, dst, s.dynsym_items[i].dynstr_off);
+        drop patch_u8(img, dst + 4i64, e.info);
+        drop patch_u8(img, dst + 5i64, g.visibility);
+        drop patch_u16(img, dst + 6i64, e.shndx =>! uint16);
+        drop patch_u64(img, dst + 8i64, e.value);
+        drop patch_u64(img, dst + 16i64, e.size);
+    }
+    pass NIL;
+};
+
+// An Elf64_Verdef and its Elf64_Verdaux entries, for a version and its parent.
+func:put_verdef = int64(uint8[]:img, int64:pos, uint16:flags, uint16:ndx, uint32:hash,
+                        uint32:name_off, uint32:parent_off, bool:last) never fails {
+    bool:has_parent = (parent_off != 0u32);
+    uint32:size = is (has_parent) : 36u32 : 28u32;
+    drop patch_u16(img, pos, 1u16);
+    drop patch_u16(img, pos + 2i64, flags);
+    drop patch_u16(img, pos + 4i64, ndx);
+    drop patch_u16(img, pos + 6i64, is (has_parent) : 2u16 : 1u16);
+    drop patch_u32(img, pos + 8i64, hash);
+    drop patch_u32(img, pos + 12i64, 20u32);
+    drop patch_u32(img, pos + 16i64, is (last) : 0u32 : size);
+    drop patch_u32(img, pos + 20i64, name_off);
+    drop patch_u32(img, pos + 24i64, is (has_parent) : 8u32 : 0u32);
+    if (has_parent) { drop patch_u32(img, pos + 28i64, parent_off); }
+    pass pos + (size => int64);
+};
+
+func:emit_verdefs = NIL(Session->:s, uint8[]:img) never fails {
+    uint32:hash = is (s.opts.soname.len > 0i64) : (raw elf_sysv_hash(s.opts.soname)) : (raw elf_sysv_hash(s.opts.output));
+    int64:left = raw named_versions(s);
+    int64:pos = raw put_verdef(img, raw sec_pos(s, s.dyn_tbls.sec_verdef), VER_FLG_BASE, 1u16,
+                               hash, s.soname_off, 0u32, left == 0i64);
+    for (int64:i in 0i64...s.ver_nodes.count) {
+        VerNode:vn = s.ver_nodes[i];
+        if (vn.name.i <= 0i64) { continue; }
+        left = left - 1i64;
+        uint32:parent_off = 0u32;
+        if (vn.parent.i > 0i64) {
+            int64:p = raw version_node(s, vn.parent);
+            if (p >= 0i64) { parent_off = s.ver_nodes[p].name_off; }
+        }
+        pos = raw put_verdef(img, pos, 0u16, vn.out_ndx, raw elf_sysv_hash(raw str_text(s, vn.name)),
+                             vn.name_off, parent_off, left == 0i64);
+    }
+    pass NIL;
+};
+
+func:emit_verneeds = NIL(Session->:s, uint8[]:img) never fails {
+    int64:pos = raw sec_pos(s, s.dyn_tbls.sec_verneed);
+    for (int64:l in 0i64...s.verneed_libs.count) {
+        VerNeedLib:lib = s.verneed_libs[l];
+        uint32:size = 16u32 + ((lib.aux_count =>! uint32) * 16u32);
+        drop patch_u16(img, pos, 1u16);
+        drop patch_u16(img, pos + 2i64, lib.aux_count =>! uint16);
+        drop patch_u32(img, pos + 4i64, lib.soname_off);
+        drop patch_u32(img, pos + 8i64, 16u32);
+        drop patch_u32(img, pos + 12i64, is ((l + 1i64) == s.verneed_libs.count) : 0u32 : size);
+        pos = pos + 16i64;
+        int64:a = lib.first_aux;
+        while (a >= 0i64) decreases s.verneed_auxs.count - a {
+            VerNeedAux:aux = s.verneed_auxs[a];
+            drop patch_u32(img, pos, aux.elf_hash);
+            drop patch_u16(img, pos + 4i64, is (aux.weak_only) : VER_FLG_WEAK : 0u16);
+            drop patch_u16(img, pos + 6i64, aux.out_ndx);
+            drop patch_u32(img, pos + 8i64, aux.ver_name_off);
+            drop patch_u32(img, pos + 12i64, is (aux.next < 0i64) : 0u32 : 16u32);
+            pos = pos + 16i64;
+            a = aux.next;
+        }
+    }
+    pass NIL;
+};
+
+// Fill in every dynamic table once layout has fixed all addresses.
 pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
-    // 0. .interp
-    if (s.dyn_tbls.sec_interp.i > 0i64) {
-        OutSec:isec = s.out_secs[s.dyn_tbls.sec_interp.i - 1i64];
-        int64:base = isec.file_off =>! int64;
-        for (int64:i in 0i64...s.opts.interp.len) {
-            drop patch_u8(img, base + i, s.opts.interp.ptr[i]);
-        }
-        drop patch_u8(img, base + s.opts.interp.len, 0u8);
-    }
-
-    // 1. .rela.dyn, .rela.plt, .rela.iplt (can exist even in StaticExec for .rela.iplt!)
-    int64:rd_pos = 0i64;
-    int64:rp_pos = 0i64;
-    int64:ri_pos = 0i64;
-    if (s.dyn_tbls.sec_rela_dyn.i > 0i64)  { rd_pos = s.out_secs[s.dyn_tbls.sec_rela_dyn.i - 1i64].file_off =>! int64; }
-    if (s.dyn_tbls.sec_rela_plt.i > 0i64)  { rp_pos = s.out_secs[s.dyn_tbls.sec_rela_plt.i - 1i64].file_off =>! int64; }
-    if (s.dyn_tbls.sec_rela_iplt.i > 0i64) { ri_pos = s.out_secs[s.dyn_tbls.sec_rela_iplt.i - 1i64].file_off =>! int64; }
-
-    for (int64:i in 0i64...s.dyn_relocs.count) {
-        DynReloc:dr = s.dyn_relocs[i];
-        uint64:r_off = raw dyn_reloc_r_offset(s, dr);
-        uint32:sym_idx = 0u32;
-        int64:r_add = dr.addend;
-
-        if (dr.r_type == R_X86_64_RELATIVE) {
-            sym_idx = 0u32;
-            uint64:target_va = 0u64;
-            bool:used_merge = false;
-            if (dr.sym.i > 0i64) {
-                Symbol:gs = s.symbols[dr.sym.i - 1i64];
-                if (gs.def_type == STT_GNU_IFUNC && !gs.preemptible && gs.plt_slot.i > 0i64 && s.dyn_tbls.sec_iplt.i > 0i64) {
-                    target_va = s.out_secs[s.dyn_tbls.sec_iplt.i - 1i64].vaddr + s.plt_slots[gs.plt_slot.i - 1i64].plt_off;
-                } else {
-                    target_va = gs.final_vaddr;
-                }
-            } else if (dr.local_sec.i > 0i64) {
-                InputSec:ls = s.input_secs[dr.local_sec.i - 1i64];
-                if (ls.merged) {
-                    uint64:mv = 0u64;
-                    if (dr.addend >= 0i64 && (raw resolve_merged_addr(s, dr.local_sec, dr.addend =>! uint64, @mv))) {
-                        r_add = mv =>! int64;
-                    } else {
-                        r_add = 0i64;
-                    }
-                    used_merge = true;
-                } else if (ls.out_sec.i > 0i64) {
-                    target_va = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset;
-                }
-            }
-            if (!used_merge) {
-                r_add = (target_va +% (dr.addend =>! uint64)) =>! int64;
-            }
-        } else if (dr.r_type == R_X86_64_IRELATIVE) {
-            sym_idx = 0u32;
-            uint64:resolver_va = 0u64;
-            if (dr.sym.i > 0i64) { resolver_va = s.symbols[dr.sym.i - 1i64].final_vaddr; }
-            r_add = (resolver_va +% (dr.addend =>! uint64)) =>! int64;
-        } else if (dr.r_type == R_X86_64_TPOFF64 && dr.sym.i == 0i64 && dr.local_sec.i > 0i64) {
-            InputSec:ls = s.input_secs[dr.local_sec.i - 1i64];
-            uint64:sva = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset + (dr.addend =>! uint64);
-            r_add = (sva -% s.dyn_tbls.tls_vaddr) =>! int64;
-        } else if (dr.sym.i > 0i64) {
-            sym_idx = s.symbols[dr.sym.i - 1i64].dynsym_idx =>! uint32;
-        }
-
-        uint64:r_info = raw elf64_r_info(sym_idx, dr.r_type);
-        int64:dst = 0i64;
-        if (dr.in_rela_plt) { dst = rp_pos; rp_pos = rp_pos + 24i64; }
-        else if (dr.in_rela_iplt) { dst = ri_pos; ri_pos = ri_pos + 24i64; }
-        else { dst = rd_pos; rd_pos = rd_pos + 24i64; }
-
-        drop patch_u64(img, dst + 0i64, r_off);
-        drop patch_u64(img, dst + 8i64, r_info);
-        drop patch_u64(img, dst + 16i64, r_add =>! uint64);
-    }
-
+    // A static program has relocations too, for its IFUNCs.
+    drop emit_dyn_relocs(s, img);
     if (!s.dyn_tbls.active) { pass NIL; }
-
-    // 2. .dynstr
-    if (s.dyn_tbls.sec_dynstr.i > 0i64) {
-        int64:base = s.out_secs[s.dyn_tbls.sec_dynstr.i - 1i64].file_off =>! int64;
-        for (int64:i in 0i64...s.dynstr_bytes.count) {
-            img[base + i] = s.dynstr_bytes[i];
-        }
+    if (s.dyn_tbls.sec_interp.i > 0i64) {
+        drop bytes_put_string(img, raw sec_pos(s, s.dyn_tbls.sec_interp), s.opts.interp);
     }
-
-    // 3. .dynsym
-    if (s.dyn_tbls.sec_dynsym.i > 0i64) {
-        int64:base = s.out_secs[s.dyn_tbls.sec_dynsym.i - 1i64].file_off =>! int64;
-        for (int64:i in 1i64...s.dynsym_items.count) {
-            DynSymItem:it = s.dynsym_items[i];
-            Symbol:gs = s.symbols[it.sym.i - 1i64];
-            int64:dst = base + (i * 24i64);
-
-            uint8:bind = STB_GLOBAL;
-            if (gs.def == DefKind.WeakDef ||
-                (gs.def == DefKind.None && (raw ref_has_weak(gs.refs)) && !(raw ref_has_strong(gs.refs)))) {
-                bind = STB_WEAK;
-            }
-            uint16:shndx = 0u16;
-            uint64:st_val = 0u64;
-            uint64:st_sz = gs.def_size;
-
-            if (gs.needs_copy) {
-                if (gs.copy_in_relro && s.dyn_tbls.sec_bss_relro.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss_relro.i - 1i64].elf_shndx =>! uint16;
-                } else if (s.dyn_tbls.sec_bss.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].elf_shndx =>! uint16;
-                }
-                st_val = gs.final_vaddr;
-            } else if (gs.canonical_plt && gs.plt_slot.i > 0i64 && s.dyn_tbls.sec_plt.i > 0i64) {
-                // Doc 02 §1.5: canonical PLT entry has st_shndx=0 and st_value=PLT address!
-                shndx = 0u16;
-                st_val = s.out_secs[s.dyn_tbls.sec_plt.i - 1i64].vaddr + s.plt_slots[gs.plt_slot.i - 1i64].plt_off;
-                st_sz = 0u64;
-            } else if (gs.def == DefKind.SharedDef || gs.def == DefKind.None) {
-                shndx = 0u16;
-                st_val = 0u64;
-                st_sz = 0u64;
-            } else if (gs.def_shndx == SHN_ABS) {
-                shndx = SHN_ABS =>! uint16;
-                st_val = gs.final_vaddr;
-            } else if (gs.def == DefKind.CommonDef) {
-                if (s.dyn_tbls.sec_bss.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].elf_shndx =>! uint16;
-                }
-                st_val = gs.final_vaddr;
-            } else if (gs.def_sec.i > 0i64) {
-                InputSec:ds = s.input_secs[gs.def_sec.i - 1i64];
-                if (ds.merged) {
-                    int64:fi = raw find_merge_frag(s, gs.def_sec, gs.def_value);
-                    if (fi >= 0i64) {
-                        OutSecId:moid = s.merge_frags[s.merge_frags[fi].canon_idx].out_sec;
-                        if (moid.i > 0i64) { shndx = s.out_secs[moid.i - 1i64].elf_shndx =>! uint16; }
-                    }
-                } else if (ds.out_sec.i > 0i64) {
-                    shndx = s.out_secs[ds.out_sec.i - 1i64].elf_shndx =>! uint16;
-                }
-                if (gs.def_type == STT_TLS) {
-                    st_val = gs.final_vaddr -% s.dyn_tbls.tls_vaddr;
-                } else {
-                    st_val = gs.final_vaddr;
-                }
-            } else if (gs.is_synth) {
-                shndx = 1u16;
-                st_val = gs.final_vaddr;
-            }
-
-            drop patch_u32(img, dst + 0i64, it.dynstr_off);
-            drop patch_u8(img, dst + 4i64, raw elf64_st_info(bind, gs.def_type));
-            drop patch_u8(img, dst + 5i64, gs.visibility);
-            drop patch_u16(img, dst + 6i64, shndx);
-            drop patch_u64(img, dst + 8i64, st_val);
-            drop patch_u64(img, dst + 16i64, st_sz);
-        }
-    }
-
-    // 4. .gnu.hash
+    drop bytes_put_list(img, raw sec_pos(s, s.dyn_tbls.sec_dynstr), @s.dynstr_bytes);
+    drop emit_dynsym(s, img);
     drop emit_gnu_hash(s, img);
-
-    // 5. .gnu.version
     if (s.dyn_tbls.sec_versym.i > 0i64) {
-        int64:base = s.out_secs[s.dyn_tbls.sec_versym.i - 1i64].file_off =>! int64;
+        int64:base = raw sec_pos(s, s.dyn_tbls.sec_versym);
         for (int64:i in 0i64...s.dynsym_items.count) {
             drop patch_u16(img, base + (i * 2i64), s.dynsym_items[i].versym);
         }
     }
-
-    // 6. .gnu.version_d
-    if (s.dyn_tbls.sec_verdef.i > 0i64) {
-        int64:pos = s.out_secs[s.dyn_tbls.sec_verdef.i - 1i64].file_off =>! int64;
-        string:base_nm = raw str_copy(s.opts.output);
-        if (s.opts.soname.len > 0i64) { base_nm = raw str_copy(s.opts.soname); }
-        // Find dynstr offsets for version names by linear scan (small list).
-        int64:named_rem = 0i64;
-        for (int64:ni in 0i64...s.ver_nodes.count) {
-            if (s.ver_nodes[ni].out_ndx >= 2u16) { named_rem = named_rem + 1i64; }
-        }
-        // Entry 1: VER_FLG_BASE
-        drop patch_u16(img, pos + 0i64, 1u16);
-        drop patch_u16(img, pos + 2i64, VER_FLG_BASE);
-        drop patch_u16(img, pos + 4i64, 1u16);
-        drop patch_u16(img, pos + 6i64, 1u16);
-        drop patch_u32(img, pos + 8i64, raw elf_sysv_hash(base_nm));
-        drop patch_u32(img, pos + 12i64, 20u32);
-        drop patch_u32(img, pos + 16i64, is (named_rem > 0i64) : 28u32 : 0u32);
-        drop patch_u32(img, pos + 20i64, s.soname_off);
-        drop patch_u32(img, pos + 24i64, 0u32);
-        pos = pos + 28i64;
-
-        // Named version definitions
-        int64:seen = 0i64;
-        for (int64:ni in 0i64...s.ver_nodes.count) {
-            VerNode:vn = s.ver_nodes[ni];
-            if (vn.out_ndx < 2u16) { continue; }
-            seen = seen + 1i64;
-            string:vnm = raw str_text(s, vn.name);
-            // Locate vnm in dynstr_bytes (stored during plan)
-            uint32:voff = 0u32;
-            uint32:poff = 0u32;
-            // Scan dynstr_bytes for exact NUL-terminated match
-            int64:scan = 1i64;
-            while (scan < s.dynstr_bytes.count) decreases s.dynstr_bytes.count - scan {
-                int64:st = scan;
-                while (scan < s.dynstr_bytes.count && s.dynstr_bytes[scan] != 0u8) decreases s.dynstr_bytes.count - scan {
-                    scan = scan + 1i64;
-                }
-                int64:sl = scan - st;
-                if (sl == vnm.len) {
-                    bool:eq = true;
-                    for (int64:c in 0i64...sl) { if (s.dynstr_bytes[st + c] != vnm.ptr[c]) { eq = false; break; } }
-                    if (eq) { voff = st =>! uint32; }
-                }
-                if (vn.parent.i > 0i64) {
-                    string:pnm = raw str_text(s, vn.parent);
-                    if (sl == pnm.len) {
-                        bool:eq = true;
-                        for (int64:c in 0i64...sl) { if (s.dynstr_bytes[st + c] != pnm.ptr[c]) { eq = false; break; } }
-                        if (eq) { poff = st =>! uint32; }
-                    }
-                }
-                scan = scan + 1i64;
-            }
-            bool:has_par = (vn.parent.i > 0i64);
-            uint16:acnt = is (has_par) : 2u16 : 1u16;
-            uint32:rec_sz = 20u32 + ((acnt => uint32) * 8u32);
-            drop patch_u16(img, pos + 0i64, 1u16);
-            drop patch_u16(img, pos + 2i64, 0u16);
-            drop patch_u16(img, pos + 4i64, vn.out_ndx);
-            drop patch_u16(img, pos + 6i64, acnt);
-            drop patch_u32(img, pos + 8i64, raw elf_sysv_hash(vnm));
-            drop patch_u32(img, pos + 12i64, 20u32);
-            drop patch_u32(img, pos + 16i64, is (seen < named_rem) : rec_sz : 0u32);
-            drop patch_u32(img, pos + 20i64, voff);
-            drop patch_u32(img, pos + 24i64, is (has_par) : 8u32 : 0u32);
-            if (has_par) {
-                drop patch_u32(img, pos + 28i64, poff);
-                drop patch_u32(img, pos + 32i64, 0u32);
-            }
-            pos = pos + (rec_sz => int64);
-        }
-    }
-
-    // 7. .gnu.version_r (Verneed + Vernaux)
-    if (s.dyn_tbls.sec_verneed.i > 0i64 && s.verneed_libs.count > 0i64) {
-        int64:pos = s.out_secs[s.dyn_tbls.sec_verneed.i - 1i64].file_off =>! int64;
-        for (int64:li in 0i64...s.verneed_libs.count) {
-            VerNeedLib:vl = s.verneed_libs[li];
-            uint32:rec_sz = 16u32 + ((vl.aux_count =>! uint32) * 16u32);
-            bool:last_lib = (li + 1i64 >= s.verneed_libs.count);
-            drop patch_u16(img, pos + 0i64, 1u16); // vn_version
-            drop patch_u16(img, pos + 2i64, vl.aux_count =>! uint16);
-            drop patch_u32(img, pos + 4i64, vl.soname_off);
-            drop patch_u32(img, pos + 8i64, 16u32); // vn_aux
-            drop patch_u32(img, pos + 12i64, is (last_lib) : 0u32 : rec_sz);
-            pos = pos + 16i64;
-            for (int64:ai in 0i64...vl.aux_count) {
-                VerNeedAux:va = s.verneed_auxs[vl.first_aux + ai];
-                bool:last_aux = (ai + 1i64 >= vl.aux_count);
-                uint16:vfl = is (va.weak_only) : VER_FLG_WEAK : 0u16;
-                drop patch_u32(img, pos + 0i64, va.elf_hash);
-                drop patch_u16(img, pos + 4i64, vfl);
-                drop patch_u16(img, pos + 6i64, va.out_ndx);
-                drop patch_u32(img, pos + 8i64, va.ver_name_off);
-                drop patch_u32(img, pos + 12i64, is (last_aux) : 0u32 : 16u32);
-                pos = pos + 16i64;
-            }
-        }
-    }
-
-    // 8. .dynamic (every tag of doc 03 §2.1)
-    if (s.dyn_tbls.sec_dynamic.i > 0i64) {
-        int64:dpos = s.out_secs[s.dyn_tbls.sec_dynamic.i - 1i64].file_off =>! int64;
-
-        // DT_NEEDED
-        for (int64:i in 0i64...s.needed_offs.count) {
-            drop patch_u64(img, dpos, DT_NEEDED);
-            drop patch_u64(img, dpos + 8i64, s.needed_offs[i] => uint64);
-            dpos = dpos + 16i64;
-        }
-        if (s.opts.soname.len > 0i64) {
-            drop patch_u64(img, dpos, DT_SONAME);
-            drop patch_u64(img, dpos + 8i64, s.soname_off => uint64);
-            dpos = dpos + 16i64;
-        }
-        if (s.opts.rpaths.count > 0i64) {
-            uint64:rtag = is (s.opts.disable_new_dtags) : DT_RPATH : DT_RUNPATH;
-            drop patch_u64(img, dpos, rtag);
-            drop patch_u64(img, dpos + 8i64, s.rpath_off => uint64);
-            dpos = dpos + 16i64;
-        }
-
-        // DT_INIT / DT_FINI
-        SymId:init_s = raw sym_find(s, raw intern_str(s, s.opts.init_sym));
-        if (init_s.i > 0i64 && s.symbols[init_s.i - 1i64].def != DefKind.None &&
-            s.symbols[init_s.i - 1i64].def != DefKind.SharedDef) {
-            drop patch_u64(img, dpos, DT_INIT);
-            drop patch_u64(img, dpos + 8i64, s.symbols[init_s.i - 1i64].final_vaddr);
-            dpos = dpos + 16i64;
-        }
-        SymId:fini_s = raw sym_find(s, raw intern_str(s, s.opts.fini_sym));
-        if (fini_s.i > 0i64 && s.symbols[fini_s.i - 1i64].def != DefKind.None &&
-            s.symbols[fini_s.i - 1i64].def != DefKind.SharedDef) {
-            drop patch_u64(img, dpos, DT_FINI);
-            drop patch_u64(img, dpos + 8i64, s.symbols[fini_s.i - 1i64].final_vaddr);
-            dpos = dpos + 16i64;
-        }
-
-        // PREINIT_ARRAY / INIT_ARRAY / FINI_ARRAY
-        for (int64:oi in 0i64...s.out_secs.count) {
-            OutSec:os = s.out_secs[oi];
-            if (raw str_eq_lit(s, os.name, ".preinit_array") && os.size > 0u64) {
-                drop patch_u64(img, dpos, DT_PREINIT_ARRAY); drop patch_u64(img, dpos + 8i64, os.vaddr); dpos = dpos + 16i64;
-                drop patch_u64(img, dpos, DT_PREINIT_ARRAYSZ); drop patch_u64(img, dpos + 8i64, os.size); dpos = dpos + 16i64;
-            } else if (raw str_eq_lit(s, os.name, ".init_array") && os.size > 0u64) {
-                drop patch_u64(img, dpos, DT_INIT_ARRAY); drop patch_u64(img, dpos + 8i64, os.vaddr); dpos = dpos + 16i64;
-                drop patch_u64(img, dpos, DT_INIT_ARRAYSZ); drop patch_u64(img, dpos + 8i64, os.size); dpos = dpos + 16i64;
-            } else if (raw str_eq_lit(s, os.name, ".fini_array") && os.size > 0u64) {
-                drop patch_u64(img, dpos, DT_FINI_ARRAY); drop patch_u64(img, dpos + 8i64, os.vaddr); dpos = dpos + 16i64;
-                drop patch_u64(img, dpos, DT_FINI_ARRAYSZ); drop patch_u64(img, dpos + 8i64, os.size); dpos = dpos + 16i64;
-            }
-        }
-
-        // DT_GNU_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT
-        OutSec:gh = s.out_secs[s.dyn_tbls.sec_gnu_hash.i - 1i64];
-        OutSec:ds = s.out_secs[s.dyn_tbls.sec_dynsym.i - 1i64];
-        OutSec:st = s.out_secs[s.dyn_tbls.sec_dynstr.i - 1i64];
-        drop patch_u64(img, dpos, DT_GNU_HASH); drop patch_u64(img, dpos + 8i64, gh.vaddr); dpos = dpos + 16i64;
-        drop patch_u64(img, dpos, DT_STRTAB);   drop patch_u64(img, dpos + 8i64, st.vaddr); dpos = dpos + 16i64;
-        drop patch_u64(img, dpos, DT_SYMTAB);   drop patch_u64(img, dpos + 8i64, ds.vaddr); dpos = dpos + 16i64;
-        drop patch_u64(img, dpos, DT_STRSZ);    drop patch_u64(img, dpos + 8i64, st.size);  dpos = dpos + 16i64;
-        drop patch_u64(img, dpos, DT_SYMENT);   drop patch_u64(img, dpos + 8i64, ELF64_SYM_SIZE); dpos = dpos + 16i64;
-
-        if (s.opts.mode != LinkMode.SharedDso) {
-            drop patch_u64(img, dpos, DT_DEBUG); drop patch_u64(img, dpos + 8i64, 0u64); dpos = dpos + 16i64;
-        }
-
-        if (s.dyn_tbls.sec_rela_dyn.i > 0i64) {
-            OutSec:rd = s.out_secs[s.dyn_tbls.sec_rela_dyn.i - 1i64];
-            drop patch_u64(img, dpos, DT_RELA);    drop patch_u64(img, dpos + 8i64, rd.vaddr); dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_RELASZ);  drop patch_u64(img, dpos + 8i64, rd.size);  dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_RELAENT); drop patch_u64(img, dpos + 8i64, ELF64_RELA_SIZE); dpos = dpos + 16i64;
-            if (s.slot_plan.relacount > 0i64) {
-                drop patch_u64(img, dpos, DT_RELACOUNT);
-                drop patch_u64(img, dpos + 8i64, s.slot_plan.relacount =>! uint64);
-                dpos = dpos + 16i64;
-            }
-        }
-        if (s.dyn_tbls.sec_rela_plt.i > 0i64) {
-            OutSec:rp = s.out_secs[s.dyn_tbls.sec_rela_plt.i - 1i64];
-            OutSec:gp = s.out_secs[s.dyn_tbls.sec_got_plt.i - 1i64];
-            drop patch_u64(img, dpos, DT_PLTGOT);   drop patch_u64(img, dpos + 8i64, gp.vaddr); dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_PLTRELSZ); drop patch_u64(img, dpos + 8i64, rp.size);  dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_PLTREL);   drop patch_u64(img, dpos + 8i64, DT_RELA);  dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_JMPREL);   drop patch_u64(img, dpos + 8i64, rp.vaddr); dpos = dpos + 16i64;
-        }
-
-        uint64:df = 0u64;
-        if (s.opts.bind_now) { df = df | DF_BIND_NOW; }
-        if (s.slot_plan.has_static_tls) { df = df | DF_STATIC_TLS; }
-        if (s.opts.bsymbolic) { df = df | DF_SYMBOLIC; }
-        if (df != 0u64) {
-            drop patch_u64(img, dpos, DT_FLAGS); drop patch_u64(img, dpos + 8i64, df); dpos = dpos + 16i64;
-        }
-
-        uint64:df1 = 0u64;
-        if (s.opts.bind_now) { df1 = df1 | DF_1_NOW; }
-        if (s.opts.mode == LinkMode.PieExec || s.opts.mode == LinkMode.StaticPie) { df1 = df1 | DF_1_PIE; }
-        if (s.opts.z_nodelete) { df1 = df1 | DF_1_NODELETE; }
-        if (df1 != 0u64) {
-            drop patch_u64(img, dpos, DT_FLAGS_1); drop patch_u64(img, dpos + 8i64, df1); dpos = dpos + 16i64;
-        }
-
-        if (s.dyn_tbls.sec_versym.i > 0i64) {
-            OutSec:vs = s.out_secs[s.dyn_tbls.sec_versym.i - 1i64];
-            drop patch_u64(img, dpos, DT_VERSYM); drop patch_u64(img, dpos + 8i64, vs.vaddr); dpos = dpos + 16i64;
-        }
-        if (s.dyn_tbls.sec_verdef.i > 0i64) {
-            OutSec:vd = s.out_secs[s.dyn_tbls.sec_verdef.i - 1i64];
-            drop patch_u64(img, dpos, DT_VERDEF);    drop patch_u64(img, dpos + 8i64, vd.vaddr); dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_VERDEFNUM); drop patch_u64(img, dpos + 8i64, vd.sh_info => uint64); dpos = dpos + 16i64;
-        }
-        if (s.dyn_tbls.sec_verneed.i > 0i64) {
-            OutSec:vn = s.out_secs[s.dyn_tbls.sec_verneed.i - 1i64];
-            drop patch_u64(img, dpos, DT_VERNEED);    drop patch_u64(img, dpos + 8i64, vn.vaddr); dpos = dpos + 16i64;
-            drop patch_u64(img, dpos, DT_VERNEEDNUM); drop patch_u64(img, dpos + 8i64, vn.sh_info => uint64); dpos = dpos + 16i64;
-        }
-
-        // DT_NULL terminator
-        drop patch_u64(img, dpos, DT_NULL);
-        drop patch_u64(img, dpos + 8i64, 0u64);
+    if (s.dyn_tbls.sec_verdef.i > 0i64) { drop emit_verdefs(s, img); }
+    if (s.dyn_tbls.sec_verneed.i > 0i64) { drop emit_verneeds(s, img); }
+    int64:table = raw sec_pos(s, s.dyn_tbls.sec_dynamic);
+    for (int64:i in 0i64...s.dyn_entries.count) {
+        drop patch_u64(img, table + (i * 16i64), s.dyn_entries[i].tag);
+        drop patch_u64(img, table + (i * 16i64) + 8i64, raw dyn_entry_value(s, s.dyn_entries[i]));
     }
     pass NIL;
 };

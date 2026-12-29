@@ -1,5 +1,8 @@
-// Global symbol table & deterministic symbol resolution (PORT-06,
-// plan doc 02 section 1 & doc 05 WP-16).
+// The global symbol table: who refers to each name and who defines it (PORT-06,
+// plan doc 02 section 1, doc 01 section 4 & doc 05 WP-16).
+//
+// References, the definition, and an archive's offer are kept apart, so no
+// answer depends on which of them came first.
 
 mod:symtab;
 
@@ -12,126 +15,62 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
 
-func:sym_ht_grow = NIL(Session->:s) never fails {
-    int64:old_cap = s.sym_ht.count;
-    int64:new_cap = old_cap * 2i64;
-    if (new_cap < 256i64) { new_cap = 256i64; }
-    List<int64>:ht = raw list_init::<int64>(new_cap);
-    for (int64:i in 0i64...new_cap) { drop list_push(@ht, 0i64); }
-    uint64:mask = (new_cap - 1i64) =>! uint64;
-    for (int64:idx in 0i64...s.symbols.count) {
-        SymId:sid = s.symbols[idx].id;
-        StrId:nid = s.symbols[idx].name;
-        uint64:h = s.strings[nid.i].hash;
-        int64:slot = (h & mask) =>! int64;
-        int64:steps = 0i64;
-        while (ht[slot] != 0i64 && steps < new_cap) decreases new_cap - steps {
-            slot = slot + 1i64;
-            if (slot >= new_cap) { slot = 0i64; }
-            steps = steps + 1i64;
-        }
-        ht[slot] = sid.i;
-    }
-    s.sym_ht = move(ht);
-    pass NIL;
+pub func:sym_find = SymId(Session->:s, StrId:name) never fails {
+    if (name.i <= 0i64) { pass NO_SYM; }
+    pass s.strings[name.i].sym;
 };
 
-pub func:sym_find = SymId(Session->:s, StrId:name) never fails {
-    if (name.i <= 0i64 || name.i >= s.strings.count) { pass NO_SYM; }
-    uint64:h = s.strings[name.i].hash;
-    int64:cap = s.sym_ht.count;
-    uint64:mask = (cap - 1i64) =>! uint64;
-    int64:slot = (h & mask) =>! int64;
-    int64:steps = 0i64;
-    while (steps < cap) decreases cap - steps {
-        int64:cur = s.sym_ht[slot];
-        if (cur == 0i64) { pass NO_SYM; }
-        if (s.symbols[cur - 1i64].name.i == name.i) { pass SymId{ i: cur }; }
-        slot = slot + 1i64;
-        if (slot >= cap) { slot = 0i64; }
-        steps = steps + 1i64;
-    }
-    pass NO_SYM;
+// A new record that no name leads to.
+pub func:sym_new = SymId(Session->:s, StrId:name) never fails {
+    SymId:sid = SymId{ i: s.symbols.count + 1i64 };
+    drop list_push(@s.symbols, Symbol{
+        id: sid,
+        name: name,
+        version: NO_STR,
+        refs: raw ref_empty(),
+        def: DefKind.None,
+        def_file: NO_FILE,
+        def_sec: NO_SEC,
+        def_shndx: SHN_UNDEF,
+        def_value: 0u64,
+        def_size: 0u64,
+        def_align: 1u64,
+        def_type: STT_NOTYPE,
+        visibility: STV_DEFAULT,
+        lib_vis: STV_DEFAULT,
+        lib_weak: false,
+        is_local: false,
+        is_unique: false,
+        is_synth: false,
+        is_exported: false,
+        ver_node: 0i64 - 1i64,
+        preemptible: false,
+        in_dynsym: false,
+        needs: 0u8,
+        first_ref_file: NO_FILE,
+        dynsym_idx: 0i64,
+        got_slot: NO_GOT_SLOT,
+        plt_slot: NO_PLT_SLOT,
+        tls_gd_slot: NO_GOT_SLOT,
+        tls_ie_slot: NO_GOT_SLOT,
+        needs_copy: false,
+        canonical_plt: false,
+        copy_offset: 0u64,
+        copy_in_relro: false,
+        final_vaddr: 0u64
+    });
+    pass sid;
 };
 
 pub func:sym_get_or_create = SymId(Session->:s, StrId:name) never fails {
-    SymId:existing = raw sym_find(s, name);
-    if (existing.i > 0i64) { pass existing; }
-    if ((s.symbols.count * 2i64) >= s.sym_ht.count) { drop sym_ht_grow(s); }
-    uint64:h = s.strings[name.i].hash;
-    int64:cap = s.sym_ht.count;
-    uint64:mask = (cap - 1i64) =>! uint64;
-    int64:slot = (h & mask) =>! int64;
-    int64:steps = 0i64;
-    while (steps < cap) decreases cap - steps {
-        if (s.sym_ht[slot] == 0i64) {
-            int64:id_i = s.symbols.count + 1i64;
-            drop list_push(@s.symbols, Symbol{
-                id: SymId{ i: id_i },
-                name: name,
-                version: NO_STR,
-                refs: raw ref_empty(),
-                def: DefKind.None,
-                def_file: NO_FILE,
-                def_sec: NO_SEC,
-                def_shndx: SHN_UNDEF,
-                def_value: 0u64,
-                def_size: 0u64,
-                def_align: 1u64,
-                def_type: STT_NOTYPE,
-                visibility: STV_DEFAULT,
-                is_synth: false,
-                is_exported: false,
-                preemptible: false,
-                in_dynsym: false,
-                ver_weak: false,
-                cand_archive: 0i64 - 1i64,
-                cand_member: 0i64 - 1i64,
-                first_ref_file: NO_FILE,
-                first_ref_sec: NO_SEC,
-                first_ref_off: 0u64,
-                dynsym_idx: 0i64,
-                got_slot: NO_GOT_SLOT,
-                plt_slot: NO_PLT_SLOT,
-                tls_gd_slot: NO_GOT_SLOT,
-                tls_ie_slot: NO_GOT_SLOT,
-                needs_copy: false,
-                canonical_plt: false,
-                copy_offset: 0u64,
-                copy_in_relro: false,
-                final_vaddr: 0u64
-            });
-            s.sym_ht[slot] = id_i;
-            pass SymId{ i: id_i };
-        }
-        slot = slot + 1i64;
-        if (slot >= cap) { slot = 0i64; }
-        steps = steps + 1i64;
-    }
-    pass NO_SYM;
+    if (name.i <= 0i64) { pass NO_SYM; }
+    if (s.strings[name.i].sym.i > 0i64) { pass s.strings[name.i].sym; }
+    SymId:sid = raw sym_new(s, name);
+    s.strings[name.i].sym = sid;
+    pass sid;
 };
 
-func:sym_place = Place(Session->:s, FileId:fid, SecId:sec, StrId:sym_name) never fails {
-    StrId:fp = NO_STR;
-    StrId:mp = NO_STR;
-    StrId:sp = NO_STR;
-    if (fid.i > 0i64 && fid.i <= s.files.count) {
-        fp = s.files[fid.i - 1i64].path;
-        mp = s.files[fid.i - 1i64].member;
-    }
-    if (sec.i > 0i64 && sec.i <= s.input_secs.count) {
-        sp = s.input_secs[sec.i - 1i64].name;
-    }
-    pass Place{ file: fp, member: mp, section: sp, offset: 0i64 - 1i64, symbol: sym_name };
-};
-
-func:make_ver_key = StrId(Session->:s, StrId:base, StrId:ver) never fails {
-    if (ver.i <= 0i64) { pass base; }
-    string:k = string_concat(raw str_text(s, base), string_concat("@", raw str_text(s, ver)));
-    pass raw intern_str(s, k);
-};
-
-// Strip any "@version" suffix from a symbol table key for ELF emission.
+// A symbol's name without the "@version" that the name of its record may have.
 pub func:sym_base_name = string(Session->:s, StrId:key) never fails {
     string:t = raw str_text(s, key);
     for (int64:i in 0i64...t.len) {
@@ -140,213 +79,276 @@ pub func:sym_base_name = string(Session->:s, StrId:key) never fails {
     pass t;
 };
 
-// Enter a shared-library symbol definition or reference under `key_name`.
-func:apply_shared_sym = NIL(Session->:s, FileId:fid, InputSym:isym, StrId:key_name) never fails {
-    SymId:sid = raw sym_get_or_create(s, key_name);
-    Symbol:gs = s.symbols[sid.i - 1i64];
-    if (isym.shndx == SHN_UNDEF) {
-        gs.refs = raw ref_add(gs.refs, REF_SHARED);
-        s.symbols[sid.i - 1i64] = gs;
+// Where a file defines a symbol, for a message.
+pub func:definition_place = Place(Session->:s, FileId:fid, SecId:sec, StrId:name) never fails {
+    Place:p = raw no_place();
+    p.symbol = name;
+    if (fid.i > 0i64) {
+        p.file = s.files[fid.i - 1i64].path;
+        p.member = s.files[fid.i - 1i64].member;
+    }
+    if (sec.i > 0i64) { p.section = s.input_secs[sec.i - 1i64].name; }
+    pass p;
+};
+
+// --- archives (doc 01 section 2.2) -------------------------------------------
+
+// The archive member that would give the symbol a definition it still lacks, or -1.
+pub func:wanted_member = int64(Session->:s, SymId:sid) never fails {
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    int64:member = s.strings[g.name.i].cand;
+    if (raw should_extract_archive(g.refs, g.def, member >= 0i64)) { pass member; }
+    pass 0i64 - 1i64;
+};
+
+// Queue what the references of a file want from archives. The queue is taken
+// from its end, so they go in backwards: a member's own needs are met before the
+// next one of the file that wanted it. That is ld.lld's order of files.
+func:queue_wanted = NIL(Session->:s, FileId:fid) never fails {
+    int64:first = s.files[fid.i - 1i64].first_sym;
+    int64:k = first + s.files[fid.i - 1i64].sym_count;
+    while (k > first) decreases k - first {
+        k = k - 1i64;
+        SymId:sid = s.input_syms[k].global_sym;
+        if (sid.i <= 0i64) { continue; }
+        if ((raw wanted_member(s, sid)) >= 0i64) { drop list_push(@s.wanted, sid); }
+    }
+    pass NIL;
+};
+
+// --- symbols of shared libraries ---------------------------------------------
+
+pub func:forget_definition = NIL(Symbol->:g) never fails {
+    g.def = DefKind.None;
+    g.def_file = NO_FILE;
+    g.def_sec = NO_SEC;
+    g.def_shndx = SHN_UNDEF;
+    g.def_value = 0u64;
+    g.def_size = 0u64;
+    g.version = NO_STR;
+    g.lib_vis = STV_DEFAULT;
+    g.lib_weak = false;
+    if (g.def_type != STT_TLS) { g.def_type = STT_NOTYPE; }
+    pass NIL;
+};
+
+// A library defines the symbol, as its symbol number `k` of all input symbols.
+func:define_from_library = NIL(Session->:s, SymId:sid, FileId:lib, int64:k) never fails {
+    InputSym:isym = s.input_syms[k];
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.refs = raw ref_add(g.refs, REF_SHARED);
+    if (g.def == DefKind.CommonDef) {
+        // The library's object may have been a common symbol like this one.
+        if (isym.size > g.def_size) { g.def_size = isym.size; }
         pass NIL;
     }
-    DefOutcome:out = raw def_combine(gs.def, DefKind.SharedDef);
-    if (out == DefOutcome.Take) {
-        gs.def = DefKind.SharedDef;
-        gs.def_file = fid;
-        gs.def_sec = isym.sec;
-        gs.def_shndx = isym.shndx;
-        gs.def_value = isym.value;
-        gs.def_size = isym.size;
-        gs.def_type = isym.typ;
-        gs.visibility = isym.vis;
-        gs.version = isym.version;
-    }
-    s.symbols[sid.i - 1i64] = gs;
+    // A name that isn't of default visibility must be defined in this output.
+    if (g.def != DefKind.None || g.visibility != STV_DEFAULT) { pass NIL; }
+    g.def = DefKind.SharedDef;
+    g.def_file = lib;
+    g.def_sec = isym.sec;
+    g.def_shndx = isym.shndx;
+    g.def_value = isym.value;
+    g.def_size = isym.size;
+    // The loader calls the resolver: to everyone else it's a function.
+    g.def_type = is (isym.typ == STT_GNU_IFUNC) : STT_FUNC : isym.typ;
+    g.version = isym.version;
+    g.lib_vis = isym.vis;
+    g.lib_weak = isym.bind == STB_WEAK;
+    s.input_syms[k].global_sym = sid;
     pass NIL;
 };
 
-// Enter all non-local exported symbols & undefined references of an ET_DYN shared library.
+// Look for foo@V, which an object named, in one library.
+func:bind_versioned = NIL(Session->:s, VersionedSym:want, FileId:lib) never fails {
+    int64:first = s.files[lib.i - 1i64].first_sym;
+    int64:count = s.files[lib.i - 1i64].sym_count;
+    for (int64:k in first...(first + count)) {
+        if (s.input_syms[k].name.i != want.name.i) { continue; }
+        InputSym:isym = s.input_syms[k];
+        if (isym.version.i != want.version.i) { continue; }
+        if (isym.shndx == SHN_UNDEF || isym.bind == STB_LOCAL) { continue; }
+        drop define_from_library(s, want.sym, lib, k);
+        pass NIL;
+    }
+    pass NIL;
+};
+
+// Enter what a library defines and what it leaves undefined.
 pub func:resolve_shared_symbols = NIL(Session->:s, FileId:fid) never fails {
-    InputFile:f = s.files[fid.i - 1i64];
-    int64:start = f.first_sym;
-    int64:cnt = f.sym_count;
-    int64:k = 0i64;
-    while (k < cnt) decreases cnt - k {
-        InputSym:isym = s.input_syms[start + k];
-        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) {
-            k = k + 1i64;
+    int64:first = s.files[fid.i - 1i64].first_sym;
+    int64:count = s.files[fid.i - 1i64].sym_count;
+    for (int64:k in first...(first + count)) {
+        InputSym:isym = s.input_syms[k];
+        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) { continue; }
+        if (isym.shndx == SHN_UNDEF) {
+            SymId:sid = raw sym_get_or_create(s, isym.name);
+            s.input_syms[k].global_sym = sid;
+            // One with a version is some other library's business.
+            bool:open = (isym.bind != STB_WEAK && isym.version.i == 0i64);
+            Symbol->:g = @s.symbols[sid.i - 1i64];
+            g.refs = raw ref_add(g.refs, is (open) : REF_SHARED | REF_LIB_STRONG : REF_SHARED);
             continue;
         }
-        if (isym.shndx == SHN_UNDEF) {
-            drop apply_shared_sym(s, fid, isym, isym.name);
-        } else if (isym.version.i > 0i64) {
-            StrId:vk = raw make_ver_key(s, isym.name, isym.version);
-            drop apply_shared_sym(s, fid, isym, vk);
-            if (isym.ver_default) {
-                drop apply_shared_sym(s, fid, isym, isym.name);
-            }
-        } else {
-            drop apply_shared_sym(s, fid, isym, isym.name);
-        }
-        k = k + 1i64;
+        // foo@V1 isn't what a plain foo means.
+        if (isym.version.i > 0i64 && !isym.ver_default) { continue; }
+        drop define_from_library(s, raw sym_get_or_create(s, isym.name), fid, k);
     }
+    for (int64:i in 0i64...s.versioned.count) {
+        drop bind_versioned(s, s.versioned[i], fid);
+    }
+    drop queue_wanted(s, fid);
     pass NIL;
 };
 
-// Enter all non-local symbols of an ET_REL object file into the global table.
-pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
-    InputFile:f = s.files[fid.i - 1i64];
-    int64:start = f.first_sym;
-    int64:cnt = f.sym_count;
-    int64:k = 0i64;
-    while (k < cnt) decreases cnt - k {
-        InputSym:isym = s.input_syms[start + k];
-        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) {
-            k = k + 1i64;
-            continue;
-        }
-        // Skip symbols belonging to discarded sections (e.g. dropped COMDAT).
-        if (isym.sec.i > 0i64) {
-            if (s.input_secs[isym.sec.i - 1i64].discarded) {
-                k = k + 1i64;
-                continue;
-            }
-        }
-        StrId:key = isym.name;
-        if (isym.version.i > 0i64 && (isym.shndx == SHN_UNDEF || !isym.ver_default)) {
-            key = raw make_ver_key(s, isym.name, isym.version);
-        }
-        SymId:sid = raw sym_get_or_create(s, key);
-        isym.global_sym = sid;
-        s.input_syms[start + k] = isym;
-
-        Symbol:gs = s.symbols[sid.i - 1i64];
-        gs.visibility = raw strictest_visibility(gs.visibility, isym.vis);
-
-        if (isym.shndx == SHN_UNDEF) {
-            if (isym.bind == STB_WEAK) {
-                gs.refs = raw ref_add(gs.refs, REF_WEAK_OBJ);
-            } else {
-                gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
-            }
-            if (gs.def == DefKind.None && isym.typ == STT_TLS) {
-                gs.def_type = STT_TLS;
-            }
-            if (gs.first_ref_file.i == 0i64) {
-                gs.first_ref_file = fid;
-            }
-        } else {
-            DefKind:inc = DefKind.StrongDef;
-            if (isym.shndx == SHN_COMMON) { inc = DefKind.CommonDef; }
-            else if (isym.bind == STB_WEAK) { inc = DefKind.WeakDef; }
-
-            DefOutcome:out = raw def_combine(gs.def, inc);
-            pick (out) {
-                (DefOutcome.Take) {
-                    gs.def = inc;
-                    gs.def_file = fid;
-                    gs.def_sec = isym.sec;
-                    gs.def_shndx = isym.shndx;
-                    gs.def_value = isym.value;
-                    gs.def_size = isym.size;
-                    if (isym.version.i > 0i64) { gs.version = isym.version; }
-                    if (inc == DefKind.CommonDef) {
-                        uint64:ca = isym.value;
-                        if (ca == 0u64) { ca = 1u64; }
-                        gs.def_align = ca;
-                        gs.def_value = 0u64;
-                    }
-                    gs.def_type = isym.typ;
-                },
-                (DefOutcome.MergeCommon) {
-                    if (isym.size > gs.def_size) { gs.def_size = isym.size; }
-                    if (isym.value > gs.def_align) { gs.def_align = isym.value; }
-                },
-                (DefOutcome.DuplicateError) {
-                    if (!s.opts.z_muldefs) {
-                        Place:p_new = raw sym_place(s, fid, isym.sec, isym.name);
-                        Place:p_old = raw sym_place(s, gs.def_file, gs.def_sec, isym.name);
-                        DiagId:did = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name), p_new);
-                        drop diag_add_related(s, did, "previous definition", p_old);
-                    }
-                },
-                (DefOutcome.Keep) { }
-            }
-        }
-        s.symbols[sid.i - 1i64] = gs;
-        k = k + 1i64;
-    }
-    pass NIL;
-};
-
-// Seed -u / --undefined and --require-defined as strong references before reading inputs.
-pub func:seed_cli_undefs = NIL(Session->:s) never fails {
-    for (int64:i in 0i64...s.opts.undef_syms.count) {
-        string:nm = string_from_bytes(s.opts.undef_syms[i].ptr, s.opts.undef_syms[i].len);
-        SymId:sid = raw sym_get_or_create(s, raw intern_str(s, nm));
-        Symbol:gs = s.symbols[sid.i - 1i64];
-        gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
-        s.symbols[sid.i - 1i64] = gs;
-    }
-    for (int64:i in 0i64...s.opts.req_def_syms.count) {
-        string:nm = string_from_bytes(s.opts.req_def_syms[i].ptr, s.opts.req_def_syms[i].len);
-        SymId:sid = raw sym_get_or_create(s, raw intern_str(s, nm));
-        Symbol:gs = s.symbols[sid.i - 1i64];
-        gs.refs = raw ref_add(gs.refs, REF_STRONG_OBJ);
-        s.symbols[sid.i - 1i64] = gs;
-    }
-    pass NIL;
-};
-
-// Return true if every relocation targeting `sym_id` in kept alloc sections is
-// directly preceded by R_X86_64_TLSGD or R_X86_64_TLSLD (consumed by TLS relaxation).
-func:all_tls_get_addr_paired = bool(Session->:s, SymId:sym_id) never fails {
-    bool:saw_any = false;
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64) { continue; }
-        InputFile:f = s.files[sec.file.i - 1i64];
-        if (f.kind != InputFileKind.ObjFile) { continue; }
-        for (int64:ri in 0i64...sec.reloc_count) {
-            InputReloc:rel = s.relocs[sec.first_reloc + ri];
-            if (rel.r_type == R_X86_64_NONE) { continue; }
-            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
-            if (isym.bind == STB_LOCAL || isym.global_sym.i != sym_id.i) { continue; }
-            saw_any = true;
-            if (ri == 0i64) { pass false; }
-            uint32:prev_rt = s.relocs[sec.first_reloc + ri - 1i64].r_type;
-            if (prev_rt != R_X86_64_TLSGD && prev_rt != R_X86_64_TLSLD) { pass false; }
-        }
-    }
-    pass saw_any;
-};
-
-// Verify every strong reference (and --require-defined) has a definition.
-pub func:check_unresolved_symbols = bool(Session->:s) never fails {
-    bool:ok = true;
-    for (int64:i in 0i64...s.opts.req_def_syms.count) {
-        string:nm = string_from_bytes(s.opts.req_def_syms[i].ptr, s.opts.req_def_syms[i].len);
-        SymId:sid = raw sym_find(s, raw intern_str(s, nm));
-        if (sid.i == 0i64 || s.symbols[sid.i - 1i64].def == DefKind.None) {
-            discard(raw diag_simple(s, SYM_REQUIRE_DEF, nm));
-            ok = false;
-        }
-    }
+// After it's known which libraries the output needs: the names of the others are
+// undefined after all, and whoever still refers to them can do without (doc 01
+// section 1.4).
+pub func:forget_unneeded_libraries = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[i];
-        if (gs.def == DefKind.None && (raw ref_has_strong(gs.refs))) {
-            if (s.opts.mode == LinkMode.SharedDso && !s.opts.z_defs) {
-                continue;
-            }
-            if ((raw link_mode_is_exec(s.opts.mode)) && (raw str_eq_lit(s, gs.name, "__tls_get_addr"))) {
-                if (raw all_tls_get_addr_paired(s, gs.id)) {
-                    continue;
-                }
-            }
-            Place:p = raw sym_place(s, gs.first_ref_file, gs.first_ref_sec, gs.name);
-            discard(raw diag_record(s, SYM_UNDEFINED, raw str_text(s, gs.name), p));
-            ok = false;
-        }
+        Symbol->:g = @s.symbols[i];
+        if (g.def != DefKind.SharedDef) { continue; }
+        if (s.files[g.def_file.i - 1i64].needed) { continue; }
+        drop forget_definition(g);
+        g.refs = RefFlags{ bits: (g.refs.bits & (~REF_STRONG_OBJ)) | REF_WEAK_OBJ };
     }
-    pass ok;
+    pass NIL;
+};
+
+// --- symbols of objects ------------------------------------------------------
+
+// The record of foo@V. The libraries read so far are asked for it when an object
+// first names it, later ones as they are read.
+func:versioned_symbol = SymId(Session->:s, StrId:name, StrId:version) never fails {
+    string:text = string_concat(raw str_text(s, name), string_concat("@", raw str_text(s, version)));
+    StrId:key = raw intern_str(s, text);
+    SymId:known = raw sym_find(s, key);
+    if (known.i > 0i64) { pass known; }
+    SymId:sid = raw sym_get_or_create(s, key);
+    VersionedSym:want = VersionedSym{ name: name, version: version, sym: sid };
+    drop list_push(@s.versioned, want);
+    for (int64:fi in 0i64...s.files.count) {
+        if (s.files[fi].kind == InputFileKind.SharedFile) { drop bind_versioned(s, want, s.files[fi].id); }
+    }
+    pass sid;
+};
+
+func:add_reference = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.refs = raw ref_add(g.refs, is (isym.bind == STB_WEAK) : REF_WEAK_OBJ : REF_STRONG_OBJ);
+    if (g.def == DefKind.None && isym.typ == STT_TLS) { g.def_type = STT_TLS; }
+    if (g.first_ref_file.i == 0i64) { g.first_ref_file = fid; }
+    pass NIL;
+};
+
+func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
+    if (s.opts.z_muldefs) { pass NIL; }
+    Symbol:g = s.symbols[sid.i - 1i64];
+    // Two names for one number don't contradict each other.
+    if (isym.shndx == SHN_ABS && g.def_shndx == SHN_ABS && isym.value == g.def_value) { pass NIL; }
+    DiagId:id = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name),
+                                raw definition_place(s, fid, isym.sec, isym.name));
+    drop diag_add_related(s, id, "previous definition",
+                          raw definition_place(s, g.def_file, g.def_sec, isym.name));
+    pass NIL;
+};
+
+func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
+    DefKind:kind = DefKind.StrongDef;
+    if (isym.shndx == SHN_COMMON) { kind = DefKind.CommonDef; }
+    else if (isym.bind == STB_WEAK) { kind = DefKind.WeakDef; }
+    DefOutcome:outcome = raw def_combine(s.symbols[sid.i - 1i64].def, kind);
+    if (outcome == DefOutcome.Keep) { pass NIL; }
+    if (outcome == DefOutcome.DuplicateError) {
+        drop note_duplicate(s, sid, isym, fid);
+        pass NIL;
+    }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    // The value of a common symbol is the alignment it asks for.
+    uint64:align = is (kind == DefKind.CommonDef && isym.value > 0u64) : isym.value : 1u64;
+    if (outcome == DefOutcome.MergeCommon) {
+        if (isym.size > g.def_size) { g.def_size = isym.size; }
+        if (align > g.def_align) { g.def_align = align; }
+        pass NIL;
+    }
+    uint64:size = isym.size;
+    if (kind == DefKind.CommonDef && g.def == DefKind.SharedDef && g.def_size > size) { size = g.def_size; }
+    drop forget_definition(g);
+    g.def = kind;
+    g.def_file = fid;
+    g.def_sec = isym.sec;
+    g.def_shndx = isym.shndx;
+    g.def_value = is (kind == DefKind.CommonDef) : 0u64 : isym.value;
+    g.def_size = size;
+    g.def_align = align;
+    g.def_type = is (isym.typ == STT_COMMON) : STT_OBJECT : isym.typ;
+    g.version = isym.version;
+    g.is_unique = isym.bind == STB_GNU_UNIQUE;
+    pass NIL;
+};
+
+// --wrap=foo: what is undefined as foo means __wrap_foo, and __real_foo means foo.
+func:wrapped_name = StrId(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.opts.wraps.count) {
+        WrapName->:w = @s.opts.wraps[i];
+        if (name.i == w.name.i) { pass w.wrapper; }
+        if (name.i == w.original.i) { pass w.name; }
+    }
+    pass name;
+};
+
+// Enter the non-local symbols of an object.
+pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
+    int64:first = s.files[fid.i - 1i64].first_sym;
+    int64:count = s.files[fid.i - 1i64].sym_count;
+    for (int64:k in first...(first + count)) {
+        InputSym:isym = s.input_syms[k];
+        if (isym.bind == STB_LOCAL || isym.name.i == 0i64) { continue; }
+        SymId:sid = NO_SYM;
+        if (isym.version.i > 0i64 && !isym.ver_default) {
+            sid = raw versioned_symbol(s, isym.name, isym.version);
+        } else {
+            StrId:name = is (isym.shndx == SHN_UNDEF) : (raw wrapped_name(s, isym.name)) : isym.name;
+            sid = raw sym_get_or_create(s, name);
+        }
+        s.input_syms[k].global_sym = sid;
+
+        // What a dropped group defines, the group that was kept defines too: here
+        // it's only referred to (doc 01 section 1.2).
+        bool:refers = (isym.shndx == SHN_UNDEF);
+        if (isym.sec.i > 0i64) { refers = refers || s.input_secs[isym.sec.i - 1i64].discarded; }
+        if (refers) { drop add_reference(s, sid, isym, fid); }
+        else { drop add_definition(s, sid, isym, fid); }
+
+        Symbol->:g = @s.symbols[sid.i - 1i64];
+        g.visibility = raw strictest_visibility(g.visibility, isym.vis);
+        if (g.visibility != STV_DEFAULT && g.def == DefKind.SharedDef) { drop forget_definition(g); }
+    }
+    drop queue_wanted(s, fid);
+    pass NIL;
+};
+
+// --- common symbols (doc 02 section 1.2) -------------------------------------
+
+// Give every common symbol that is left a section of its own, which goes behind
+// all others. To everything that follows it's then an object like any other.
+pub func:allocate_commons = NIL(Session->:s) never fails {
+    StrId:name = raw intern_str(s, "COMMON");
+    for (int64:i in 0i64...s.symbols.count) {
+        if (s.symbols[i].def != DefKind.CommonDef) { continue; }
+        Symbol:g = s.symbols[i];
+        InputSec:sec = raw no_input_sec();
+        sec.id = SecId{ i: s.input_secs.count + 1i64 };
+        sec.file = g.def_file;
+        sec.name = name;
+        sec.sh_type = SHT_NOBITS;
+        sec.sh_flags = SHF_ALLOC | SHF_WRITE;
+        sec.sh_size = g.def_size;
+        sec.sh_addralign = is (raw is_pow2_u64(g.def_align)) : g.def_align : 1u64;
+        drop list_push(@s.input_secs, sec);
+        s.symbols[i].def = DefKind.StrongDef;
+        s.symbols[i].def_sec = sec.id;
+        s.symbols[i].def_shndx = 1u32;
+    }
+    pass NIL;
 };

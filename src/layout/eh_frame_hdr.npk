@@ -14,70 +14,81 @@ use "../io/cursor.npk".*;
 use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/eh_split.npk".*;
+use "../input/reloc_view.npk".*;
+use "../reloc/addresses.npk".*;
+use "../reloc/apply_x64.npk".*;
+use "../io/sort.npk".*;
 
-func:cie_bytes_equal = bool(Session->:s, EhCie:a, EhCie:b) never fails {
-    if (a.length != b.length || a.personality.i != b.personality.i ||
-        a.fde_enc != b.fde_enc || a.lsda_enc != b.lsda_enc || a.pers_enc != b.pers_enc) {
-        pass false;
+// What a relocation of a CIE refers to. CIEs that look the same in two files
+// can still name two different personality routines.
+#[derive(Copy)]
+struct:RelTarget = {
+    uint32:typ;
+    int64:sym;           // the global symbol, or else the section and offset
+    int64:sec;
+    uint64:off;
+};
+
+func:rel_target = RelTarget(Session->:s, InputSec->:sec, int64:ri) never fails {
+    InputReloc:rel = raw reloc_get(s, sec, ri);
+    InputSym->:isym = @s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
+    uint64:add = rel.r_addend =>! uint64;
+    if (isym.global_sym.i > 0i64) {
+        pass RelTarget{ typ: rel.r_type, sym: isym.global_sym.i, sec: 0i64, off: add };
     }
+    pass RelTarget{ typ: rel.r_type, sym: 0i64, sec: isym.sec.i, off: isym.value +% add };
+};
+
+func:cies_equal = bool(Session->:s, EhCie->:a, EhCie->:b) never fails {
+    if (a.length != b.length || a.rel_count != b.rel_count) { pass false; }
     InputSec:sa = s.input_secs[a.sec.i - 1i64];
     InputSec:sb = s.input_secs[b.sec.i - 1i64];
-    InputFile:fa = s.files[sa.file.i - 1i64];
-    InputFile:fb = s.files[sb.file.i - 1i64];
-    int64:oa = fa.data_off + (sa.sh_offset =>! int64) + (a.offset =>! int64);
-    int64:ob = fb.data_off + (sb.sh_offset =>! int64) + (b.offset =>! int64);
-    int64:n = a.length =>! int64;
-    pass raw bytes_equal(s.raw_bytes, oa, s.raw_bytes, ob, n);
+    int64:oa = s.files[sa.file.i - 1i64].data_off + (sa.sh_offset =>! int64) + (a.offset =>! int64);
+    int64:ob = s.files[sb.file.i - 1i64].data_off + (sb.sh_offset =>! int64) + (b.offset =>! int64);
+    if (!(raw bytes_equal(s.raw_bytes, oa, s.raw_bytes, ob, a.length =>! int64))) { pass false; }
+    for (int64:k in 0i64...a.rel_count) {
+        uint64:pa = raw reloc_offset(s, @sa, a.first_rel + k);
+        uint64:pb = raw reloc_offset(s, @sb, b.first_rel + k);
+        if ((pa -% a.offset) != (pb -% b.offset)) { pass false; }
+        RelTarget:ta = raw rel_target(s, @sa, a.first_rel + k);
+        RelTarget:tb = raw rel_target(s, @sb, b.first_rel + k);
+        if (ta.typ != tb.typ || ta.sym != tb.sym || ta.sec != tb.sec || ta.off != tb.off) { pass false; }
+    }
+    pass true;
+};
+
+func:cie_hash = uint64(Session->:s, EhCie->:c) never fails {
+    InputSec->:sec = @s.input_secs[c.sec.i - 1i64];
+    int64:off = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (c.offset =>! int64);
+    uint64:h = raw bytes_hash(s.raw_bytes, off, c.length =>! int64);
+    if (c.pers_rel >= 0i64) {
+        RelTarget:t = raw rel_target(s, sec, c.pers_rel);
+        h = h ^ (((t.sym +% t.sec) =>! uint64) *% 09E3779B1hexu64);
+    }
+    pass h;
 };
 
 // Pre-layout: deduplicate live CIEs and assign output offsets to live CIEs & FDEs.
 // Fixes exact .eh_frame and .eh_frame_hdr sizes before layout.
 pub func:plan_eh_frame = NIL(Session->:s) never fails {
-    if (s.eh_fallback_raw || s.eh_fdes.count == 0i64) {
-        s.dyn_tbls.eh_frame_size = 0u64;
-        s.dyn_tbls.eh_frame_hdr_size = 0u64;
-        s.dyn_tbls.eh_live_fdes = 0i64;
-        pass NIL;
-    }
-
-    // Re-check FDE liveness against kept target sections.
-    for (int64:ci in 0i64...s.eh_cies.count) {
-        EhCie:c = s.eh_cies[ci];
-        c.live = false;
-        c.canon_cie = ci;
-        s.eh_cies[ci] = c;
-    }
+    if (!(raw eh_is_compact(s))) { pass NIL; }
     int64:live_fdes = 0i64;
-    for (int64:fi in 0i64...s.eh_fdes.count) {
-        EhFde:fde = s.eh_fdes[fi];
-        bool:keep = false;
-        if (fde.target_sec.i > 0i64) {
-            InputSec:ts = s.input_secs[fde.target_sec.i - 1i64];
-            if (!ts.discarded && (ts.sh_flags & SHF_ALLOC) != 0u64) { keep = true; }
-        }
-        fde.live = keep;
-        s.eh_fdes[fi] = fde;
-        if (keep) {
-            live_fdes = live_fdes + 1i64;
-            EhCie:c = s.eh_cies[fde.cie_idx];
-            c.live = true;
-            s.eh_cies[fde.cie_idx] = c;
-        }
-    }
-
-    // Deduplicate equal live CIEs with the same personality (doc 03 §5.1).
+    // Keep one of several equal live CIEs (doc 03 §5.1).
     uint64:off = 0u64;
+    int64:cap = 64i64;
+    while (cap < (s.eh_cies.count * 2i64)) decreases (s.eh_cies.count * 2i64) - cap { cap = cap * 2i64; }
+    List<int64>:seen = raw list_init::<int64>(cap); // hash table of CIE number + 1
+    for (int64:i in 0i64...cap) { drop list_push(@seen, 0i64); }
     for (int64:ci in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[ci];
         if (!c.live) { continue; }
+        int64:slot = ((raw cie_hash(s, @s.eh_cies[ci])) =>! int64) & (cap - 1i64);
         int64:dup = 0i64 - 1i64;
-        for (int64:pj in 0i64...ci) {
-            EhCie:pc = s.eh_cies[pj];
-            if (pc.live && pc.canon_cie == pj && (raw cie_bytes_equal(s, pc, c))) {
-                dup = pj;
-                break;
-            }
+        while (seen[slot] != 0i64 && dup < 0i64) unbounded { // never more than half full
+            if (raw cies_equal(s, @s.eh_cies[seen[slot] - 1i64], @s.eh_cies[ci])) { dup = seen[slot] - 1i64; }
+            else { slot = (slot + 1i64) & (cap - 1i64); }
         }
+        if (dup < 0i64) { seen[slot] = ci + 1i64; }
         if (dup >= 0i64) {
             c.canon_cie = dup;
             c.out_offset = s.eh_cies[dup].out_offset;
@@ -93,6 +104,7 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     for (int64:fi in 0i64...s.eh_fdes.count) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
+        live_fdes = live_fdes + 1i64;
         fde.out_offset = off;
         off = off + fde.length;
         s.eh_fdes[fi] = fde;
@@ -111,166 +123,70 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Resolve target address of a relocation inside an .eh_frame record.
-func:resolve_eh_sym = uint64(Session->:s, InputFile:f, InputSym:isym) never fails {
-    if (isym.bind != STB_LOCAL && isym.global_sym.i > 0i64) {
-        Symbol:gs = s.symbols[isym.global_sym.i - 1i64];
-        // For indirect personality (e.g. DW_EH_PE_indirect | pcrel pointing at GOT slot),
-        // GOTPCREL/PC32 already refers to either the GOT slot or the symbol itself.
-        pass gs.final_vaddr;
-    }
-    if (isym.shndx == SHN_ABS) { pass isym.value; }
-    if (isym.sec.i > 0i64) {
-        InputSec:ts = s.input_secs[isym.sec.i - 1i64];
-        if (!ts.discarded && ts.out_sec.i > 0i64) {
-            pass s.out_secs[ts.out_sec.i - 1i64].vaddr + ts.out_offset + isym.value;
+// Copy a record of `length` bytes from offset `from` of an input section to
+// offset `to` of .eh_frame, and apply its relocations there.
+func:emit_record = bool(Session->:s, uint8[]:img, OutSec:eh, uint64:got_base, SecId:sec_id,
+                        uint64:from, uint64:length, uint64:to, int64:first_rel, int64:rel_count) never fails {
+    InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
+    int64:src = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (from =>! int64);
+    drop bytes_copy(img, (eh.file_off + to) =>! int64, s.raw_bytes, src, length =>! int64);
+    bool:ok = true;
+    for (int64:ri in first_rel...(first_rel + rel_count)) {
+        uint64:off = raw reloc_offset(s, sec, ri);
+        if (off < from || off >= (from + length)) { continue; }
+        // As if the whole section were in place around this record.
+        if (!(raw apply_reloc(s, img, sec, ri, (eh.file_off + to) -% from, (eh.vaddr + to) -% from, got_base))) {
+            ok = false;
         }
     }
-    pass 0u64;
-};
-
-// Apply relocations belonging to byte range [rec_in_off, rec_in_off + rec_len) of `sec`
-// at its new destination offset `rec_out_off` inside output `.eh_frame`.
-func:reloc_eh_record = NIL(Session->:s, uint8[]:img, SecId:sec_id,
-                           uint64:rec_in_off, uint64:rec_len, uint64:rec_out_off,
-                           OutSec:eh_os) never fails {
-    InputSec:sec = s.input_secs[sec_id.i - 1i64];
-    InputFile:f = s.files[sec.file.i - 1i64];
-    for (int64:ri in 0i64...sec.reloc_count) {
-        InputReloc:rel = s.relocs[sec.first_reloc + ri];
-        if (rel.r_offset < rec_in_off || rel.r_offset >= (rec_in_off + rec_len)) { continue; }
-        uint64:intra = rel.r_offset - rec_in_off;
-        uint64:P = eh_os.vaddr + rec_out_off + intra;
-        int64:dst = (eh_os.file_off + rec_out_off + intra) =>! int64;
-        InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
-        uint64:S = raw resolve_eh_sym(s, f, isym);
-        uint64:A = rel.r_addend =>! uint64;
-        uint32:rt = rel.r_type;
-
-        if (rt == R_X86_64_PC32 || rt == R_X86_64_PLT32) {
-            uint64:v = (S +% A) -% P;
-            drop patch_u32(img, dst, (v & 0FFFFFFFFhexu64) =>! uint32);
-        } else if (rt == R_X86_64_PC64) {
-            drop patch_u64(img, dst, (S +% A) -% P);
-        } else if (rt == R_X86_64_64) {
-            drop patch_u64(img, dst, S +% A);
-        } else if (rt == R_X86_64_32 || rt == R_X86_64_32S) {
-            drop patch_u32(img, dst, ((S +% A) & 0FFFFFFFFhexu64) =>! uint32);
-        } else if (rt == R_X86_64_GOTPCREL || rt == R_X86_64_GOTPCRELX || rt == R_X86_64_REX_GOTPCRELX) {
-            if (isym.bind != STB_LOCAL && isym.global_sym.i > 0i64) {
-                GotSlotId:gsid = s.symbols[isym.global_sym.i - 1i64].got_slot;
-                if (gsid.i > 0i64 && s.dyn_tbls.sec_got.i > 0i64) {
-                    uint64:slot_va = s.out_secs[s.dyn_tbls.sec_got.i - 1i64].vaddr + s.got_slots[gsid.i - 1i64].offset;
-                    uint64:v = (slot_va +% A) -% P;
-                    drop patch_u32(img, dst, (v & 0FFFFFFFFhexu64) =>! uint32);
-                }
-            }
-        }
-    }
-    pass NIL;
-};
-
-#[derive(Copy)]
-struct:HdrPair = {
-    uint64:pc;
-    uint64:fde_va;
+    pass ok;
 };
 
 // Emit compacted .eh_frame and sorted .eh_frame_hdr binary search table (doc 03 §5.1).
 pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
-    if (s.eh_fallback_raw || s.dyn_tbls.sec_eh_frame.i <= 0i64 || s.dyn_tbls.eh_frame_size == 0u64) {
-        pass true;
-    }
+    if (s.dyn_tbls.sec_eh_frame.i <= 0i64) { pass true; }
     OutSec:eh_os = s.out_secs[s.dyn_tbls.sec_eh_frame.i - 1i64];
+    uint64:got_base = raw got_base_vaddr(s);
+    bool:ok = true;
 
-    // 1. Copy canonical live CIEs and apply their relocations.
     for (int64:ci in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[ci];
         if (!c.live || c.canon_cie != ci) { continue; }
-        InputSec:sec = s.input_secs[c.sec.i - 1i64];
-        InputFile:f = s.files[sec.file.i - 1i64];
-        int64:src = f.data_off + (sec.sh_offset =>! int64) + (c.offset =>! int64);
-        int64:dst = (eh_os.file_off + c.out_offset) =>! int64;
-        int64:n = c.length =>! int64;
-        drop bytes_copy(img, dst, s.raw_bytes, src, n);
-        drop reloc_eh_record(s, img, c.sec, c.offset, c.length, c.out_offset, eh_os);
+        if (!(raw emit_record(s, img, eh_os, got_base, c.sec, c.offset, c.length, c.out_offset,
+                              c.first_rel, c.rel_count))) { ok = false; }
     }
 
-    // 2. Copy live FDEs, rewrite CIE_pointer to canonical CIE, apply relocations, collect (pc, fde_va).
-    List<HdrPair>:pairs = raw list_init::<HdrPair>(s.dyn_tbls.eh_live_fdes + 1i64);
+    // The FDEs, by the address of the code they describe.
+    List<SortItem>:table = raw list_init::<SortItem>(s.dyn_tbls.eh_live_fdes + 1i64);
     for (int64:fi in 0i64...s.eh_fdes.count) {
         EhFde:fde = s.eh_fdes[fi];
         if (!fde.live) { continue; }
-        InputSec:sec = s.input_secs[fde.sec.i - 1i64];
-        InputFile:f = s.files[sec.file.i - 1i64];
-        int64:src = f.data_off + (sec.sh_offset =>! int64) + (fde.offset =>! int64);
-        int64:dst = (eh_os.file_off + fde.out_offset) =>! int64;
-        int64:n = fde.length =>! int64;
-        drop bytes_copy(img, dst, s.raw_bytes, src, n);
-
-        // Rewrite 4-byte CIE_pointer: distance from the ID field back to canonical CIE's start.
-        uint64:hdr_sz = is (fde.is_64bit_len) : 12u64 : 4u64;
-        uint64:id_pos = fde.out_offset + hdr_sz;
-        uint64:cie_out = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
-        uint64:new_cid = id_pos - cie_out;
-        drop patch_u32(img, dst + (hdr_sz =>! int64), (new_cid & 0FFFFFFFFhexu64) =>! uint32);
-
-        drop reloc_eh_record(s, img, fde.sec, fde.offset, fde.length, fde.out_offset, eh_os);
-
-        // Compute exact resolved initial_location PC from target_sec + target_off.
-        uint64:pc = 0u64;
-        if (fde.target_sec.i > 0i64) {
-            InputSec:ts = s.input_secs[fde.target_sec.i - 1i64];
-            if (ts.out_sec.i > 0i64) {
-                pc = s.out_secs[ts.out_sec.i - 1i64].vaddr +% ts.out_offset +% fde.target_off;
-            }
-        }
-        fde.resolved_pc = pc;
-        s.eh_fdes[fi] = fde;
-        drop list_push(@pairs, HdrPair{ pc: pc, fde_va: eh_os.vaddr + fde.out_offset });
+        if (!(raw emit_record(s, img, eh_os, got_base, fde.sec, fde.offset, fde.length, fde.out_offset,
+                              fde.first_rel, fde.rel_count))) { ok = false; }
+        // The CIE pointer is the distance from itself back to the CIE.
+        uint64:id_pos = fde.out_offset + (is (fde.is_64bit_len) : 12u64 : 4u64);
+        uint64:cie_pos = s.eh_cies[s.eh_cies[fde.cie_idx].canon_cie].out_offset;
+        drop patch_u32(img, (eh_os.file_off + id_pos) =>! int64, (id_pos - cie_pos) =>! uint32);
+        uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
+        s.eh_fdes[fi].resolved_pc = pc;
+        drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr + fde.out_offset) =>! int64 });
     }
 
     // 4-byte 0 terminator at end of .eh_frame.
     drop patch_u32(img, (eh_os.file_off + s.dyn_tbls.eh_frame_size - 4u64) =>! int64, 0u32);
-
-    // 3. Emit sorted .eh_frame_hdr if requested.
-    if (s.dyn_tbls.sec_eh_frame_hdr.i <= 0i64 || s.dyn_tbls.eh_frame_hdr_size == 0u64) {
-        pass true;
-    }
+    if (s.dyn_tbls.sec_eh_frame_hdr.i <= 0i64) { pass ok; }
     OutSec:hdr_os = s.out_secs[s.dyn_tbls.sec_eh_frame_hdr.i - 1i64];
 
-    // Stable merge sort pairs by pc.
-    int64:pn = pairs.count;
-    int64:step = 1i64;
-    while (step < pn) decreases pn - step {
-        int64:lo = 0i64;
-        while ((lo + step) < pn) decreases pn - lo {
-            int64:mid = lo + step;
-            int64:hi = lo + (step * 2i64);
-            if (hi > pn) { hi = pn; }
-            List<HdrPair>:tmp = raw list_init::<HdrPair>((hi - lo) + 1i64);
-            int64:a = lo;
-            int64:b = mid;
-            while (a < mid || b < hi) decreases (mid - a) + (hi - b) {
-                bool:take_a = (a < mid);
-                if (take_a && b < hi && pairs[b].pc < pairs[a].pc) { take_a = false; }
-                if (take_a) { drop list_push(@tmp, pairs[a]); a = a + 1i64; }
-                else        { drop list_push(@tmp, pairs[b]); b = b + 1i64; }
-            }
-            for (int64:k in 0i64...tmp.count) { pairs[lo + k] = tmp[k]; }
-            lo = hi;
-        }
-        step = step * 2i64;
-    }
-
-    // Deduplicate identical PCs, warning NPKLD-EHF-004 and keeping first (doc 03 §5.1).
-    List<HdrPair>:uniq = raw list_init::<HdrPair>(pn + 1i64);
-    for (int64:i in 0i64...pn) {
-        if (uniq.count > 0i64 && uniq[uniq.count - 1i64].pc == pairs[i].pc) {
-            discard(raw diag_simple(s, EHF_DUP_FDE, "duplicate FDE PC in .eh_frame_hdr"));
+    // One entry for an address, that of the first FDE (doc 03 §5.1).
+    drop sort_items(@table);
+    List<SortItem>:uniq = raw list_init::<SortItem>(table.count + 1i64);
+    for (int64:i in 0i64...table.count) {
+        if (uniq.count > 0i64 && uniq[uniq.count - 1i64].key == table[i].key) {
+            string:what = string_concat("two FDEs for the address ", raw hex_text(table[i].key));
+            discard(raw diag_simple(s, EHF_DUP_FDE, what));
             continue;
         }
-        drop list_push(@uniq, pairs[i]);
+        drop list_push(@uniq, table[i]);
     }
 
     int64:hb = hdr_os.file_off =>! int64;
@@ -290,8 +206,8 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
 
     int64:tpos = hb + 12i64;
     for (int64:i in 0i64...uniq.count) {
-        uint64:pc_rel = uniq[i].pc -% hdr_os.vaddr;
-        uint64:fde_rel = uniq[i].fde_va -% hdr_os.vaddr;
+        uint64:pc_rel = uniq[i].key -% hdr_os.vaddr;
+        uint64:fde_rel = (uniq[i].val =>! uint64) -% hdr_os.vaddr;
         if (!(raw fits_i32s(pc_rel)) || !(raw fits_i32s(fde_rel))) {
             discard(raw diag_simple(s, EHF_OVERFLOW, ".eh_frame_hdr table entry overflows sdata4"));
             pass false;
@@ -300,5 +216,5 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         drop patch_u32(img, tpos + 4i64, (fde_rel & 0FFFFFFFFhexu64) =>! uint32);
         tpos = tpos + 8i64;
     }
-    pass true;
+    pass ok;
 };

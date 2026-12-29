@@ -46,6 +46,10 @@ pub func:classify_input_section = string(Session->:s, InputSec:sec, int64->:out_
     }
     // Keep custom C-identifier section names intact for __start_NAME / __stop_NAME.
     string:raw_nm = raw str_text(s, sec.name);
+    if (sec.shndx == 0i64) { // a common symbol
+        (<-out_load) = 3i64;
+        pass ".bss";
+    }
     if (raw is_c_ident(raw_nm)) {
         if ((fl & SHF_EXECINSTR) != 0u64) { (<-out_load) = 1i64; }
         else if ((fl & SHF_WRITE) != 0u64) { (<-out_load) = 3i64; }

@@ -1,9 +1,13 @@
-// --version-script and --dynamic-list parser + glob matcher (plan doc 01
-// section 4 & doc 05 WP-13).
+// --version-script and --dynamic-list files, and what their names and patterns
+// match (plan doc 01 section 4 & doc 05 WP-13).
 //
-// Supports `{ global: ...; local: ...; };` and `NAME { ... } PARENT;`,
-// wildcards `*`, `?`, and `[...]`, refuses `extern "C++"` by name.
-// Precedence: exact name > later pattern > earlier pattern > `*`.
+//   { global: ...; local: ...; };        an anonymous version
+//   NAME { ... } PARENT;                 a named one
+//   { name; pattern; };                  a dynamic list
+//
+// Patterns have `*`, `?` and `[...]`; in quotes a name stands for itself. An exact
+// name wins over a pattern, a later pattern over an earlier one, and `*` loses
+// to all. extern "C" changes nothing, extern "C++" is refused.
 
 mod:version_script;
 
@@ -14,6 +18,12 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
 
+struct:VerLex = {
+    int64:pos;
+    bool:ok;             // false after an unclosed comment or string
+    bool:quoted;         // the last word stood in quotes
+};
+
 func:is_space = bool(uint8:c) pure never fails {
     pass c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8;
 };
@@ -22,61 +32,54 @@ func:is_punct = bool(uint8:c) pure never fails {
     pass c == 123u8 || c == 125u8 || c == 59u8 || c == 58u8; // { } ; :
 };
 
-// Advance past whitespace and /* ... */ or # comments.
-func:skip_ws = int64(string:src, int64:pos, bool->:ok) never fails {
-    int64:i = pos;
-    int64:n = src.len;
-    while (i < n) decreases n - i {
-        uint8:c = src.ptr[i];
-        if (raw is_space(c)) { i = i + 1i64; continue; }
-        if (c == 35u8) { // '#' line comment
-            while (i < n && src.ptr[i] != 10u8) decreases n - i { i = i + 1i64; }
-            continue;
-        }
-        if (c == 47u8 && (i + 1i64) < n && src.ptr[i + 1i64] == 42u8) {
-            i = i + 2i64;
-            bool:closed = false;
-            while ((i + 1i64) < n) decreases n - i {
-                if (src.ptr[i] == 42u8 && src.ptr[i + 1i64] == 47u8) {
-                    i = i + 2i64;
-                    closed = true;
-                    break;
-                }
-                i = i + 1i64;
-            }
-            if (!closed) { (<-ok) = false; pass i; }
-            continue;
-        }
-        break;
-    }
-    (<-ok) = true;
-    pass i;
+func:at_comment = bool(string:src, int64:i) never fails {
+    pass (i + 1i64) < src.len && src.ptr[i] == 47u8 && src.ptr[i + 1i64] == 42u8;
 };
 
-// Read next token from version script.
-func:next_tok = string(string:src, int64->:pos, bool->:ok) never fails {
-    int64:i = raw skip_ws(src, <-pos, ok);
-    if (!(<-ok)) { (<-pos) = i; pass ""; }
-    if (i >= src.len) { (<-pos) = i; pass ""; }
-    uint8:c = src.ptr[i];
-    if (raw is_punct(c)) {
-        (<-pos) = i + 1i64;
-        pass raw str_slice_safe(src, i, i + 1i64);
+// Go past blanks, # lines, and comments.
+func:skip_blank = NIL(string:src, VerLex->:lx) never fails {
+    int64:n = src.len;
+    while (lx.pos < n) decreases n - lx.pos {
+        uint8:c = src.ptr[lx.pos];
+        if (raw is_space(c)) { lx.pos = lx.pos + 1i64; continue; }
+        if (c == 35u8) {
+            while (lx.pos < n && src.ptr[lx.pos] != 10u8) decreases n - lx.pos { lx.pos = lx.pos + 1i64; }
+            continue;
+        }
+        if (!(raw at_comment(src, lx.pos))) { pass NIL; }
+        int64:i = lx.pos + 2i64;
+        while ((i + 1i64) < n && !(src.ptr[i] == 42u8 && src.ptr[i + 1i64] == 47u8)) decreases n - i { i = i + 1i64; }
+        if ((i + 1i64) >= n) { lx.ok = false; lx.pos = n; pass NIL; }
+        lx.pos = i + 2i64;
     }
-    if (c == 34u8) { // quoted string
-        int64:start = i + 1i64;
-        i = start;
+    pass NIL;
+};
+
+// The next word or punctuation mark, "" at the end.
+func:next_word = string(string:src, VerLex->:lx) never fails {
+    drop skip_blank(src, lx);
+    lx.quoted = false;
+    if (!lx.ok || lx.pos >= src.len) { pass ""; }
+    int64:start = lx.pos;
+    if (raw is_punct(src.ptr[start])) {
+        lx.pos = start + 1i64;
+        pass raw str_slice_safe(src, start, start + 1i64);
+    }
+    int64:i = start;
+    if (src.ptr[start] == 34u8) {
+        i = i + 1i64;
         while (i < src.len && src.ptr[i] != 34u8) decreases src.len - i { i = i + 1i64; }
-        if (i >= src.len) { (<-ok) = false; (<-pos) = i; pass ""; }
-        (<-pos) = i + 1i64;
-        pass raw str_slice_safe(src, start, i);
+        lx.ok = i < src.len;
+        lx.pos = i + 1i64;
+        lx.quoted = true;
+        pass raw str_slice_safe(src, start + 1i64, i);
     }
-    int64:start = i;
-    while (i < src.len && !(raw is_space(src.ptr[i])) && !(raw is_punct(src.ptr[i]))) decreases src.len - i {
-        if (src.ptr[i] == 47u8 && (i + 1i64) < src.len && src.ptr[i + 1i64] == 42u8) { break; }
+    while (i < src.len) decreases src.len - i {
+        uint8:c = src.ptr[i];
+        if (raw is_space(c) || raw is_punct(c) || raw at_comment(src, i)) { break; }
         i = i + 1i64;
     }
-    (<-pos) = i;
+    lx.pos = i;
     pass raw str_slice_safe(src, start, i);
 };
 
@@ -86,6 +89,14 @@ func:pattern_is_exact = bool(string:pat) pure never fails {
         if (c == 42u8 || c == 63u8 || c == 91u8) { pass false; } // * ? [
     }
     pass true;
+};
+
+pub func:name_rule = VerRule(Session->:s, string:pattern, bool:quoted, bool:is_local, int64:node) never fails {
+    pass VerRule{
+        pattern: raw intern_str(s, pattern), is_local: is_local,
+        is_exact: quoted || (raw pattern_is_exact(pattern)),
+        is_star: !quoted && raw str_eq(pattern, "*"), node_idx: node
+    };
 };
 
 // Iterative glob matcher supporting *, ?, and [...] (with optional ! or ^ negation and a-z ranges).
@@ -155,174 +166,152 @@ pub func:glob_match = bool(string:pat, string:txt) never fails {
     pass (pi == plen && ti == tlen);
 };
 
-// Parse a version script text into Session.ver_nodes and Session.ver_rules.
-pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_path) never fails {
-    Place:fp = Place{ file: raw intern_str(s, file_path), member: NO_STR, section: NO_STR,
-                      offset: 0i64 - 1i64, symbol: NO_STR };
-    int64:pos = 0i64;
-    bool:ok = true;
-    int64:guard = src.len + 4i64;
-    while (guard > 0i64) decreases guard {
-        guard = guard - 1i64;
-        string:t = raw next_tok(src, @pos, @ok);
-        if (!ok) {
-            discard(raw diag_record(s, SCR_VER_SYNTAX, "unterminated comment or string", fp));
-            pass false;
-        }
-        if (t.len == 0i64) { break; }
+func:bad_script = bool(Session->:s, Place:at, string:why) never fails {
+    discard(raw diag_record(s, SCR_VER_SYNTAX, why, at));
+    pass false;
+};
 
-        StrId:node_name = NO_STR;
-        if (!(raw str_eq(t, "{"))) {
-            node_name = raw intern_str(s, t);
-            string:open = raw next_tok(src, @pos, @ok);
-            if (!ok || !(raw str_eq(open, "{"))) {
-                discard(raw diag_record(s, SCR_VER_SYNTAX, string_concat("expected '{' after ", t), fp));
+func:expect = bool(Session->:s, string:src, VerLex->:lx, Place:at, string:mark, string:context) never fails {
+    if ((raw str_eq(raw next_word(src, lx), mark)) && !lx.quoted) { pass true; }
+    string:why = string_concat("expected '", string_concat(mark, string_concat("' ", context)));
+    pass raw bad_script(s, at, why);
+};
+
+// Read names and patterns up to the '}' that closes the block, whose '{' has been
+// read. `labels` allows global: and local:.
+func:read_block = bool(Session->:s, string:src, VerLex->:lx, Place:at, bool:labels, int64:node,
+                       List<VerRule>->:rules) never fails {
+    bool:is_local = false;
+    bool:in_extern = false;
+    while (lx.pos < src.len) unbounded {
+        string:w = raw next_word(src, lx);
+        bool:quoted = lx.quoted;
+        if (!lx.ok || (w.len == 0i64 && !quoted)) { break; }
+        if (!quoted && raw str_eq(w, ";")) { continue; }
+        if (!quoted && raw str_eq(w, "}")) {
+            if (!in_extern) { pass true; }
+            in_extern = false;
+            continue;
+        }
+        if (!quoted && raw str_eq(w, "extern")) {
+            string:lang = raw next_word(src, lx);
+            if (raw str_eq(lang, "C++")) {
+                discard(raw diag_record(s, SCR_VER_CPP, "extern \"C++\"", at));
                 pass false;
             }
-        }
-
-        int64:node_idx = s.ver_nodes.count;
-        int64:first_rule = s.ver_rules.count;
-        bool:cur_local = false;
-
-        int64:inner_guard = src.len + 4i64;
-        bool:closed = false;
-        while (inner_guard > 0i64) decreases inner_guard {
-            inner_guard = inner_guard - 1i64;
-            string:w = raw next_tok(src, @pos, @ok);
-            if (!ok || w.len == 0i64) {
-                discard(raw diag_record(s, SCR_VER_SYNTAX, "unterminated version block", fp));
-                pass false;
+            if (!(raw str_eq(lang, "C"))) {
+                pass raw bad_script(s, at, string_concat("unknown language: extern ", lang));
             }
-            if (raw str_eq(w, "}")) { closed = true; break; }
-            if (raw str_eq(w, ";")) { continue; }
-            if (raw str_eq(w, "extern")) {
-                string:lang = raw next_tok(src, @pos, @ok);
-                if (raw str_eq(lang, "C++")) {
-                    discard(raw diag_record(s, SCR_VER_CPP, "extern \"C++\"", fp));
-                    pass false;
+            if (!(raw expect(s, src, lx, at, "{", "after extern \"C\""))) { pass false; }
+            in_extern = true;
+            continue;
+        }
+        if (labels && !quoted) {
+            int64:back = lx.pos;
+            if (raw str_eq(raw next_word(src, lx), ":")) {
+                is_local = raw str_eq(w, "local");
+                if (!is_local && !(raw str_eq(w, "global"))) {
+                    pass raw bad_script(s, at, string_concat("unknown visibility label: ", w));
                 }
-                discard(raw diag_record(s, SCR_VER_SYNTAX, string_concat("unsupported extern ", lang), fp));
-                pass false;
+                continue;
             }
-            // Peek for global: or local:
-            int64:save_pos = pos;
-            string:nxt = raw next_tok(src, @pos, @ok);
-            if (raw str_eq(nxt, ":")) {
-                if (raw str_eq(w, "global")) { cur_local = false; continue; }
-                if (raw str_eq(w, "local")) { cur_local = true; continue; }
-                discard(raw diag_record(s, SCR_VER_SYNTAX, string_concat("unknown visibility label: ", w), fp));
-                pass false;
-            }
-            pos = save_pos;
-            StrId:pat_id = raw intern_str(s, w);
-            drop list_push(@s.ver_rules, VerRule{
-                pattern: pat_id,
-                is_local: cur_local,
-                is_exact: raw pattern_is_exact(w),
-                is_star: raw str_eq(w, "*"),
-                node_idx: node_idx
-            });
-            string:semi = raw next_tok(src, @pos, @ok);
-            if (!ok || !(raw str_eq(semi, ";"))) {
-                discard(raw diag_record(s, SCR_VER_SYNTAX, string_concat("expected ';' after ", w), fp));
-                pass false;
-            }
+            lx.pos = back;
         }
-        if (!closed) {
-            discard(raw diag_record(s, SCR_VER_SYNTAX, "missing '}'", fp));
-            pass false;
-        }
+        drop list_push(rules, raw name_rule(s, w, quoted, is_local, node));
+        if (!(raw expect(s, src, lx, at, ";", string_concat("after ", w)))) { pass false; }
+    }
+    pass raw bad_script(s, at, "unterminated version block");
+};
 
-        // Optional parent version name followed by ';'
-        StrId:parent = NO_STR;
-        string:after = raw next_tok(src, @pos, @ok);
-        if (!ok) {
-            discard(raw diag_record(s, SCR_VER_SYNTAX, "expected ';' after '}'", fp));
-            pass false;
+func:script_place = Place(Session->:s, string:path) never fails {
+    Place:at = raw no_place();
+    at.file = raw intern_str(s, path);
+    pass at;
+};
+
+// Parse a version script into Session.ver_nodes and Session.ver_rules.
+pub func:parse_version_script_text = bool(Session->:s, string:src, string:file_path) never fails {
+    Place:at = raw script_place(s, file_path);
+    VerLex:lx = VerLex{ pos: 0i64, ok: true, quoted: false };
+    while (true) unbounded { // every round reads a version or ends
+        string:w = raw next_word(src, @lx);
+        if (!lx.ok) { pass raw bad_script(s, at, "unterminated comment or string"); }
+        if (w.len == 0i64) { pass true; }
+        StrId:name = NO_STR;
+        if (!(raw str_eq(w, "{"))) {
+            name = raw intern_str(s, w);
+            if (!(raw expect(s, src, @lx, at, "{", string_concat("after ", w)))) { pass false; }
         }
+        int64:node = s.ver_nodes.count;
+        int64:first_rule = s.ver_rules.count;
+        List<VerRule>:rules = raw list_init::<VerRule>(16i64);
+        if (!(raw read_block(s, src, @lx, at, true, node, @rules))) { pass false; }
+        for (int64:i in 0i64...rules.count) { drop list_push(@s.ver_rules, rules[i]); }
+
+        StrId:parent = NO_STR;
+        string:after = raw next_word(src, @lx);
         if (!(raw str_eq(after, ";"))) {
+            if (after.len == 0i64) { pass raw bad_script(s, at, "expected ';' after '}'"); }
             parent = raw intern_str(s, after);
-            string:semi2 = raw next_tok(src, @pos, @ok);
-            if (!ok || !(raw str_eq(semi2, ";"))) {
-                discard(raw diag_record(s, SCR_VER_SYNTAX, "expected ';' after parent version", fp));
-                pass false;
-            }
+            bool:known = false;
+            for (int64:i in 0i64...node) { known = known || s.ver_nodes[i].name.i == parent.i; }
+            if (!known) { pass raw bad_script(s, at, string_concat("unknown parent version ", after)); }
+            if (!(raw expect(s, src, @lx, at, ";", "after the parent version"))) { pass false; }
         }
         drop list_push(@s.ver_nodes, VerNode{
-            idx: node_idx,
-            name: node_name,
-            parent: parent,
-            first_rule: first_rule,
-            rule_count: s.ver_rules.count - first_rule,
-            out_ndx: 0u16
+            idx: node, name: name, parent: parent, first_rule: first_rule,
+            rule_count: s.ver_rules.count - first_rule, out_ndx: 0u16, name_off: 0u32
         });
     }
     pass true;
 };
 
-// Parse a --dynamic-list file: `{ sym1; sym2; ...; };`.
+// Parse a dynamic list, `{ name; pattern; };`, into Session.export_rules.
 pub func:parse_dynamic_list_text = bool(Session->:s, string:src, string:file_path) never fails {
-    Place:fp = Place{ file: raw intern_str(s, file_path), member: NO_STR, section: NO_STR,
-                      offset: 0i64 - 1i64, symbol: NO_STR };
-    int64:pos = 0i64;
-    bool:ok = true;
-    string:open = raw next_tok(src, @pos, @ok);
-    if (!ok || !(raw str_eq(open, "{"))) {
-        discard(raw diag_record(s, SCR_VER_SYNTAX, "dynamic list must start with '{'", fp));
-        pass false;
-    }
-    int64:guard = src.len + 4i64;
-    while (guard > 0i64) decreases guard {
-        guard = guard - 1i64;
-        string:w = raw next_tok(src, @pos, @ok);
-        if (!ok || w.len == 0i64) {
-            discard(raw diag_record(s, SCR_VER_SYNTAX, "unterminated dynamic list", fp));
-            pass false;
-        }
-        if (raw str_eq(w, "}")) { break; }
-        if (raw str_eq(w, ";")) { continue; }
-        drop list_push(@s.dyn_list_syms, raw intern_str(s, w));
-        string:semi = raw next_tok(src, @pos, @ok);
-        if (!ok || !(raw str_eq(semi, ";"))) {
-            discard(raw diag_record(s, SCR_VER_SYNTAX, string_concat("expected ';' after ", w), fp));
-            pass false;
-        }
+    Place:at = raw script_place(s, file_path);
+    VerLex:lx = VerLex{ pos: 0i64, ok: true, quoted: false };
+    while (true) unbounded { // every round reads a list or ends
+        string:w = raw next_word(src, @lx);
+        if (!lx.ok) { pass raw bad_script(s, at, "unterminated comment or string"); }
+        if (w.len == 0i64) { pass true; }
+        if (!(raw str_eq(w, "{"))) { pass raw bad_script(s, at, "a dynamic list must start with '{'"); }
+        List<VerRule>:rules = raw list_init::<VerRule>(16i64);
+        if (!(raw read_block(s, src, @lx, at, false, 0i64 - 1i64, @rules))) { pass false; }
+        for (int64:i in 0i64...rules.count) { drop list_push(@s.export_rules, rules[i]); }
+        if (!(raw expect(s, src, @lx, at, ";", "after '}'"))) { pass false; }
     }
     pass true;
 };
 
-#[derive(Copy)]
-pub struct:VerMatch = {
-    bool:matched;
-    bool:is_local;
-    int64:node_idx;
+// --- matching ----------------------------------------------------------------
+
+pub func:rule_matches = bool(Session->:s, VerRule:r, string:name) never fails {
+    if (r.is_star) { pass true; }
+    if (r.is_exact) { pass raw str_eq_lit(s, r.pattern, name); }
+    pass raw glob_match(raw str_text(s, r.pattern), name);
 };
 
-// Evaluate version script precedence for `sym_name` (doc 01 section 4):
-// exact name wins over pattern; later pattern wins over earlier; `*` loses to all.
-pub func:version_script_match = VerMatch(Session->:s, string:sym_name) never fails {
-    // 1. Exact match (last exact wins if repeated).
-    int64:best_exact = 0i64 - 1i64;
-    int64:best_pat = 0i64 - 1i64;
-    int64:best_star = 0i64 - 1i64;
-    for (int64:i in 0i64...s.ver_rules.count) {
+// The rule of the version script for a name (doc 01 section 4), or -1. `exact` is
+// the last rule that has just this name, if any.
+pub func:version_rule = int64(Session->:s, int64:exact, string:name) never fails {
+    if (exact >= 0i64) { pass exact; }
+    int64:star = 0i64 - 1i64;
+    int64:i = s.ver_rules.count;
+    while (i > 0i64) decreases i {
+        i = i - 1i64;
         VerRule:r = s.ver_rules[i];
-        if (r.is_star) {
-            best_star = i;
-        } else if (r.is_exact) {
-            if (raw str_eq_lit(s, r.pattern, sym_name)) { best_exact = i; }
-        } else {
-            string:pat = raw str_text(s, r.pattern);
-            if (raw glob_match(pat, sym_name)) { best_pat = i; }
-        }
+        if (r.is_star) { if (star < 0i64) { star = i; } }
+        else if (!r.is_exact && raw glob_match(raw str_text(s, r.pattern), name)) { pass i; }
     }
-    int64:pick_i = best_exact;
-    if (pick_i < 0i64) { pick_i = best_pat; }
-    if (pick_i < 0i64) { pick_i = best_star; }
-    if (pick_i < 0i64) {
-        pass VerMatch{ matched: false, is_local: false, node_idx: 0i64 - 1i64 };
+    pass star;
+};
+
+// For every interned string the last rule that has just this name, or -1.
+pub func:exact_version_rules = List<int64>(Session->:s) never fails {
+    List<int64>:exact = raw list_init::<int64>(s.strings.count);
+    for (int64:i in 0i64...s.strings.count) { drop list_push(@exact, 0i64 - 1i64); }
+    for (int64:i in 0i64...s.ver_rules.count) {
+        if (s.ver_rules[i].is_exact) { exact[s.ver_rules[i].pattern.i] = i; }
     }
-    VerRule:win = s.ver_rules[pick_i];
-    pass VerMatch{ matched: true, is_local: win.is_local, node_idx: win.node_idx };
+    pass move(exact);
 };

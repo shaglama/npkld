@@ -1,0 +1,105 @@
+// The relocations left to the loader: .rela.dyn, .rela.plt & .rela.iplt (plan
+// doc 03 section 2.4).
+
+mod:dyn_relocs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../reloc/addresses.npk".*;
+use "../io/cursor.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+
+func:target_vaddr = uint64(Session->:s, DynReloc->:dr) never fails {
+    pick (dr.area) {
+        (DynArea.InSection)   { pass raw input_vaddr(s, dr.in_sec, dr.offset); },
+        (DynArea.InGot)       { pass (raw out_vaddr(s, s.dyn_tbls.sec_got)) + dr.offset; },
+        (DynArea.InGotPlt)    { pass (raw out_vaddr(s, s.dyn_tbls.sec_got_plt)) + dr.offset; },
+        (DynArea.InCopyBss)   { pass (raw out_vaddr(s, s.dyn_tbls.sec_bss)) + s.dyn_tbls.copy_bss_base + dr.offset; },
+        (DynArea.InCopyRelro) { pass (raw out_vaddr(s, s.dyn_tbls.sec_bss_relro)) + dr.offset; }
+    }
+};
+
+// True if the loader looks the symbol up. A thread-local variable of this
+// module needs no name for that.
+func:names_symbol = bool(Session->:s, DynReloc->:dr) never fails {
+    if (dr.sym.i <= 0i64 || dr.r_type == R_X86_64_RELATIVE || dr.r_type == R_X86_64_IRELATIVE) { pass false; }
+    if (dr.r_type == R_X86_64_TPOFF64) { pass raw sym_is_dynamic(@s.symbols[dr.sym.i - 1i64]); }
+    pass true;
+};
+
+func:addend_of = uint64(Session->:s, uint8[]:img, DynReloc->:dr) never fails {
+    if (dr.r_type == R_X86_64_RELATIVE) {
+        if (dr.area != DynArea.InSection) { pass raw sym_address(s, dr.sym); }
+        // The linked address is in the section already.
+        InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+        uint64:at = s.out_secs[sec.out_sec.i - 1i64].file_off + sec.out_offset + dr.offset;
+        pass raw load_u64(img, at =>! int64);
+    }
+    if (dr.r_type == R_X86_64_IRELATIVE) { pass s.symbols[dr.sym.i - 1i64].final_vaddr; }
+    if (dr.r_type == R_X86_64_TPOFF64 && !(raw names_symbol(s, dr))) {
+        pass s.symbols[dr.sym.i - 1i64].final_vaddr -% s.dyn_tbls.tls_vaddr;
+    }
+    pass dr.addend =>! uint64;
+};
+
+// The order of .rela.dyn. RELATIVE entries come first, for DT_RELACOUNT. Those
+// that make the loader call a resolver come last, since the resolver may use
+// any of the others.
+func:order_class = uint64(Session->:s, DynReloc->:dr) never fails {
+    if (dr.r_type == R_X86_64_RELATIVE) { pass 0u64; }
+    if (dr.r_type == R_X86_64_IRELATIVE) { pass 3u64; }
+    if (dr.sym.i > 0i64) {
+        Symbol->:g = @s.symbols[dr.sym.i - 1i64];
+        if (g.def_type == STT_GNU_IFUNC && g.def != DefKind.None && g.def != DefKind.SharedDef) { pass 2u64; }
+    }
+    pass 1u64;
+};
+
+func:emit_entry = NIL(Session->:s, uint8[]:img, int64:dst, DynReloc->:dr) never fails {
+    uint32:sym = 0u32;
+    if (raw names_symbol(s, dr)) { sym = s.symbols[dr.sym.i - 1i64].dynsym_idx =>! uint32; }
+    drop patch_u64(img, dst, raw target_vaddr(s, dr));
+    drop patch_u64(img, dst + 8i64, raw elf64_r_info(sym, dr.r_type));
+    drop patch_u64(img, dst + 16i64, raw addend_of(s, img, dr));
+    pass NIL;
+};
+
+func:table_pos = int64(Session->:s, OutSecId:os) never fails {
+    if (os.i <= 0i64) { pass 0i64; }
+    pass s.out_secs[os.i - 1i64].file_off =>! int64;
+};
+
+// Write the tables. The relocations of the sections must have been applied.
+pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
+    List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.count + 1i64);
+    int64:plt_pos = raw table_pos(s, s.dyn_tbls.sec_rela_plt);
+    int64:iplt_pos = raw table_pos(s, s.dyn_tbls.sec_rela_iplt);
+    for (int64:i in 0i64...s.dyn_relocs.count) {
+        DynReloc->:dr = @s.dyn_relocs[i];
+        pick (dr.table) {
+            (DynTable.RelaDyn)  { drop list_push(@order, SortItem{ key: raw target_vaddr(s, dr), val: i }); },
+            // Entry n of .rela.plt is what stub n names.
+            (DynTable.RelaPlt)  { drop emit_entry(s, img, plt_pos, dr); plt_pos = plt_pos + 24i64; },
+            (DynTable.RelaIplt) { drop emit_entry(s, img, iplt_pos, dr); iplt_pos = iplt_pos + 24i64; }
+        }
+    }
+    // By class, symbol and address: the loader finds a symbol it has just looked
+    // up again at once.
+    drop sort_items(@order);
+    for (int64:i in 0i64...order.count) {
+        DynReloc->:dr = @s.dyn_relocs[order[i].val];
+        uint64:sym = 0u64;
+        if (raw names_symbol(s, dr)) { sym = s.symbols[dr.sym.i - 1i64].dynsym_idx =>! uint64; }
+        order[i].key = ((raw order_class(s, dr)) << 32u64) | sym;
+    }
+    drop sort_items(@order);
+    int64:pos = raw table_pos(s, s.dyn_tbls.sec_rela_dyn);
+    for (int64:i in 0i64...order.count) {
+        drop emit_entry(s, img, pos + (i * 24i64), @s.dyn_relocs[order[i].val]);
+    }
+    pass NIL;
+};

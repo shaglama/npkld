@@ -55,7 +55,7 @@ func:add_entry = StrId(Session->:s, int64:slot, uint64:h, int64:len) never fails
     int64:off = s.str_map.used;
     if (!(raw region_grow(@s.str_map, len))) { !!! HeapOom; }
     int64:id = s.strings.count;
-    drop list_push(@s.strings, StrEntry{ off: off, len: len, hash: h });
+    drop list_push(@s.strings, StrEntry{ off: off, len: len, hash: h, sym: NO_SYM, group: NO_GROUP, cand: 0i64 - 1i64 });
     s.str_ht[slot] = id;
     pass StrId{ i: id };
 };

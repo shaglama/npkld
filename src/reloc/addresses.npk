@@ -1,0 +1,241 @@
+// Final addresses of whatever relocations refer to (plan doc 02 sections 1.5,
+// 2 & 3, doc 03 section 5.1).
+//
+// Used once layout is fixed, by everything that writes an address: section
+// contents, the GOT, .eh_frame, dynamic relocations, and the symbol tables.
+
+mod:addresses;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/str_merge.npk".*;
+use "../input/eh_split.npk".*;
+
+// Address of an output section, or 0 without one.
+pub func:out_vaddr = uint64(Session->:s, OutSecId:os) never fails {
+    if (os.i <= 0i64) { pass 0u64; }
+    pass s.out_secs[os.i - 1i64].vaddr;
+};
+
+// The value of _GLOBAL_OFFSET_TABLE_: the start of .got.plt, or of .got without one.
+pub func:got_base_vaddr = uint64(Session->:s) never fails {
+    if (s.dyn_tbls.sec_got_plt.i > 0i64) { pass raw out_vaddr(s, s.dyn_tbls.sec_got_plt); }
+    pass raw out_vaddr(s, s.dyn_tbls.sec_got);
+};
+
+pub func:got_slot_vaddr = uint64(Session->:s, GotSlotId:id) never fails {
+    if (id.i <= 0i64) { pass 0u64; }
+    pass (raw out_vaddr(s, s.dyn_tbls.sec_got)) + s.got_slots[id.i - 1i64].offset;
+};
+
+pub func:plt_entry_vaddr = uint64(Session->:s, PltSlotId:id) never fails {
+    if (id.i <= 0i64) { pass 0u64; }
+    PltSlot->:ps = @s.plt_slots[id.i - 1i64];
+    OutSecId:os = s.dyn_tbls.sec_plt;
+    if (ps.is_ifunc) { os = s.dyn_tbls.sec_iplt; }
+    else if (ps.is_plt_got) { os = s.dyn_tbls.sec_plt_got; }
+    pass (raw out_vaddr(s, os)) + ps.plt_off;
+};
+
+// The address every reference to a symbol uses. For an IFUNC of this image, and
+// for a library function whose address the program had to fix, that's its stub.
+pub func:sym_address = uint64(Session->:s, SymId:id) never fails {
+    if (id.i <= 0i64) { pass 0u64; }
+    Symbol->:g = @s.symbols[id.i - 1i64];
+    if (g.plt_slot.i > 0i64 && (g.canonical_plt || (raw sym_is_local_ifunc(g)))) {
+        pass raw plt_entry_vaddr(s, g.plt_slot);
+    }
+    pass g.final_vaddr;
+};
+
+// The last of the CIEs (or FDEs) that begins at or before offset `off` of `sec`,
+// or -1. Both lists are in order of section and offset.
+func:eh_record_at = int64(Session->:s, bool:fdes, SecId:sec, uint64:off) never fails {
+    int64:lo = 0i64;
+    int64:hi = is (fdes) : s.eh_fdes.count : s.eh_cies.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        SecId:msec = is (fdes) : s.eh_fdes[mid].sec : s.eh_cies[mid].sec;
+        uint64:moff = is (fdes) : s.eh_fdes[mid].offset : s.eh_cies[mid].offset;
+        if (msec.i < sec.i || (msec.i == sec.i && moff <= off)) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    if (lo == 0i64) { pass 0i64 - 1i64; }
+    SecId:found = is (fdes) : s.eh_fdes[lo - 1i64].sec : s.eh_cies[lo - 1i64].sec;
+    if (found.i != sec.i) { pass 0i64 - 1i64; }
+    pass lo - 1i64;
+};
+
+// Where offset `off` of an input .eh_frame went. Its records moved one by one
+// (doc 03 section 5.1), so an address in one keeps its distance to the record's
+// start. crtbeginT.o takes the start of all of them from an empty section, and
+// crtend.o their end from a terminator.
+func:eh_frame_vaddr = uint64(Session->:s, SecId:sec, uint64:off) never fails {
+    uint64:start = raw out_vaddr(s, s.dyn_tbls.sec_eh_frame);
+    int64:c = raw eh_record_at(s, false, sec, off);
+    if (c >= 0i64) {
+        EhCie->:cie = @s.eh_cies[c];
+        if (off < (cie.offset + cie.length)) {
+            if (!cie.live) { pass start; }
+            pass start + s.eh_cies[cie.canon_cie].out_offset + (off - cie.offset);
+        }
+    }
+    int64:f = raw eh_record_at(s, true, sec, off);
+    if (f >= 0i64) {
+        EhFde->:fde = @s.eh_fdes[f];
+        if (off < (fde.offset + fde.length)) {
+            if (!fde.live) { pass start; }
+            pass start + fde.out_offset + (off - fde.offset);
+        }
+    }
+    if (s.input_secs[sec.i - 1i64].sh_size == 0u64) { pass start; }
+    pass start + s.dyn_tbls.eh_frame_size - 4u64;
+};
+
+// Address of offset `off` in an input section that the output has.
+pub func:input_vaddr = uint64(Session->:s, SecId:id, uint64:off) never fails {
+    if (id.i <= 0i64) { pass off; }
+    InputSec->:sec = @s.input_secs[id.i - 1i64];
+    if (sec.merged) {
+        uint64:at = 0u64;
+        if (raw resolve_merged_addr(s, id, off, @at)) { pass at; }
+        pass 0u64;
+    }
+    if (sec.out_sec.i > 0i64) {
+        pass (raw out_vaddr(s, sec.out_sec)) +% sec.out_offset +% off;
+    }
+    if (s.dyn_tbls.sec_eh_frame.i > 0i64 && (raw is_eh_frame(s, sec))) {
+        pass raw eh_frame_vaddr(s, id, off);
+    }
+    pass 0u64;
+};
+
+// What a relocation refers to (doc 02 section 2).
+#[derive(Copy)]
+pub struct:RelocValue = {
+    uint64:sym;          // S
+    uint64:add;          // A
+    uint64:size;         // Z
+    bool:undefined;
+    bool:dropped;        // the symbol's section isn't in the output
+};
+
+func:dropped_value = RelocValue() pure never fails {
+    pass RelocValue{ sym: 0u64, add: 0u64, size: 0u64, undefined: false, dropped: true };
+};
+
+pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, uint32:r_type, int64:addend) never fails {
+    uint64:add = addend =>! uint64;
+    if (isym.global_sym.i > 0i64) {
+        Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
+        if (g.def_sec.i > 0i64 && g.def != DefKind.SharedDef) {
+            if (s.input_secs[g.def_sec.i - 1i64].discarded) { pass raw dropped_value(); }
+        }
+        pass RelocValue{ sym: raw sym_address(s, isym.global_sym), add: add, size: g.def_size,
+                         undefined: g.def == DefKind.None, dropped: false };
+    }
+    if (isym.sec.i <= 0i64) {
+        uint64:abs = is (isym.shndx == SHN_ABS) : isym.value : 0u64;
+        pass RelocValue{ sym: abs, add: add, size: isym.size,
+                         undefined: isym.shndx == SHN_UNDEF, dropped: false };
+    }
+    InputSec->:sec = @s.input_secs[isym.sec.i - 1i64];
+    if (sec.discarded) { pass raw dropped_value(); }
+    if (sec.merged && isym.typ == STT_SECTION) {
+        // The section stands for the piece the addend selects (doc 01 section 1.3).
+        uint64:bias = is (raw reloc_is_pcrel(r_type)) : 4u64 : 0u64;
+        uint64:at = raw input_vaddr(s, isym.sec, isym.value +% add +% bias);
+        pass RelocValue{ sym: at -% bias, add: 0u64, size: isym.size, undefined: false, dropped: false };
+    }
+    pass RelocValue{ sym: raw input_vaddr(s, isym.sec, isym.value), add: add, size: isym.size,
+                     undefined: false, dropped: false };
+};
+
+// Offset of a thread-local address from the thread pointer (doc 02 section 4).
+pub func:tls_tpoff = uint64(Session->:s, uint64:vaddr) never fails {
+    uint64:al = s.dyn_tbls.tls_align;
+    if (!(raw is_pow2_u64(al)) || al > ALIGN_MAX) { al = 1u64; }
+    if (s.dyn_tbls.tls_memsz > ADDR_MAX) { pass 0u64; }
+    pass raw tls_tp_offset(vaddr, s.dyn_tbls.tls_vaddr, s.dyn_tbls.tls_memsz, al);
+};
+
+// --- symbol tables -----------------------------------------------------------
+
+// The value fields of a symbol in .dynsym and .symtab.
+#[derive(Copy)]
+pub struct:SymEntry = {
+    uint8:info;
+    uint32:shndx;
+    uint64:value;
+    uint64:size;
+};
+
+func:out_shndx = uint32(Session->:s, OutSecId:os) never fails {
+    if (os.i <= 0i64) { pass SHN_UNDEF; }
+    pass s.out_secs[os.i - 1i64].elf_shndx =>! uint32;
+};
+
+// The output section of a linker-made address: the one it lies in, or else the
+// last one that ends at or before it.
+func:shndx_at = uint32(Session->:s, uint64:vaddr) never fails {
+    uint32:found = SHN_ABS;
+    uint64:found_end = 0u64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        OutSec->:os = @s.out_secs[i];
+        if ((os.sh_flags & SHF_ALLOC) == 0u64 || os.vaddr > vaddr) { continue; }
+        if ((os.sh_flags & SHF_TLS) != 0u64 && os.sh_type == SHT_NOBITS) { continue; }
+        if ((vaddr - os.vaddr) < os.size) { pass os.elf_shndx =>! uint32; }
+        uint64:os_end = os.vaddr + os.size;
+        if (os_end >= found_end) {
+            found = os.elf_shndx =>! uint32;
+            found_end = os_end;
+        }
+    }
+    pass found;
+};
+
+func:def_shndx_out = uint32(Session->:s, Symbol->:g) never fails {
+    if (g.needs_copy) {
+        pass raw out_shndx(s, is (g.copy_in_relro) : s.dyn_tbls.sec_bss_relro : s.dyn_tbls.sec_bss);
+    }
+    if (g.is_synth) { pass raw shndx_at(s, g.final_vaddr); }
+    if (g.def_sec.i <= 0i64) { pass SHN_ABS; }
+    InputSec->:sec = @s.input_secs[g.def_sec.i - 1i64];
+    if (sec.out_sec.i > 0i64) { pass raw out_shndx(s, sec.out_sec); }
+    if (sec.merged) {
+        int64:frag = raw find_merge_frag(s, g.def_sec, g.def_value);
+        if (frag >= 0i64) {
+            pass raw out_shndx(s, s.merge_frags[s.merge_frags[frag].canon_idx].out_sec);
+        }
+    }
+    if (raw is_eh_frame(s, sec)) { pass raw out_shndx(s, s.dyn_tbls.sec_eh_frame); }
+    pass SHN_ABS;
+};
+
+pub func:sym_entry = SymEntry(Session->:s, Symbol->:g) never fails {
+    uint8:bind = STB_GLOBAL;
+    bool:defined = (g.def != DefKind.None && (g.def != DefKind.SharedDef || g.needs_copy));
+    if (g.is_unique) { bind = STB_GNU_UNIQUE; }
+    else if (g.def == DefKind.WeakDef || (g.needs_copy && g.lib_weak) ||
+             (!defined && !(raw ref_has_strong(g.refs)) && (raw ref_has_weak(g.refs)))) {
+        bind = STB_WEAK;
+    }
+    uint8:info = raw elf64_st_info(bind, g.def_type);
+    if (g.canonical_plt) {
+        // Defined elsewhere, but every module has to use the stub's address.
+        pass SymEntry{ info: info, shndx: SHN_UNDEF, value: raw plt_entry_vaddr(s, g.plt_slot), size: 0u64 };
+    }
+    if (!defined) { pass SymEntry{ info: info, shndx: SHN_UNDEF, value: 0u64, size: 0u64 }; }
+    if (g.plt_slot.i > 0i64 && (raw sym_is_local_ifunc(g))) {
+        // Likewise, and nobody may take the stub for the resolver.
+        pass SymEntry{ info: raw elf64_st_info(bind, STT_FUNC), shndx: raw out_shndx(s, s.dyn_tbls.sec_iplt),
+                       value: raw plt_entry_vaddr(s, g.plt_slot), size: 0u64 };
+    }
+    uint64:value = g.final_vaddr;
+    if (g.def_type == STT_TLS) { value = value -% s.dyn_tbls.tls_vaddr; }
+    pass SymEntry{ info: info, shndx: raw def_shndx_out(s, g), value: value, size: g.def_size };
+};

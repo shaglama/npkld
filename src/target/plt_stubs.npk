@@ -8,7 +8,7 @@ use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
-use "../resolve/str_merge.npk".*;
+use "../reloc/addresses.npk".*;
 use "../io/cursor.npk".*;
 
 // Emit PLT0 (16B):
@@ -134,51 +134,19 @@ pub func:emit_plt_and_got = NIL(Session->:s, uint8[]:img) never fails {
         }
     }
 
-    // 4. Initialize static/non-preemptible .got slots (both global and local).
-    if (s.dyn_tbls.sec_got.i > 0i64) {
-        bool:is_pic = raw link_mode_is_pic(s.opts.mode);
-        for (int64:i in 0i64...s.got_slots.count) {
-            GotSlot:gs = s.got_slots[i];
-            int64:dst = got_foff + (gs.offset =>! int64);
-            if (gs.sym.i <= 0i64) {
-                uint64:lva = gs.local_off;
-                if (gs.local_sec.i > 0i64) {
-                    InputSec:ls = s.input_secs[gs.local_sec.i - 1i64];
-                    if (ls.merged) {
-                        uint64:mv = 0u64;
-                        if (raw resolve_merged_addr(s, gs.local_sec, gs.local_off, @mv)) { lva = mv; }
-                    } else if (ls.out_sec.i > 0i64) {
-                        lva = s.out_secs[ls.out_sec.i - 1i64].vaddr + ls.out_offset + gs.local_off;
-                    }
-                }
-                if (gs.kind == GotKind.GotNormal && !is_pic) {
-                    drop patch_u64(img, dst, lva);
-                } else if (gs.kind == GotKind.GotTlsGd) {
-                    uint64:dtpoff = lva -% s.dyn_tbls.tls_vaddr;
-                    drop patch_u64(img, dst + 8i64, dtpoff);
-                }
-                continue;
-            }
-            Symbol:sym = s.symbols[gs.sym.i - 1i64];
-            if (gs.kind == GotKind.GotNormal) {
-                // Write link-time address when static or non-preemptible (RELATIVE also keeps 0 or S in place).
-                if (!sym.preemptible && sym.def != DefKind.SharedDef) {
-                    if (sym.def_type == STT_GNU_IFUNC && sym.plt_slot.i > 0i64 && s.dyn_tbls.sec_iplt.i > 0i64) {
-                        if (!is_pic) {
-                            uint64:iva = s.out_secs[s.dyn_tbls.sec_iplt.i - 1i64].vaddr + s.plt_slots[sym.plt_slot.i - 1i64].plt_off;
-                            drop patch_u64(img, dst, iva);
-                        }
-                    } else if (!is_pic || sym.def_shndx == SHN_ABS || sym.def == DefKind.None) {
-                        drop patch_u64(img, dst, sym.final_vaddr);
-                    }
-                }
-            } else if (gs.kind == GotKind.GotTlsGd) {
-                // Non-preemptible TLS GD in DSO: write static module offset into 2nd word (doc 02 §4).
-                if (!sym.preemptible && sym.def != DefKind.SharedDef) {
-                    uint64:dtpoff = sym.final_vaddr -% s.dyn_tbls.tls_vaddr;
-                    drop patch_u64(img, dst + 8i64, dtpoff);
-                }
-            }
+    // 4. .got: whatever the loader doesn't have to look up. An address that moves
+    //    with the image is here too, under its RELATIVE relocation.
+    if (s.dyn_tbls.sec_got.i <= 0i64) { pass NIL; }
+    for (int64:i in 0i64...s.got_slots.count) {
+        GotSlot:gs = s.got_slots[i];
+        if (gs.sym.i <= 0i64) { continue; }
+        Symbol->:g = @s.symbols[gs.sym.i - 1i64];
+        if (raw sym_is_dynamic(g)) { continue; }
+        int64:dst = got_foff + (gs.offset =>! int64);
+        if (gs.kind == GotKind.GotNormal) {
+            drop patch_u64(img, dst, raw sym_address(s, gs.sym));
+        } else if (gs.kind == GotKind.GotTlsGd && g.def != DefKind.None) {
+            drop patch_u64(img, dst + 8i64, g.final_vaddr -% s.dyn_tbls.tls_vaddr);
         }
     }
     pass NIL;

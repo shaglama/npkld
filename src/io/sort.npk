@@ -1,0 +1,55 @@
+// Stable sorting by a 64-bit key.
+
+mod:sort;
+
+#[derive(Copy)]
+pub struct:SortItem = {
+    uint64:key;
+    int64:val;           // whatever the caller sorts, usually an index
+};
+
+func:sort_pass = NIL(List<SortItem>->:src, List<SortItem>->:dst, uint64:shift) never fails {
+    int64[256]:at = [];
+    for (int64:i in 0i64...src.count) {
+        int64:d = (((<-src)[i].key >> shift) & 255u64) =>! int64;
+        at[d] = at[d] + 1i64;
+    }
+    int64:sum = 0i64;
+    for (int64:d in 0i64...256i64) {
+        int64:n = at[d];
+        at[d] = sum;
+        sum = sum + n;
+    }
+    for (int64:i in 0i64...src.count) {
+        SortItem:it = (<-src)[i];
+        int64:d = ((it.key >> shift) & 255u64) =>! int64;
+        (<-dst)[at[d]] = it;
+        at[d] = at[d] + 1i64;
+    }
+    pass NIL;
+};
+
+// Sort by key, smallest first. Items with equal keys keep their order, so a
+// longer key can be sorted by its low part first and by its high part next.
+//
+// One pass for every byte in which the keys differ at all.
+pub func:sort_items = NIL(List<SortItem>->:items) never fails {
+    int64:n = items.count;
+    if (n < 2i64) { pass NIL; }
+    uint64:differ = 0u64;
+    for (int64:i in 1i64...n) { differ = differ | ((<-items)[i].key ^ (<-items)[0i64].key); }
+    List<SortItem>:other = raw list_init::<SortItem>(n);
+    for (int64:i in 0i64...n) { drop list_push(@other, (<-items)[i]); }
+    bool:in_other = false;
+    for (int64:b in 0i64...8i64) {
+        uint64:shift = (b =>! uint64) * 8u64;
+        if (((differ >> shift) & 255u64) == 0u64) { continue; }
+        if (in_other) { drop sort_pass(@other, items, shift); }
+        else { drop sort_pass(items, @other, shift); }
+        in_other = !in_other;
+    }
+    if (in_other) {
+        for (int64:i in 0i64...n) { (<-items)[i] = other[i]; }
+    }
+    pass NIL;
+};

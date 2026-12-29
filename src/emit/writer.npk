@@ -22,6 +22,7 @@ use "../layout/dyn_eh.npk".*;
 use "../layout/eh_frame_hdr.npk".*;
 use "../layout/script_eval.npk".*;
 use "../reloc/apply_x64.npk".*;
+use "../reloc/addresses.npk".*;
 use "./build_id.npk".*;
 use "./map_file.npk".*;
 
@@ -168,8 +169,8 @@ func:img_append_list = uint64(Session->:s, uint64:align, List<uint8>->:bytes) ne
 };
 
 // Append kept non-alloc .debug_* sections after loaded segments and apply their relocations.
-func:append_debug_sections = NIL(Session->:s) never fails {
-    if (s.opts.strip_all) { pass NIL; }
+func:append_debug_sections = bool(Session->:s) never fails {
+    if (s.opts.strip_all) { pass true; }
     int64:first_dbg_oid = s.out_secs.count;
 
     // Group non-alloc .debug_* input sections by name.
@@ -208,7 +209,7 @@ func:append_debug_sections = NIL(Session->:s) never fails {
         s.input_secs[si] = sec;
     }
 
-    if (s.out_secs.count == first_dbg_oid) { pass NIL; }
+    if (s.out_secs.count == first_dbg_oid) { pass true; }
 
     // Allocate file space in `img` for each debug OutSec and copy bytes.
     for (int64:oi in first_dbg_oid...s.out_secs.count) {
@@ -229,8 +230,7 @@ func:append_debug_sections = NIL(Session->:s) never fails {
         drop bytes_copy(raw region_view(s.img_map), dst, s.raw_bytes, src, sz);
     }
 
-    drop apply_debug_relocs(s, raw region_view(s.img_map));
-    pass NIL;
+    pass raw apply_debug_relocs(s, raw region_view(s.img_map));
 };
 
 // Emit final output file (ELF64 or FlatBinary), patch build-id, write -Map if requested.
@@ -278,7 +278,7 @@ pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptData
     }
 
     // 5. Append preserved non-alloc .debug_* sections and apply their relocations.
-    drop append_debug_sections(s);
+    if (!(raw append_debug_sections(s))) { pass false; }
 
     // 6. Build .shstrtab, optional .symtab + .strtab, and section header table.
     List<uint8>:shstr = raw list_init::<uint8>(256i64);
@@ -303,46 +303,16 @@ pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptData
         drop emit_zeros(@symtab_bytes, 24i64); // STN_UNDEF
         for (int64:gi in 0i64...s.symbols.count) {
             Symbol:gs = s.symbols[gi];
-            if (gs.def == DefKind.None || (gs.def == DefKind.SharedDef && !gs.needs_copy)) { continue; }
+            if (gs.is_local || gs.def == DefKind.None || (gs.def == DefKind.SharedDef && !gs.needs_copy)) { continue; }
             if (gs.def_sec.i > 0i64 && !gs.needs_copy && s.input_secs[gs.def_sec.i - 1i64].discarded) { continue; }
             uint32:noff = raw append_cstr(@strtab_bytes, raw sym_base_name(s, gs.name));
-            uint8:bind = STB_GLOBAL;
-            if (gs.def == DefKind.WeakDef) { bind = STB_WEAK; }
-            uint16:shndx = 0u16;
-            uint64:st_val = gs.final_vaddr;
-            if (gs.needs_copy) {
-                if (gs.copy_in_relro && s.dyn_tbls.sec_bss_relro.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss_relro.i - 1i64].elf_shndx =>! uint16;
-                } else if (s.dyn_tbls.sec_bss.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].elf_shndx =>! uint16;
-                }
-            } else if (gs.def_shndx == SHN_ABS) {
-                shndx = SHN_ABS =>! uint16;
-            } else if (gs.def == DefKind.CommonDef) {
-                if (s.dyn_tbls.sec_bss.i > 0i64) {
-                    shndx = s.out_secs[s.dyn_tbls.sec_bss.i - 1i64].elf_shndx =>! uint16;
-                }
-            } else if (gs.def_sec.i > 0i64) {
-                InputSec:dsec = s.input_secs[gs.def_sec.i - 1i64];
-                if (dsec.merged) {
-                    int64:fi = raw find_merge_frag(s, gs.def_sec, gs.def_value);
-                    if (fi >= 0i64) {
-                        OutSecId:moid = s.merge_frags[s.merge_frags[fi].canon_idx].out_sec;
-                        if (moid.i > 0i64) { shndx = s.out_secs[moid.i - 1i64].elf_shndx =>! uint16; }
-                    }
-                } else if (dsec.out_sec.i > 0i64) {
-                    shndx = s.out_secs[dsec.out_sec.i - 1i64].elf_shndx =>! uint16;
-                }
-                if (gs.def_type == STT_TLS) { st_val = gs.final_vaddr -% s.dyn_tbls.tls_vaddr; }
-            } else if (gs.is_synth) {
-                shndx = 1u16;
-            }
+            SymEntry:e = raw sym_entry(s, @s.symbols[gi]);
             drop emit_u32(@symtab_bytes, noff);
-            drop emit_u8(@symtab_bytes, raw elf64_st_info(bind, gs.def_type));
+            drop emit_u8(@symtab_bytes, e.info);
             drop emit_u8(@symtab_bytes, gs.visibility);
-            drop emit_u16(@symtab_bytes, shndx);
-            drop emit_u64(@symtab_bytes, st_val);
-            drop emit_u64(@symtab_bytes, gs.def_size);
+            drop emit_u16(@symtab_bytes, e.shndx =>! uint16);
+            drop emit_u64(@symtab_bytes, e.value);
+            drop emit_u64(@symtab_bytes, e.size);
         }
     }
     uint32:shstr_name_off = raw append_cstr(@shstr, ".shstrtab");

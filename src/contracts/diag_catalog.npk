@@ -105,6 +105,8 @@ pub fixed int64:SYM_COPY_NO_SIZE    = SYM + 5i64;
 pub fixed int64:SYM_TLS_MISMATCH    = SYM + 6i64;
 pub fixed int64:SYM_BACKREF         = SYM + 7i64;
 pub fixed int64:SYM_REQUIRE_DEF     = SYM + 8i64;
+pub fixed int64:SYM_NO_VERSION      = SYM + 9i64;
+pub fixed int64:SYM_SHLIB_UNDEFINED = SYM + 10i64;
 
 // Relocations
 pub fixed int64:REL_UNSUPPORTED     = REL + 1i64;
@@ -115,6 +117,7 @@ pub fixed int64:REL_NEEDS_PIC       = REL + 5i64;
 pub fixed int64:REL_BAD_OFFSET      = REL + 6i64;
 pub fixed int64:REL_BAD_SYM         = REL + 7i64;
 pub fixed int64:REL_RELAX_DEFECT    = REL + 8i64;
+pub fixed int64:REL_DISCARDED       = REL + 9i64;
 
 // TLS
 pub fixed int64:TLS_BAD_MODEL       = TLS + 1i64;
@@ -193,12 +196,14 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_VER_CPP)         { pass "extern \"C++\" in version scripts is not supported"; }
     if (code == SYM_DUPLICATE)       { pass "duplicate strong symbol definition"; }
     if (code == SYM_UNDEFINED)       { pass "undefined symbol"; }
-    if (code == SYM_COPY_PROTECTED)  { pass "cannot create copy relocation for protected shared symbol"; }
+    if (code == SYM_COPY_PROTECTED)  { pass "a program cannot take over a protected symbol of a shared library"; }
     if (code == SYM_COPY_DISALLOWED) { pass "copy relocation disallowed by -z nocopyreloc"; }
     if (code == SYM_COPY_NO_SIZE)    { pass "cannot create copy relocation for zero-sized object"; }
     if (code == SYM_TLS_MISMATCH)    { pass "TLS symbol used with non-TLS relocation or vice versa"; }
     if (code == SYM_BACKREF)         { pass "backward reference to earlier archive"; }
     if (code == SYM_REQUIRE_DEF)     { pass "symbol required by --require-defined is not defined"; }
+    if (code == SYM_NO_VERSION)      { pass "the version script has no such version"; }
+    if (code == SYM_SHLIB_UNDEFINED) { pass "undefined symbol of a shared library"; }
     if (code == REL_UNSUPPORTED)     { pass "refused relocation type"; }
     if (code == REL_RESERVED)        { pass "reserved relocation type"; }
     if (code == REL_TEXTREL)         { pass "dynamic relocation in non-writable section (-z text)"; }
@@ -207,6 +212,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_BAD_OFFSET)      { pass "relocation offset out of section bounds"; }
     if (code == REL_BAD_SYM)         { pass "relocation references invalid symbol index"; }
     if (code == REL_RELAX_DEFECT)    { pass "relaxed instruction target out of range"; }
+    if (code == REL_DISCARDED)       { pass "relocation refers to a symbol in a discarded section"; }
     if (code == TLS_BAD_MODEL)       { pass "invalid TLS relocation for output mode"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
     if (code == TLS_TPOFF_IN_DSO)    { pass "R_X86_64_TPOFF32 is not allowed in shared objects"; }

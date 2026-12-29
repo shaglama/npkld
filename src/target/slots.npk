@@ -1,0 +1,235 @@
+// GOT slots, PLT stubs, copies of library objects, and the dynamic relocations
+// that go with them (plan doc 02 sections 1.5, 3 & 4, doc 03 section 2.3).
+//
+// The scan only notes what each symbol needs. Everything is given out here in
+// one pass, in the order in which the symbols first needed something.
+
+mod:slots;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+
+pub func:add_dyn_reloc = NIL(Session->:s, DynReloc:dr) never fails {
+    drop list_push(@s.dyn_relocs, dr);
+    pick (dr.table) {
+        (DynTable.RelaDyn)  { s.slot_plan.rela_dyn_count = s.slot_plan.rela_dyn_count + 1i64; },
+        (DynTable.RelaPlt)  { s.slot_plan.rela_plt_count = s.slot_plan.rela_plt_count + 1i64; },
+        (DynTable.RelaIplt) { s.slot_plan.rela_iplt_count = s.slot_plan.rela_iplt_count + 1i64; }
+    }
+    if (dr.r_type == R_X86_64_RELATIVE) { s.slot_plan.relacount = s.slot_plan.relacount + 1i64; }
+    pass NIL;
+};
+
+func:add_table_reloc = NIL(Session->:s, DynArea:area, uint64:offset, uint32:r_type, SymId:sym) never fails {
+    drop add_dyn_reloc(s, DynReloc{
+        table: is (r_type == R_X86_64_JUMP_SLOT) : DynTable.RelaPlt : DynTable.RelaDyn,
+        area: area, in_sec: NO_SEC, offset: offset, r_type: r_type, sym: sym, addend: 0i64
+    });
+    pass NIL;
+};
+
+// Take `words` words at the end of .got.
+func:add_got_slot = GotSlotId(Session->:s, GotKind:kind, SymId:sym, int64:words) never fails {
+    GotSlotId:id = GotSlotId{ i: s.got_slots.count + 1i64 };
+    uint64:off = (s.slot_plan.got_count =>! uint64) * 8u64;
+    drop list_push(@s.got_slots, GotSlot{ id: id, kind: kind, sym: sym, offset: off });
+    s.slot_plan.got_count = s.slot_plan.got_count + words;
+    pass id;
+};
+
+// The pair for this module's own thread-local block, for local-dynamic code in a
+// shared output.
+pub func:need_tls_ld_pair = NIL(Session->:s) never fails {
+    if (s.slot_plan.tls_ld_slot.i > 0i64) { pass NIL; }
+    GotSlotId:id = raw add_got_slot(s, GotKind.GotTlsLd, NO_SYM, 2i64);
+    s.slot_plan.tls_ld_slot = id;
+    drop add_table_reloc(s, DynArea.InGot, s.got_slots[id.i - 1i64].offset, R_X86_64_DTPMOD64, NO_SYM);
+    pass NIL;
+};
+
+// --- copies of library objects (doc 02 section 1.5) --------------------------
+
+// The alignment a copy needs: that of the library's section, or less if the
+// object's own address has less.
+func:copy_align = uint64(uint64:sec_align, uint64:value) pure never fails {
+    uint64:al = sec_align;
+    if (!(raw is_pow2_u64(al)) || al > ALIGN_MAX) { al = 1u64; }
+    uint64:low_bit = value & (0u64 -% value);
+    if (low_bit != 0u64 && low_bit < al) { al = low_bit; }
+    pass al;
+};
+
+// Give a library's object a place in the program, and bind every name the
+// library has for it to that place.
+func:copy_object = NIL(Session->:s, SymId:sid) never fails {
+    Symbol:g = s.symbols[sid.i - 1i64];
+    if (g.needs_copy) { pass NIL; }
+    InputFile:lib = s.files[g.def_file.i - 1i64];
+    bool:in_relro = (g.def_value >= lib.relro_lo && g.def_value < lib.relro_hi);
+    uint64:sec_align = 1u64;
+    if (g.def_sec.i > 0i64) {
+        InputSec->:sec = @s.input_secs[g.def_sec.i - 1i64];
+        sec_align = sec.sh_addralign;
+        if ((sec.sh_flags & SHF_WRITE) == 0u64) { in_relro = true; }
+    }
+    uint64:al = raw copy_align(sec_align, g.def_value);
+    uint64:off = 0u64;
+    if (in_relro) {
+        off = raw align_up(s.slot_plan.copy_relro_size =>! uint64, al);
+        s.slot_plan.copy_relro_size = (off + g.def_size) =>! int64;
+        if (al > s.slot_plan.copy_relro_align) { s.slot_plan.copy_relro_align = al; }
+    } else {
+        off = raw align_up(s.slot_plan.copy_bss_size =>! uint64, al);
+        s.slot_plan.copy_bss_size = (off + g.def_size) =>! int64;
+        if (al > s.slot_plan.copy_bss_align) { s.slot_plan.copy_bss_align = al; }
+    }
+    drop add_table_reloc(s, is (in_relro) : DynArea.InCopyRelro : DynArea.InCopyBss,
+                         off, R_X86_64_COPY, sid);
+
+    drop take_copy(s, sid, off, in_relro);
+    for (int64:k in lib.first_sym...(lib.first_sym + lib.sym_count)) {
+        InputSym:isym = s.input_syms[k];
+        if (isym.value != g.def_value || isym.sec.i != g.def_sec.i || isym.bind == STB_LOCAL ||
+            isym.typ == STT_TLS || isym.global_sym.i <= 0i64) {
+            continue;
+        }
+        SymId:alias = isym.global_sym;
+        bool:same = (s.symbols[alias.i - 1i64].def == DefKind.SharedDef &&
+                     s.symbols[alias.i - 1i64].def_file.i == g.def_file.i);
+        if (same) { drop take_copy(s, alias, off, in_relro); }
+    }
+    pass NIL;
+};
+
+func:take_copy = NIL(Session->:s, SymId:sid, uint64:off, bool:in_relro) never fails {
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.needs_copy = true;
+    g.copy_offset = off;
+    g.copy_in_relro = in_relro;
+    g.is_exported = true;
+    g.in_dynsym = true;
+    g.preemptible = false;
+    pass NIL;
+};
+
+// --- slots and stubs ---------------------------------------------------------
+
+// A slot with the symbol's address, filled in by the linker or by the loader.
+func:give_got = NIL(Session->:s, SymId:sid) never fails {
+    GotSlotId:id = raw add_got_slot(s, GotKind.GotNormal, sid, 1i64);
+    uint64:off = s.got_slots[id.i - 1i64].offset;
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.got_slot = id;
+    if (raw sym_is_dynamic(g)) {
+        g.in_dynsym = true;
+        drop add_table_reloc(s, DynArea.InGot, off, R_X86_64_GLOB_DAT, sid);
+        pass NIL;
+    }
+    // An address in the image moves with it; a number or an absent symbol doesn't.
+    bool:fixed_value = (g.def == DefKind.None || g.def_shndx == SHN_ABS) && !g.canonical_plt;
+    if ((raw link_mode_is_pic(s.opts.mode)) && !fixed_value) {
+        drop add_table_reloc(s, DynArea.InGot, off, R_X86_64_RELATIVE, sid);
+    }
+    pass NIL;
+};
+
+// The one stub of an IFUNC of this image. The slot behind it is filled by
+// IRELATIVE, so the resolver runs once (doc 02 section 3).
+func:give_iplt = NIL(Session->:s, SymId:sid) never fails {
+    GotSlotId:id = raw add_got_slot(s, GotKind.GotIfunc, sid, 1i64);
+    uint64:off = s.got_slots[id.i - 1i64].offset;
+    PltSlotId:stub_id = PltSlotId{ i: s.plt_slots.count + 1i64 };
+    drop list_push(@s.plt_slots, PltSlot{
+        id: stub_id, sym: sid, plt_off: (s.slot_plan.iplt_count =>! uint64) * 16u64, got_plt_off: off,
+        is_ifunc: true, is_plt_got: false, rela_plt_idx: 0i64
+    });
+    s.slot_plan.iplt_count = s.slot_plan.iplt_count + 1i64;
+    s.symbols[sid.i - 1i64].plt_slot = stub_id;
+    drop add_dyn_reloc(s, DynReloc{
+        table: is (raw link_mode_has_dynamic(s.opts.mode)) : DynTable.RelaDyn : DynTable.RelaIplt,
+        area: DynArea.InGot, in_sec: NO_SEC, offset: off,
+        r_type: R_X86_64_IRELATIVE, sym: sid, addend: 0i64
+    });
+    pass NIL;
+};
+
+// A stub for a function only the loader can find. One whose address is in the
+// GOT anyway jumps through that slot (doc 03 section 2.3). A stub that is the
+// function's address can't: its slot must hold the real function.
+func:give_plt = NIL(Session->:s, SymId:sid) never fails {
+    PltSlotId:stub_id = PltSlotId{ i: s.plt_slots.count + 1i64 };
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.plt_slot = stub_id;
+    g.in_dynsym = true;
+    if (g.got_slot.i > 0i64 && !g.canonical_plt) {
+        drop list_push(@s.plt_slots, PltSlot{
+            id: stub_id, sym: sid, plt_off: (s.slot_plan.plt_got_count =>! uint64) * 8u64,
+            got_plt_off: s.got_slots[g.got_slot.i - 1i64].offset,
+            is_ifunc: false, is_plt_got: true, rela_plt_idx: 0i64 - 1i64
+        });
+        s.slot_plan.plt_got_count = s.slot_plan.plt_got_count + 1i64;
+        pass NIL;
+    }
+    // .plt starts with PLT0 and .got.plt with three reserved words.
+    int64:n = s.slot_plan.plt_count;
+    uint64:got_off = 24u64 + ((n =>! uint64) * 8u64);
+    drop list_push(@s.plt_slots, PltSlot{
+        id: stub_id, sym: sid, plt_off: 16u64 + ((n =>! uint64) * 16u64), got_plt_off: got_off,
+        is_ifunc: false, is_plt_got: false, rela_plt_idx: n
+    });
+    s.slot_plan.plt_count = n + 1i64;
+    drop add_table_reloc(s, DynArea.InGotPlt, got_off, R_X86_64_JUMP_SLOT, sid);
+    pass NIL;
+};
+
+func:give_tls = NIL(Session->:s, SymId:sid, uint8:needs) never fails {
+    bool:dynamic = raw sym_is_dynamic(@s.symbols[sid.i - 1i64]);
+    if (dynamic) { s.symbols[sid.i - 1i64].in_dynsym = true; }
+    if ((needs & NEED_TLSGD) != 0u8) {
+        GotSlotId:id = raw add_got_slot(s, GotKind.GotTlsGd, sid, 2i64);
+        uint64:off = s.got_slots[id.i - 1i64].offset;
+        s.symbols[sid.i - 1i64].tls_gd_slot = id;
+        // The offset of a symbol of this module is known, its module number isn't.
+        drop add_table_reloc(s, DynArea.InGot, off, R_X86_64_DTPMOD64, is (dynamic) : sid : NO_SYM);
+        if (dynamic) { drop add_table_reloc(s, DynArea.InGot, off + 8u64, R_X86_64_DTPOFF64, sid); }
+    }
+    if ((needs & NEED_TLSIE) != 0u8) {
+        GotSlotId:id = raw add_got_slot(s, GotKind.GotTlsIe, sid, 1i64);
+        s.symbols[sid.i - 1i64].tls_ie_slot = id;
+        drop add_table_reloc(s, DynArea.InGot, s.got_slots[id.i - 1i64].offset, R_X86_64_TPOFF64, sid);
+    }
+    pass NIL;
+};
+
+// Give every symbol in Session.needy_syms what it needs.
+pub func:allocate_slots = NIL(Session->:s) never fails {
+    // Fixed addresses first: they decide whether the loader has any part in the rest.
+    for (int64:i in 0i64...s.needy_syms.count) {
+        SymId:sid = s.needy_syms[i];
+        Symbol:g = s.symbols[sid.i - 1i64];
+        if ((g.needs & NEED_ADDR) == 0u8 || !(raw sym_is_dynamic(@g))) { continue; }
+        if (g.def_type == STT_FUNC) {
+            s.symbols[sid.i - 1i64].canonical_plt = true;
+            s.symbols[sid.i - 1i64].needs = g.needs | NEED_PLT;
+        } else {
+            drop copy_object(s, sid);
+        }
+    }
+    for (int64:i in 0i64...s.needy_syms.count) {
+        SymId:sid = s.needy_syms[i];
+        uint8:needs = s.symbols[sid.i - 1i64].needs;
+        bool:ifunc = raw sym_is_local_ifunc(@s.symbols[sid.i - 1i64]);
+        if ((needs & NEED_GOT) != 0u8) { drop give_got(s, sid); }
+        if (ifunc) { drop give_iplt(s, sid); }
+        else if ((needs & NEED_PLT) != 0u8) {
+            bool:stub = s.symbols[sid.i - 1i64].canonical_plt ||
+                        (raw sym_is_dynamic(@s.symbols[sid.i - 1i64]));
+            if (stub) { drop give_plt(s, sid); }
+        }
+        if ((needs & (NEED_TLSGD | NEED_TLSIE)) != 0u8) { drop give_tls(s, sid, needs); }
+    }
+    pass NIL;
+};

@@ -1,0 +1,420 @@
+"""Symbol resolution: which definition a name means, and what modules share."""
+
+from harness import (SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
+                     expect_not_in)
+
+MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
+
+
+@case
+def comdat_copies_become_one(t):
+    """An inline function's static variable is one variable, in every kind of program."""
+    head = """
+        inline int f(int x){ static int n=0; n+=x; return n; }
+        template<class T> T g(T a){ return a+1; }
+        int other(int);
+    """
+    a = head + """
+        extern "C" int printf(const char*, ...);
+        int main(){ int a=f(1), b=other(2), c=f(3); printf("%d %d %d %d\\n",a,b,c,g(4)); }
+    """
+    b = head + "int other(int y){ return f(y)*10+g(1); }"
+    for name, flags in MODES.items():
+        objs = [t.obj(f"a_{name}.cpp", a, *flags[:1]), t.obj(f"b_{name}.cpp", b, *flags[:1])]
+        t.prints(t.link(f"p_{name}", *objs, *flags, cc="g++"), "1 32 6 5")
+
+
+@case
+def exceptions_unwind(t):
+    """Exceptions run destructors on their way, in every kind of program."""
+    src = """
+        #include <cstdio>
+        #include <stdexcept>
+        struct D{ ~D(){ puts("dtor"); } };
+        __attribute__((noinline)) void thrower(int x){ D d; if(x) throw std::runtime_error("boom"); }
+        int main(){ try { thrower(1); } catch(std::exception&e){ printf("caught %s\\n", e.what()); } }
+    """
+    for name, flags in MODES.items():
+        t.prints(t.link(f"p_{name}", t.obj(f"e_{name}.cpp", src, *flags[:1]), *flags, cc="g++"),
+                 "dtor\ncaught boom")
+
+
+@case
+def program_replaces_library_function(t):
+    """A library's call of its own function reaches the program's definition of it."""
+    t.obj("lib.c", "int hook(void){ return 1; } int call_hook(void){ return hook(); }", "-fPIC")
+    main = t.obj("main.c", """
+        int printf(const char*, ...); int call_hook(void);
+        int hook(void){ return 2; }
+        int main(void){ printf("%d %d\\n", hook(), call_hook()); return 0; }""")
+    t.link("libhook.so", "lib.o", "-shared")
+    t.prints(t.link("after", main, "libhook.so"), "2 2")
+    t.prints(t.link("before", "-Wl,--no-as-needed", "libhook.so", main), "2 2")
+    expect(t.elf("before").dynsym("hook")["shndx"] != SHN_UNDEF, True, "hook is exported")
+
+
+@case
+def program_replaces_versioned_function(t):
+    """The same if the library's definition has a version."""
+    t.obj("lib.c", "int shared_fn(void){ return 1; } int call_it(void){ return shared_fn(); }", "-fPIC")
+    t.file("v.map", "V1 { global: shared_fn; call_it; local: *; };")
+    t.link("libv.so", "lib.o", "-shared", "-Wl,--version-script=v.map")
+    main = t.obj("m.c", """
+        int printf(const char*, ...); int call_it(void);
+        int shared_fn(void){ return 2; }
+        int main(void){ printf("%d\\n", call_it()); return 0; }""")
+    t.prints(t.link("p", "-Wl,--no-as-needed", "libv.so", main), "2")
+
+
+@case
+def library_calls_back_into_program(t):
+    """A name that only a library leaves undefined is exported by the program."""
+    t.obj("lib.c", "extern int app_hook(int); int lib_call(int x){ return app_hook(x)+1; }", "-fPIC")
+    t.link("libc1.so", "lib.o", "-shared")
+    main = t.obj("m.c", """
+        int printf(const char*, ...); int lib_call(int);
+        int app_hook(int x){ return x*10; } int unused_hook(int x){ return x; }
+        int main(void){ printf("%d\\n", lib_call(4)); return 0; }""")
+    t.prints(t.link("p", main, "libc1.so"), "41")
+    names = t.elf("p").dynsym_names()
+    expect_in("app_hook", names, ".dynsym")
+    expect_not_in("unused_hook", names, ".dynsym")
+
+
+@case
+def weak_reference_does_not_need_library(t):
+    """An --as-needed library that only weak references want isn't loaded, and they are 0."""
+    t.obj("lib.c", "int wfn(void){ return 7; }", "-fPIC")
+    t.link("libw.so", "lib.o", "-shared")
+    main = t.obj("m.c", """
+        int printf(const char*, ...); extern int wfn(void) __attribute__((weak));
+        int main(void){ printf("%d\\n", wfn ? wfn() : -1); return 0; }""")
+    t.prints(t.link("p", main, "-Wl,--as-needed", "libw.so"), "-1")
+    t.prints(t.link("q", main, "-Wl,--no-as-needed", "libw.so"), "7")
+
+
+@case
+def local_ifunc_has_one_address(t):
+    """A static IFUNC works through a direct call and through a pointer."""
+    src = """
+        int printf(const char*, ...);
+        static int impl(int x){ return x*2; }
+        static void *res(void){ return impl; }
+        static int sf(int) __attribute__((ifunc("res")));
+        int (*volatile p)(int); int (*const q)(int) = sf;
+        int main(void){ p = sf; printf("%d %d %d\\n", sf(21), p(4), p == q); return 0; }
+    """
+    for name, flags in MODES.items():
+        t.prints(t.link(f"p_{name}", t.obj(f"m_{name}.c", src, *flags[:1]), *flags), "42 8 1")
+
+
+@case
+def library_ifunc_address(t):
+    """A program at a fixed address can take the address of a library's IFUNC."""
+    main = t.obj("m.c", """
+        int printf(const char*, ...); unsigned long strlen(const char*);
+        typedef unsigned long (*fn)(const char*);
+        extern char **environ;
+        const fn tbl[2] = { strlen, strlen };
+        char **const *const ep = &environ;
+        int main(void){ printf("%lu %d %d\\n", tbl[1]("hello"), tbl[0]==strlen, *ep==environ); return 0; }""",
+                 "-fno-pie", "-fno-builtin")
+    t.prints(t.link("p", main, "-no-pie"), "5 1 1")
+
+
+@case
+def function_has_one_address(t):
+    """Program and library agree on the address of a library function."""
+    t.obj("lib.c", "int lf(void){return 3;} void *lget(void){return (void*)lf;}", "-fPIC")
+    t.link("libf.so", "lib.o", "-shared")
+    src = """
+        int printf(const char*, ...); int lf(void); void *lget(void);
+        void *volatile here; int main(void){ here = lf; printf("%d\\n", here==lget()); return 0; }"""
+    t.prints(t.link("exec", t.obj("m1.c", src, "-fno-pie"), "libf.so", "-no-pie"), "1")
+    t.prints(t.link("pie", t.obj("m2.c", src, "-fPIE"), "libf.so", "-pie"), "1")
+
+
+@case(differs={"bfd": "refuses R_X86_64_PC32 to a library function in a PIE"})
+def function_address_by_distance_in_pie(t):
+    """The same with an instruction that needs the address at link time."""
+    t.obj("lib.c", "int lf(void){return 3;} void *lget(void){return (void*)lf;}", "-fPIC")
+    t.link("libf.so", "lib.o", "-shared")
+    g = t.obj("g.s", ".text\n.globl getp\ngetp: lea lf(%rip),%rax\n ret")
+    main = t.obj("m.c", """
+        int printf(const char*, ...); void *getp(void); void *lget(void);
+        int main(void){ printf("%d\\n", getp()==lget()); return 0; }""")
+    t.prints(t.link("p", main, g, "libf.so"), "1")
+
+
+@case
+def hidden_reference_is_not_the_library_symbol(t):
+    """A name declared hidden must be defined in the output itself."""
+    t.obj("lib.c", "int hid(void){return 9;} int hidw(void){return 9;}", "-fPIC")
+    t.link("libh.so", "lib.o", "-shared")
+    strong = t.obj("m.c", """extern __attribute__((visibility("hidden"))) int hid(void);
+        int main(void){ return hid(); }""")
+    t.refused(t.cc_link("p", strong, "libh.so"), "NPKLD-SYM-002", "hid")
+    weak = t.obj("w.c", """int printf(const char*, ...);
+        extern __attribute__((visibility("hidden"),weak)) int hidw(void);
+        int main(void){ printf("%d\\n", hidw ? 1 : 0); return 0; }""")
+    t.prints(t.link("q", weak, "libh.so"), "0")
+
+
+@case
+def linker_names_beat_library_names(t):
+    """`end` means the end of the program, even if a library defines an `end`."""
+    t.obj("lib.c", "int end=1, edata=2, _end=3;", "-fPIC")
+    t.link("libe.so", "lib.o", "-shared")
+    main = t.obj("m.c", """int printf(const char*, ...); extern char end[], _end[], edata[]; char big[100000];
+        int main(void){ printf("%d %d %d\\n", end>big, end==_end, edata<=big); return 0; }""")
+    t.prints(t.link("p", "-Wl,--no-as-needed", "libe.so", main), "1 1 1")
+
+
+@case
+def dead_code_may_name_nothing(t):
+    """An undefined name in a section that --gc-sections drops is no error."""
+    dead = t.obj("d.c", """extern int nowhere(void); int main(void){return 0;}
+        __attribute__((section(".text.dead"),used)) static int z(void){return nowhere();}""")
+    t.link("p", dead, "-Wl,--gc-sections")
+    t.refused(t.cc_link("q", dead), "NPKLD-SYM-002", "nowhere")
+
+
+@case
+def undefined_places_are_named(t):
+    """An undefined symbol is reported once, with the places that use it."""
+    a = t.obj("a.c", "int gone(void); int main(void){ return gone()+gone(); }")
+    b = t.obj("b.c", "int gone(void); int other(void){ return gone(); }")
+    r = t.refused(t.cc_link("p", a, b), "NPKLD-SYM-002", "gone")
+    if t.npkld:
+        expect(r.err.count("NPKLD-SYM-002"), 1, "messages")
+        expect(r.err.count("also referenced here"), 2, "further places")
+
+
+# --- archives -----------------------------------------------------------------
+
+@case
+def library_reference_takes_archive_member(t):
+    """A shared library's undefined name is looked up in archives as well."""
+    t.obj("h.c", "int helper(void){ return 41; }")
+    t.ar("libh.a", "h.o")
+    t.obj("l.c", "extern int helper(void); int libf(void){ return helper()+1; }", "-fPIC")
+    t.link("libq.so", "l.o", "-shared")
+    main = t.obj("m.c", "int printf(const char*, ...); int libf(void); int main(void){ printf(\"%d\\n\", libf()); return 0; }")
+    t.prints(t.link("p", main, "libq.so", "libh.a"), "42")
+
+
+@case
+def entry_symbol_from_archive(t):
+    """The entry symbol is looked up in archives."""
+    t.obj("s.c", 'void _start(void){ __asm__ volatile("mov $60,%eax; mov $7,%edi; syscall"); }', "-ffreestanding")
+    t.ar("libs.a", "s.o")
+    t.ld("p", t.obj("o.c", "int other;"), "libs.a")
+    expect(t.run("p").rc, 7, "exit code")
+
+
+@case(differs={"bfd": "takes the archive member that defines the common symbol"})
+def common_symbol_leaves_archive_alone(t):
+    """A common symbol is a definition: it takes no member of an archive (as ld.lld)."""
+    t.obj("d.c", "int tab[4]={5,6,7,8};")
+    t.ar("libd.a", "d.o")
+    main = t.obj("m.c", "int tab[4]; int main(void){ return tab[0]; }", "-fcommon")
+    expect(t.run(t.link("p", main, "libd.a")).rc, 0, "exit code")
+
+
+@case
+def archive_members_need_each_other(t):
+    """Members are found in either order, across archives that need each other."""
+    t.obj("a.c", "int b(void); int a(void){ return b()+1; }")
+    t.obj("b.c", "int c(void); int b(void){ return c()+1; }")
+    t.obj("c.c", "int c(void){ return 40; }")
+    t.ar("liba.a", "a.o", "c.o")
+    t.ar("libb.a", "b.o")
+    main = t.obj("m.c", "int a(void); int main(void){ return a(); }")
+    expect(t.run(t.link("p", main, "-Wl,--start-group", "liba.a", "libb.a", "-Wl,--end-group")).rc, 42, "exit code")
+
+
+@case
+def whole_archive_takes_all(t):
+    """--whole-archive takes members nobody asked for, and --no-whole-archive ends it."""
+    t.obj("a.c", "int a_var = 1;")
+    t.obj("b.c", "int b_var = 2;")
+    t.ar("liba.a", "a.o")
+    t.ar("libb.a", "b.o")
+    main = t.obj("m.c", "int main(void){ return 0; }")
+    t.link("p", main, "-Wl,--whole-archive", "liba.a", "-Wl,--no-whole-archive", "libb.a")
+    names = t.elf("p").sym_names()
+    expect_in("a_var", names, ".symtab")
+    expect_not_in("b_var", names, ".symtab")
+
+
+@case
+def whole_archive_at_the_end(t):
+    """--whole-archive may be the last thing on the command line."""
+    t.obj("a.c", "int a(void){return 40;}")
+    t.obj("b.c", "extern int a(void); int b(void){return a()+2;}")
+    t.ar("libab.a", "a.o", "b.o")
+    s = t.obj("s.s", ".globl _start\n_start: call b\n mov %eax,%edi\n mov $60,%eax\n syscall")
+    expect(t.run(t.ld("p", s, "--whole-archive", "libab.a")).rc, 42, "exit code")
+
+
+# --- definitions --------------------------------------------------------------
+
+@case
+def duplicate_definitions_are_refused(t):
+    """Two strong definitions are an error, unless -z muldefs allows them."""
+    a = t.obj("a.c", "int x = 1; int main(void){ return x; }")
+    b = t.obj("b.c", "int x = 2;")
+    t.refused(t.cc_link("p", a, b), "NPKLD-SYM-001", "x")
+    expect(t.run(t.link("q", a, b, "-Wl,-z,muldefs")).rc, 1, "the first definition counts")
+    expect(t.run(t.link("r", a, b, "-Wl,--allow-multiple-definition")).rc, 1, "the first definition counts")
+
+
+@case
+def equal_absolute_definitions_agree(t):
+    """Two files may give the same absolute symbol the same value."""
+    a = t.obj("a.s", ".globl A\nA=5")
+    b = t.obj("b.s", ".globl A\nA=5\n.globl main\nmain: mov $A,%eax\nret")
+    expect(t.run(t.link("p", a, b)).rc, 5, "exit code")
+    c = t.obj("c.s", ".globl A\nA=6")
+    t.refused(t.cc_link("q", c, b), "NPKLD-SYM-001", "A")
+
+
+@case
+def common_symbols_merge(t):
+    """Common symbols of one name become one, with the largest size and alignment."""
+    a = t.obj("a.c", "int c[2]; int main(void){ return (int)((unsigned long)c % 64) + c[9]; }", "-fcommon")
+    b = t.obj("b.c", "int c[10] __attribute__((aligned(64))); int *last(void){ return c+9; }", "-fcommon")
+    expect(t.run(t.link("p", a, b)).rc, 0, "exit code")
+    expect(t.elf("p").sym("c")["size"], 40, "size of c")
+
+
+@case
+def weak_gives_way_to_strong(t):
+    """A strong definition beats a weak one in either order."""
+    w = t.obj("w.c", "__attribute__((weak)) int f(void){ return 1; }")
+    s = t.obj("s.c", "int f(void){ return 2; }")
+    main = t.obj("m.c", "int f(void); int main(void){ return f(); }")
+    expect(t.run(t.link("p", main, w, s)).rc, 2, "exit code")
+    expect(t.run(t.link("q", main, s, w)).rc, 2, "exit code")
+    expect(t.run(t.link("r", main, w)).rc, 1, "exit code")
+
+
+# --- absent and absolute symbols ------------------------------------------------
+
+@case
+def absent_weak_symbol_in_constant(t):
+    """A pointer to an absent weak function is null, even in read-only data."""
+    src = "extern void w(void) __attribute__((weak)); void (*const p)(void)=w; int main(void){ return p!=0; }"
+    expect(t.run(t.link("p", t.obj("m.c", src, "-fno-pie"), "-no-pie")).rc, 0, "exit code")
+    expect(t.run(t.link("q", t.obj("n.c", src, "-fPIE"), "-pie")).rc, 0, "exit code")
+
+
+@case
+def absent_weak_symbol_by_distance(t):
+    """lea of an absent weak symbol gives 0 where the program's address is fixed."""
+    src = ".globl main\n.weak wk\n.text\nmain: lea wk(%rip),%rax\ntest %rax,%rax\nsetne %al\nmovzbl %al,%eax\nret"
+    o = t.obj("m.s", src)
+    expect(t.run(t.link("p", o, "-no-pie")).rc, 0, "exit code")
+    expect(t.run(t.link("q", o, "-static")).rc, 0, "exit code")
+    t.refused(t.cc_link("r", o, "-pie"), "NPKLD-REL-005", "wk")
+
+
+@case
+def absolute_symbol_by_distance(t):
+    """An absolute symbol can't be reached by its distance from code that moves."""
+    a = t.obj("a.s", ".globl ab\nab=0x1234")
+    o = t.obj("m.s", ".globl main\n.text\nmain: lea ab(%rip),%rax\ncmp $0x1234,%rax\nsetne %al\nmovzbl %al,%eax\nret")
+    expect(t.run(t.link("p", o, a, "-no-pie")).rc, 0, "exit code")
+    t.refused(t.cc_link("q", o, a, "-pie"), "NPKLD-REL-005", "ab")
+
+
+# --- library objects ------------------------------------------------------------
+
+@case
+def copied_object_keeps_its_aliases(t):
+    """environ, __environ and _environ are one object after it moved into the program."""
+    main = t.obj("m.c", """
+        #include <stdio.h>
+        extern char **environ, **__environ;
+        int main(void){ __environ = 0; fprintf(stdout, "%d %d\\n", environ == 0, &environ == &__environ); return 0; }""",
+                 "-fno-pie")
+    t.prints(t.link("p", main, "-no-pie"), "1 1")
+    elf = t.elf("p")
+    for name in ("environ", "__environ", "stdout"):
+        sym = elf.dynsym(name)
+        expect(sym["shndx"] != SHN_UNDEF, True, f"{name} is defined")
+    if t.linker != "lld":  # lld takes the binding of the reference
+        expect(elf.dynsym("environ")["bind"], STB_WEAK, "binding of environ")
+    expect(elf.dynsym("__environ")["bind"], STB_GLOBAL, "binding of __environ")
+    expect(elf.dynsym("environ")["value"], elf.dynsym("__environ")["value"], "addresses")
+
+
+@case
+def protected_object_is_not_copied(t):
+    """A program can't take over a library's protected object."""
+    t.obj("lib.c", '__attribute__((visibility("protected"))) int prot = 4; int *lp(void){ return &prot; }', "-fPIC")
+    t.link("libp.so", "lib.o", "-shared")
+    direct = t.obj("m.c", "extern int prot; int main(void){ return prot; }", "-fno-pie")
+    if t.npkld:
+        t.refused(t.cc_link("p", direct, "libp.so", "-no-pie"), "NPKLD-SYM-003", "prot")
+    through_got = t.obj("g.c", "extern int prot; int *lp(void); int main(void){ return prot != 4 || &prot != lp(); }",
+                        "-fPIC")
+    expect(t.run(t.link("q", through_got, "libp.so")).rc, 0, "exit code")
+
+
+@case(differs={"bfd": "guesses that it's data and warns"})
+def library_symbol_without_a_type(t):
+    """A program can't fix the address of a library symbol that is neither object nor function."""
+    t.obj("lib.s", ".globl nt\n.text\nnt: mov $9,%eax\nret")
+    t.link("libnt.so", "lib.o", "-shared", "-nostdlib")
+    main = t.obj("m.s", ".globl main\n.text\nmain: push %rbx\nlea nt(%rip),%rax\ncall *%rax\npop %rbx\nret")
+    t.refused(t.cc_link("p", main, "libnt.so"), "NPKLD-REL-005", "nt")
+
+
+# --- visibility -----------------------------------------------------------------
+
+@case
+def strictest_visibility_counts(t):
+    """A name is hidden if any object says so, whoever defines it."""
+    a = t.obj("a.c", "int v(void){ return 1; }", "-fPIC")
+    b = t.obj("b.c", '__attribute__((visibility("hidden"))) int v(void); int w(void){ return v(); }', "-fPIC")
+    t.link("lib.so", a, b, "-shared")
+    names = t.elf("lib.so").dynsym_names()
+    expect_in("w", names, ".dynsym")
+    expect_not_in("v", names, ".dynsym")
+    v = t.elf("lib.so").sym("v")
+    expect(v["vis"] == STV_HIDDEN or v["bind"] == STB_LOCAL, True, "v is hidden")
+
+
+@case
+def protected_symbol_is_exported_but_not_replaced(t):
+    """A library reaches its protected function directly, and still exports it."""
+    t.obj("lib.c", '__attribute__((visibility("protected"))) int pf(void){ return 1; } int call(void){ return pf(); }',
+          "-fPIC")
+    t.link("libp.so", "lib.o", "-shared")
+    expect(t.elf("libp.so").dynsym("pf")["vis"], STV_PROTECTED, "visibility of pf")
+    main = t.obj("m.c", "int printf(const char*, ...); int pf(void){ return 2; } int call(void);"
+                 " int main(void){ printf(\"%d %d\\n\", pf(), call()); return 0; }")
+    t.prints(t.link("p", main, "libp.so"), "2 1")
+
+
+@case
+def start_stop_names_mark_a_section(t):
+    """__start_NAME and __stop_NAME enclose all input sections NAME, and keep them."""
+    a = t.obj("a.c", """
+        __attribute__((section("nums"), used)) static int one = 1;
+        extern int __start_nums[], __stop_nums[];
+        int main(void){ int n=0; for (int *p=__start_nums; p<__stop_nums; p++) n+=*p; return n; }""")
+    b = t.obj("b.c", '__attribute__((section("nums"), used)) static int more[2] = {2, 4};')
+    expect(t.run(t.link("p", a, b)).rc, 7, "exit code")
+    keep = ["-Wl,-z,nostart-stop-gc"] if t.linker == "lld" else []  # the default of the others
+    expect(t.run(t.link("q", a, b, "-Wl,--gc-sections", *keep)).rc, 7, "exit code")
+
+
+@case
+def interposed_data_is_shared(t):
+    """A library's variable that the program defines too is the program's."""
+    t.obj("lib.c", "int counter = 1; int bump(void){ return ++counter; }", "-fPIC")
+    t.link("libd.so", "lib.o", "-shared")
+    main = t.obj("m.c", "int counter = 10; int bump(void); int main(void){ bump(); return counter; }")
+    expect(t.run(t.link("p", main, "libd.so")).rc, 11, "exit code")

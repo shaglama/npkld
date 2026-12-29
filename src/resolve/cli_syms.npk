@@ -1,0 +1,104 @@
+// Symbols that the command line speaks of: -u, --require-defined, -e and
+// --defsym (plan doc 02 sections 1.2 & 1.6, doc 05 WP-16).
+
+mod:cli_syms;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../io/diag_json.npk".*;
+
+// The command line counts as an object with a strong reference to the name.
+func:refer_to = NIL(Session->:s, StrId:name) never fails {
+    SymId:sid = raw sym_get_or_create(s, name);
+    if (sid.i <= 0i64) { pass NIL; }
+    Symbol->:g = @s.symbols[sid.i - 1i64];
+    g.refs = raw ref_add(g.refs, REF_STRONG_OBJ | REF_CLI);
+    if ((raw wanted_member(s, sid)) >= 0i64) { drop list_push(@s.wanted, sid); }
+    pass NIL;
+};
+
+// Before the inputs are read, so that archives are searched for these names.
+pub func:seed_cli_undefs = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.opts.undef_syms.count) { drop refer_to(s, s.opts.undef_syms[i]); }
+    for (int64:i in 0i64...s.opts.req_def_syms.count) { drop refer_to(s, s.opts.req_def_syms[i]); }
+    for (int64:i in 0i64...s.opts.defsyms.count) { drop refer_to(s, s.opts.defsyms[i].target); }
+    pass NIL;
+};
+
+// After the inputs are read. A program's entry symbol may be in an archive, and
+// nothing else refers to it. The caller has to take what is wanted now.
+pub func:refer_to_entry = NIL(Session->:s) never fails {
+    if (s.opts.mode == LinkMode.SharedDso && !s.opts.entry_given) { pass NIL; }
+    StrId:name = raw intern_str(s, s.opts.entry);
+    bool:known = (raw sym_find(s, name)).i > 0i64 || s.strings[name.i].cand >= 0i64;
+    if (known) { drop refer_to(s, name); }
+    pass NIL;
+};
+
+// --require-defined names must have a definition. Other missing ones are found
+// by the relocation scan (resolve/undefined.npk).
+pub func:check_required_symbols = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in 0i64...s.opts.req_def_syms.count) {
+        SymId:sid = raw sym_find(s, s.opts.req_def_syms[i]);
+        if (s.symbols[sid.i - 1i64].def != DefKind.None) { continue; }
+        discard(raw diag_simple(s, SYM_REQUIRE_DEF, raw str_text(s, s.opts.req_def_syms[i])));
+        ok = false;
+    }
+    pass ok;
+};
+
+// Define the names of --defsym. They replace any definition of an input, as
+// with other linkers. One that stands for another symbol is in the same section.
+pub func:define_cli_symbols = bool(Session->:s) never fails {
+    bool:ok = true;
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        DefSym:d = s.opts.defsyms[i];
+        SymId:sid = raw sym_get_or_create(s, d.name);
+        Symbol:g = s.symbols[sid.i - 1i64];
+        drop forget_definition(@g);
+        g.def = DefKind.StrongDef;
+        g.def_shndx = SHN_ABS;
+        g.def_value = d.offset;
+        g.def_type = STT_NOTYPE;
+        g.is_synth = false;
+        if (d.target.i > 0i64) {
+            Symbol:t = s.symbols[(raw sym_find(s, d.target)).i - 1i64];
+            if (t.def == DefKind.None || t.def == DefKind.SharedDef) {
+                Place:p = raw no_place();
+                p.symbol = d.name;
+                discard(raw diag_record(s, SYM_UNDEFINED,
+                                        string_concat(raw str_text(s, d.target), " (named by --defsym)"), p));
+                ok = false;
+                continue;
+            }
+            g.def = t.def;
+            g.def_file = t.def_file;
+            g.def_sec = t.def_sec;
+            g.def_shndx = t.def_shndx;
+            g.def_value = t.def_value +% d.offset;
+            g.def_type = t.def_type;
+            g.is_synth = t.is_synth;
+        }
+        s.symbols[sid.i - 1i64] = g;
+    }
+    pass ok;
+};
+
+// After layout: a --defsym name goes where its target went, which may be one of
+// the linker's own symbols.
+pub func:assign_cli_values = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        DefSym:d = s.opts.defsyms[i];
+        if (d.target.i <= 0i64) { continue; }
+        uint64:at = s.symbols[(raw sym_find(s, d.target)).i - 1i64].final_vaddr;
+        s.symbols[(raw sym_find(s, d.name)).i - 1i64].final_vaddr = at +% d.offset;
+    }
+    pass NIL;
+};

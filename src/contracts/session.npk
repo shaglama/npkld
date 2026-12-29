@@ -72,22 +72,62 @@ pub struct:InputArg = {
     bool:as_needed;
     bool:whole_archive;
     bool:bstatic;
+    int64:pos;           // its number, the same for all of a --start-group
+};
+
+// --defsym=NAME=VALUE: a number, or a symbol and an offset from it.
+#[derive(Copy)]
+pub struct:DefSym = {
+    StrId:name;
+    StrId:target;        // NO_STR for a number
+    uint64:offset;
+};
+
+// --wrap=foo, with the names foo, __wrap_foo and __real_foo.
+#[derive(Copy)]
+pub struct:WrapName = {
+    StrId:name;
+    StrId:wrapper;
+    StrId:original;
+};
+
+// Which references of a shared library to itself can't be redirected.
+#[derive(Copy)]
+pub enum:Symbolic = { SymbolicNone; SymbolicFunctions; SymbolicAll; };
+
+// Whether names that libraries leave undefined have to be defined.
+#[derive(Copy)]
+pub enum:ShlibCheck = {
+    ShlibCheckDefault;   // for programs, if everything the library needs is there
+    ShlibCheckOn;
+    ShlibCheckOff;
+};
+
+// Which local symbols go into .symtab.
+#[derive(Copy)]
+pub enum:LocalSyms = {
+    LocalsDefault;       // all but the .L names in mergeable sections
+    LocalsNoTemps;       // -X: no .L names
+    LocalsNone;          // -x
+    LocalsAll;           // --discard-none
 };
 
 // Parsed CLI options covering doc 00 section 1 and docs 01..03.
 pub struct:Options = {
     LinkMode:mode;
-    bool:mode_explicit;
     string:output;
     string:entry;
+    bool:entry_given;           // by -e or a script: a shared library has one only then
     string:interp;
     bool:no_dynamic_linker;
     string:soname;
     string:sysroot;
-    string:map_file;
+    bool:nostdlib;              // -nostdlib: search only the -L directories
+    string:map_file;            // -Map=<file>, "-" for standard output
     string:script_file;         // -T <script>
     string:version_script;      // --version-script=<file>
     string:dynamic_list;        // --dynamic-list=<file>
+    string:export_list;         // --export-dynamic-symbol-list=<file>
     string:init_sym;            // -init <sym>
     string:fini_sym;            // -fini <sym>
     string:json_diag_file;      // --json-diag[=FILE]
@@ -95,38 +135,61 @@ pub struct:Options = {
     bool:oformat_binary;        // --oformat=binary
     bool:export_dynamic;        // -E / --export-dynamic
     bool:strip_all;             // -s / --strip-all
+    bool:strip_debug;           // -S / --strip-debug
+    LocalSyms:locals;          // -x, -X, --discard-none
     bool:gc_sections;           // --gc-sections
+    bool:print_gc;              // --print-gc-sections
     bool:start_stop_gc;         // -z start-stop-gc
     bool:eh_frame_hdr;          // --eh-frame-hdr
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
+    uint64:stack_size;          // -z stack-size
     bool:z_defs;                // -z defs / --no-undefined
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
-    bool:z_nodelete;            // -z nodelete
-    bool:bsymbolic;             // -Bsymbolic
+    uint64:dt_flags;            // -z origin
+    uint64:dt_flags_1;          // -z nodelete, initfirst, interpose and others
+    bool:no_relax;              // --no-relax
+    bool:ignore_undefined;      // --unresolved-symbols=ignore-in-object-files, ignore-all
+    bool:warn_undefined;        // --warn-unresolved-symbols
+    ShlibCheck:shlib_undefined; // --[no-]allow-shlib-undefined
+    Symbolic:bsymbolic;         // -Bsymbolic, -Bsymbolic-functions
+    bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
     bool:warn_backrefs;         // --warn-backrefs
     bool:warn_dup_archive;      // enables NPKLD-ARC-010
-    bool:relocatable;           // -r (tracked to diagnose cleanly if unsupported or handled)
+    bool:fatal_warnings;        // --fatal-warnings
+    bool:no_warnings;           // -w
+    bool:trace;                 // -t / --trace
     uint64:max_page_size;       // -z max-page-size (default 4096)
+    bool:has_image_base;        // --image-base, -Ttext-segment
+    uint64:image_base;
     BuildIdKind:build_id;
     string:build_id_hex;
     OrphanMode:orphan_handling;
     List<string>:lib_paths;     // -L
     List<string>:rpaths;        // -rpath
-    List<string>:undef_syms;    // -u / --undefined
-    List<string>:req_def_syms;  // --require-defined
+    List<StrId>:undef_syms;     // -u / --undefined
+    List<StrId>:req_def_syms;   // --require-defined
+    List<StrId>:export_syms;    // --export-dynamic-symbol
+    List<StrId>:exclude_libs;   // --exclude-libs
+    List<DefSym>:defsyms;       // --defsym
+    List<WrapName>:wraps;       // --wrap
     List<InputArg>:inputs;
 };
 
-// Interned string entry: bytes live in Session.str_map.
+// Interned string entry: bytes live in Session.str_map. A name leads straight
+// to what it names, so nothing else is ever looked up by a string.
 #[derive(Copy)]
 pub struct:StrEntry = {
     int64:off;
     int64:len;
     uint64:hash;
+    SymId:sym;           // the global symbol of this name, or NO_SYM
+    GroupId:group;       // the COMDAT group kept under this signature, or NO_GROUP
+    int64:cand;          // the first archive member that defines it (index in
+                         // Session.archive_members), or -1
 };
 
 // The single mutable linker state created in `main` and passed by pointer.
@@ -136,24 +199,30 @@ pub struct:Session = {
     Region:str_map;
     List<StrEntry>:strings;
     List<int64>:str_ht;        // open-addressing hash table: StrId.i (0 = empty)
-    List<int64>:sym_ht;        // open-addressing hash table: SymId.i (0 = empty)
     // Every loaded file, mapped side by side; raw_bytes views what in_map holds.
     Region:in_map;
     uint8[]:raw_bytes;
     Region:img_map;            // the output image
+    // One byte for every relocation of the inputs (input/reloc_view.npk).
+    Region:rel_map;
+    uint8[]:rel_state;
     // Linker IR tables
     List<InputFile>:files;
     List<InputSec>:input_secs;
     List<InputSym>:input_syms;
-    List<InputReloc>:relocs;
     List<ComdatGroup>:groups;
     List<MergeFrag>:merge_frags;
     List<Symbol>:symbols;
+    List<VersionedSym>:versioned;
+    List<SymId>:wanted;        // symbols that an archive member may still define
+    List<SymId>:synth_syms;    // the linker's own symbols
     List<OutSec>:out_secs;
     List<Phdr>:phdrs;
     List<GotSlot>:got_slots;
     List<PltSlot>:plt_slots;
     List<DynReloc>:dyn_relocs;
+    List<SymId>:needy_syms;    // symbols with needs, in the order they first had any
+    List<UndefUse>:undef_uses;
     List<EhCie>:eh_cies;
     List<EhFde>:eh_fdes;
     bool:eh_fallback_raw;
@@ -163,7 +232,7 @@ pub struct:Session = {
     List<SharedVerDef>:shared_verdefs;
     List<VerNode>:ver_nodes;
     List<VerRule>:ver_rules;
-    List<StrId>:dyn_list_syms;
+    List<VerRule>:export_rules; // names of --dynamic-list and --export-dynamic-symbol
     bool:has_script;
     StrId:script_entry;
     List<ScrExpr>:scr_exprs;
@@ -173,15 +242,17 @@ pub struct:Session = {
     List<ScrTopStmt>:scr_stmts;
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
     int64:next_file_order;
+    int64:input_pos;           // InputArg.pos of the input being read
     SlotPlan:slot_plan;
     DynTables:dyn_tbls;
     List<DynSymItem>:dynsym_items;
     List<uint8>:dynstr_bytes;
     List<VerNeedLib>:verneed_libs;
     List<VerNeedAux>:verneed_auxs;
+    List<StrId>:needed_names;  // the DT_NEEDED entries, and where .dynstr has their names
     List<uint32>:needed_offs;
+    List<DynEntry>:dyn_entries;
     uint32:soname_off;
-    uint32:rpath_off;
     uint64:base_vaddr;
     // Diagnostics
     List<Diag>:diags;
@@ -190,22 +261,25 @@ pub struct:Session = {
     int64:fatal_count;
     int64:warning_count;
     bool:cli_failed;
+    bool:cli_done;             // --version or --help, and nothing to link
 };
 
 pub func:options_default = Options() never fails {
     pass Options{
         mode: LinkMode.DynamicExec,
-        mode_explicit: false,
         output: "a.out",
         entry: "_start",
+        entry_given: false,
         interp: "",
         no_dynamic_linker: false,
         soname: "",
         sysroot: "",
+        nostdlib: false,
         map_file: "",
         script_file: "",
         version_script: "",
         dynamic_list: "",
+        export_list: "",
         init_sym: "_init",
         fini_sym: "_fini",
         json_diag_file: "",
@@ -213,29 +287,47 @@ pub func:options_default = Options() never fails {
         oformat_binary: false,
         export_dynamic: false,
         strip_all: false,
+        strip_debug: false,
+        locals: LocalSyms.LocalsDefault,
         gc_sections: false,
+        print_gc: false,
         start_stop_gc: false,
         eh_frame_hdr: false,
         relro: true,
         bind_now: true,
         execstack: false,
+        stack_size: 0u64,
         z_defs: false,
         z_muldefs: false,
         z_nocopyreloc: false,
-        z_nodelete: false,
-        bsymbolic: false,
+        dt_flags: 0u64,
+        dt_flags_1: 0u64,
+        no_relax: false,
+        ignore_undefined: false,
+        warn_undefined: false,
+        shlib_undefined: ShlibCheck.ShlibCheckDefault,
+        bsymbolic: Symbolic.SymbolicNone,
+        gnu_unique: true,
         disable_new_dtags: false,
         warn_backrefs: false,
         warn_dup_archive: false,
-        relocatable: false,
+        fatal_warnings: false,
+        no_warnings: false,
+        trace: false,
         max_page_size: 4096u64,
+        has_image_base: false,
+        image_base: 0u64,
         build_id: BuildIdKind.BuildIdNone,
         build_id_hex: "",
         orphan_handling: OrphanMode.OrphanPlace,
         lib_paths: raw list_init::<string>(8i64),
         rpaths: raw list_init::<string>(4i64),
-        undef_syms: raw list_init::<string>(4i64),
-        req_def_syms: raw list_init::<string>(4i64),
+        undef_syms: raw list_init::<StrId>(4i64),
+        req_def_syms: raw list_init::<StrId>(4i64),
+        export_syms: raw list_init::<StrId>(4i64),
+        exclude_libs: raw list_init::<StrId>(4i64),
+        defsyms: raw list_init::<DefSym>(4i64),
+        wraps: raw list_init::<WrapName>(4i64),
         inputs: raw list_init::<InputArg>(16i64)
     };
 };
@@ -243,8 +335,7 @@ pub func:options_default = Options() never fails {
 pub func:slot_plan_empty = SlotPlan() pure never fails {
     pass SlotPlan{
         allow_got_relax: false,
-        has_tls_ld_slot: false,
-        tls_ld_got_off: 0u64,
+        tls_ld_slot: NO_GOT_SLOT,
         has_static_tls: false,
         got_count: 0i64,
         plt_count: 0i64,
@@ -264,7 +355,7 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
 pub func:dyn_tables_empty = DynTables() pure never fails {
     pass DynTables{
         active: false, dynsym_count: 0i64, symoffset: 1i64, nbuckets: 1i64,
-        bloom_words: 1i64, dyn_entries: 0i64,
+        bloom_words: 1i64,
         tls_vaddr: 0u64, tls_filesz: 0u64, tls_memsz: 0u64, tls_align: 1u64, has_tls: false,
         eh_frame_size: 0u64, eh_frame_hdr_size: 0u64, eh_live_fdes: 0i64,
         sec_interp: NO_OUT_SEC, sec_build_id: NO_OUT_SEC, sec_gnu_hash: NO_OUT_SEC,
@@ -281,33 +372,37 @@ pub func:dyn_tables_empty = DynTables() pure never fails {
 pub func:session_init = Session() never fails {
     List<StrEntry>:strs = raw list_init::<StrEntry>(64i64);
     // Index 0 is the empty sentinel for NO_STR.
-    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64 });
+    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64, sym: NO_SYM, group: NO_GROUP, cand: 0i64 - 1i64 });
     List<int64>:sht = raw list_init::<int64>(256i64);
     for (int64:i in 0i64...256i64) { drop list_push(@sht, 0i64); }
-    List<int64>:symht = raw list_init::<int64>(256i64);
-    for (int64:j in 0i64...256i64) { drop list_push(@symht, 0i64); }
     Region:inputs = raw region_reserve();
+    Region:states = raw region_reserve();
     pass Session{
         opts: raw options_default(),
         str_map: raw region_reserve(),
         strings: move(strs),
         str_ht: move(sht),
-        sym_ht: move(symht),
         in_map: inputs,
         raw_bytes: raw region_view(inputs),
         img_map: raw region_reserve(),
+        rel_map: states,
+        rel_state: raw region_view(states),
         files: raw list_init::<InputFile>(16i64),
         input_secs: raw list_init::<InputSec>(64i64),
         input_syms: raw list_init::<InputSym>(128i64),
-        relocs: raw list_init::<InputReloc>(128i64),
         groups: raw list_init::<ComdatGroup>(8i64),
         merge_frags: raw list_init::<MergeFrag>(16i64),
         symbols: raw list_init::<Symbol>(128i64),
+        versioned: raw list_init::<VersionedSym>(4i64),
+        wanted: raw list_init::<SymId>(16i64),
+        synth_syms: raw list_init::<SymId>(16i64),
         out_secs: raw list_init::<OutSec>(32i64),
         phdrs: raw list_init::<Phdr>(16i64),
         got_slots: raw list_init::<GotSlot>(16i64),
         plt_slots: raw list_init::<PltSlot>(16i64),
         dyn_relocs: raw list_init::<DynReloc>(16i64),
+        needy_syms: raw list_init::<SymId>(16i64),
+        undef_uses: raw list_init::<UndefUse>(8i64),
         eh_cies: raw list_init::<EhCie>(8i64),
         eh_fdes: raw list_init::<EhFde>(16i64),
         eh_fallback_raw: false,
@@ -316,7 +411,7 @@ pub func:session_init = Session() never fails {
         shared_verdefs: raw list_init::<SharedVerDef>(16i64),
         ver_nodes: raw list_init::<VerNode>(8i64),
         ver_rules: raw list_init::<VerRule>(16i64),
-        dyn_list_syms: raw list_init::<StrId>(8i64),
+        export_rules: raw list_init::<VerRule>(8i64),
         has_script: false,
         script_entry: NO_STR,
         scr_exprs: raw list_init::<ScrExpr>(32i64),
@@ -326,21 +421,24 @@ pub func:session_init = Session() never fails {
         scr_stmts: raw list_init::<ScrTopStmt>(16i64),
         script_stack: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
+        input_pos: 0i64,
         slot_plan: raw slot_plan_empty(),
         dyn_tbls: raw dyn_tables_empty(),
         dynsym_items: raw list_init::<DynSymItem>(32i64),
         dynstr_bytes: raw list_init::<uint8>(256i64),
         verneed_libs: raw list_init::<VerNeedLib>(8i64),
         verneed_auxs: raw list_init::<VerNeedAux>(16i64),
+        needed_names: raw list_init::<StrId>(8i64),
         needed_offs: raw list_init::<uint32>(8i64),
+        dyn_entries: raw list_init::<DynEntry>(40i64),
         soname_off: 0u32,
-        rpath_off: 0u32,
         base_vaddr: 0400000hexu64,
         diags: raw list_init::<Diag>(16i64),
         related_places: raw list_init::<RelatedPlace>(16i64),
         error_count: 0i64,
         fatal_count: 0i64,
         warning_count: 0i64,
-        cli_failed: false
+        cli_failed: false,
+        cli_done: false
     };
 };

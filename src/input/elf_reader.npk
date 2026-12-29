@@ -164,15 +164,17 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
             relay cur_check(cur, sh_offset, sh_size);
         }
         if (!fs.is_dso) {
-            if (sh_type == SHT_NOBITS && sh_size > 040000000hexu64) {
-                pass raw refuse(s, fs, ELF_BAD_HEADER, "SHT_NOBITS section size exceeds 1 GiB limit");
+            if (sh_type == SHT_NOBITS && sh_size > IMAGE_MAX) {
+                pass raw refuse(s, fs, ELF_BAD_HEADER, "section too large");
             }
-            if ((sh_flags & SHF_ALLOC) != 0u64) {
-                if (align > 0u64 && (align > 0200000hexu64 || !(raw is_pow2_u64(align)))) {
-                    pass raw refuse(s, fs, ELF_BAD_HEADER, "invalid or excessive section sh_addralign");
-                }
-                if ((sh_flags & SHF_EXECINSTR) != 0u64 && sh_size > 0u64) { fs.has_code = true; }
+            bool:loaded = (sh_flags & SHF_ALLOC) != 0u64;
+            if (align > 0u64 && (align > SEC_ALIGN_MAX || !(raw is_pow2_u64(align)))) {
+                if (loaded) { pass raw refuse(s, fs, ELF_BAD_HEADER, "invalid or excessive section sh_addralign"); }
+                align = 1u64;
             }
+            // Its place in the file is all that depends on this one.
+            if (!loaded && align > 4096u64) { align = 1u64; }
+            if (loaded && (sh_flags & SHF_EXECINSTR) != 0u64 && sh_size > 0u64) { fs.has_code = true; }
             if (raw str_eq_lit(s, sname, ".note.GNU-stack")) {
                 fs.has_gnu_stack = true;
                 if ((sh_flags & SHF_EXECINSTR) != 0u64) { fs.gnu_stack_exec = true; }
@@ -377,7 +379,7 @@ func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uin
     uint32:nx = <-shndx;
     if (nx == SHN_UNDEF || nx == SHN_ABS) { pass true; }
     if (nx == SHN_COMMON) {
-        if (size > 040000000hexu64 || value > 01000000hexu64 ||
+        if (size > IMAGE_MAX || value > SEC_ALIGN_MAX ||
             (value > 0u64 && !(raw is_pow2_u64(value)))) {
             pass raw refuse(s, fs, ELF_BAD_SYMBOL, "invalid SHN_COMMON size or alignment");
         }
@@ -396,7 +398,7 @@ func:locate_symbol = bool(Session->:s, FileScan->:fs, int64:xindex, int64:k, uin
     } else if ((nx => int64) >= fs.sec_count) {
         pass raw refuse(s, fs, ELF_BAD_SHNDX, "st_shndx past last section");
     }
-    if (value > 040000000hexu64) {
+    if (value > IMAGE_MAX) {
         pass raw refuse(s, fs, ELF_BAD_SYMBOL, "symbol st_value out of range");
     }
     (<-sec) = SecId{ i: fs.first_sec + (nx => int64) + 1i64 };

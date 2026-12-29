@@ -1,7 +1,7 @@
 # Summary:
-Total number of checks                : 211
+Total number of checks                : 195
 Total number of unreachable checks    : 0
-Total number of safe checks           : 211
+Total number of safe checks           : 195
 Total number of definite unsafe checks: 0
 Total number of warnings              : 0
 

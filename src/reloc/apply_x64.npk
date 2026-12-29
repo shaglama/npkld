@@ -14,7 +14,6 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../input/reloc_view.npk".*;
-use "../input/eh_split.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
 use "./addresses.npk".*;
@@ -138,7 +137,6 @@ pub func:apply_reloc = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
 // along with its records (layout/eh_frame_hdr.npk).
 pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
     bool:ok = true;
-    bool:compact_eh = raw eh_is_compact(s);
     uint64:got_base = raw got_base_vaddr(s);
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[si];
@@ -146,8 +144,8 @@ pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
             (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_type == SHT_NOBITS) {
             continue;
         }
-        if (compact_eh && (raw is_eh_frame(s, sec))) { continue; }
         OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
+        if (os.sh_type == SHT_NOBITS) { continue; } // (NOLOAD) in a linker script
         uint64:off = os.file_off + sec.out_offset;
         uint64:va = os.vaddr +% sec.out_offset;
         for (int64:ri in 0i64...sec.reloc_count) {
@@ -214,7 +212,7 @@ pub func:apply_debug_relocs = bool(Session->:s, uint8[]:img) never fails {
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64 || sec.out_sec.i == 0i64 ||
-            (sec.sh_flags & SHF_ALLOC) != 0u64) {
+            (sec.sh_flags & SHF_ALLOC) != 0u64 || sec.sh_type == SHT_NOBITS) {
             continue;
         }
         uint64:off = s.out_secs[sec.out_sec.i - 1i64].file_off + sec.out_offset;

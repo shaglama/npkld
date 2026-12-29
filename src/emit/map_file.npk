@@ -1,128 +1,176 @@
-// Linker -Map=FILE writer (plan doc 03 §6 & WP-34).
+// The map: which address belongs to which section of which input (plan doc 03
+// section 6, doc 05 WP-34).
 //
-// Lists output sections, contributing input sections with paths as written,
-// and symbol addresses, distinguishing undefined, SHN_ABS 0, and vaddr 0.
+// The columns are those of ld.lld's maps, so that tools which read them can read
+// these. What has no section comes at the end, where a name that is undefined, one
+// that is the absolute number 0 and one at the address 0 don't look alike.
 
 mod:map_file;
 
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../reloc/addresses.npk".*;
+use "../layout/made_secs.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/out_file.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "../io/text_buf.npk".*;
+use "./symtab_out.npk".*;
 
-func:push_str = NIL(List<uint8>->:buf, string:txt) never fails {
-    drop list_reserve(buf, txt.len);
-    for (int64:i in 0i64...txt.len) { drop list_push(buf, txt.ptr[i]); }
+func:put_columns = NIL(TextBuf->:t, uint64:vma, uint64:lma, uint64:size, uint64:align) never fails {
+    drop text_hex(t, vma, 16i64);
+    drop text_put(t, " ");
+    drop text_hex(t, lma, 16i64);
+    drop text_put(t, " ");
+    drop text_hex(t, size, 8i64);
+    drop text_put(t, " ");
+    drop text_dec(t, align, 5i64);
+    drop text_put(t, " ");
     pass NIL;
 };
 
-func:hex_digit = uint8(uint64:d) pure never fails {
-    if (d < 10u64) { pass (48u64 + d) =>! uint8; }
-    pass (97u64 + (d - 10u64)) =>! uint8;
+// --- symbols by section ------------------------------------------------------
+
+// The section under which the map shows a symbol: a pool for what was cut in
+// pieces, and the linker's own .eh_frame for its records.
+func:shown_section = SecId(Session->:s, SecId:id) never fails {
+    if (id.i <= 0i64) { pass NO_SEC; }
+    InputSec->:sec = @s.input_secs[id.i - 1i64];
+    if (sec.body == SecBody.Pieces) { pass sec.pool; }
+    if (sec.body == SecBody.Records) { pass raw made_id(s, Made.EhFrame); }
+    pass id;
 };
 
-func:push_hex16 = NIL(List<uint8>->:buf, uint64:v) never fails {
-    drop list_reserve(buf, 16i64);
-    int64:sh = 60i64;
-    while (sh >= 0i64) decreases sh + 4i64 {
-        uint64:nib = (v >> (sh =>! uint64)) & 0Fhexu64;
-        drop list_push(buf, raw hex_digit(nib));
-        sh = sh - 4i64;
+func:global_section = SecId(Session->:s, Symbol->:g) never fails {
+    if (g.needs_copy) { pass raw made_id(s, is (g.copy_in_relro) : Made.CopyRelro : Made.CopyBss); }
+    if (g.def == DefKind.None || g.def == DefKind.SharedDef) { pass NO_SEC; }
+    pass raw shown_section(s, g.def_sec);
+};
+
+// The symbols that have a section, in the order of sections and addresses. A
+// value below Session.symbols.count is a global symbol, and above it a local one.
+func:symbols_by_section = List<SortItem>(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(s.symbols.count + 1i64);
+    for (int64:i in 0i64...s.symbols.count) {
+        if (!(raw is_listed_global(s, @s.symbols[i]))) { continue; }
+        if ((raw global_section(s, @s.symbols[i])).i <= 0i64) { continue; }
+        drop list_push(@items, SortItem{ key: s.symbols[i].final_vaddr, val: i });
     }
-    pass NIL;
-};
-
-func:push_hex8 = NIL(List<uint8>->:buf, uint64:v) never fails {
-    drop list_reserve(buf, 8i64);
-    int64:sh = 28i64;
-    while (sh >= 0i64) decreases sh + 4i64 {
-        uint64:nib = (v >> (sh =>! uint64)) & 0Fhexu64;
-        drop list_push(buf, raw hex_digit(nib));
-        sh = sh - 4i64;
+    for (int64:k in 0i64...s.input_syms.count) {
+        InputSym->:isym = @s.input_syms[k];
+        if (isym.bind != STB_LOCAL || isym.sec.i <= 0i64) { continue; }
+        if (!(raw is_listed_local(s, isym))) { continue; }
+        drop list_push(@items, SortItem{ key: raw input_vaddr(s, isym.sec, isym.value), val: s.symbols.count + k });
     }
+    drop sort_items(@items);
+    for (int64:i in 0i64...items.count) {
+        int64:v = items[i].val;
+        SecId:sec = is (v < s.symbols.count) : (raw global_section(s, @s.symbols[v])) :
+                                               (raw shown_section(s, s.input_syms[v - s.symbols.count].sec));
+        items[i].key = sec.i =>! uint64;
+    }
+    drop sort_items(@items);
+    pass move(items);
+};
+
+func:put_symbol_line = NIL(Session->:s, TextBuf->:t, int64:v, uint64:lma_offset) never fails {
+    uint64:at = 0u64;
+    uint64:size = 0u64;
+    StrId:name = NO_STR;
+    if (v < s.symbols.count) {
+        at = s.symbols[v].final_vaddr;
+        size = s.symbols[v].def_size;
+        name = s.symbols[v].name;
+    } else {
+        InputSym:isym = s.input_syms[v - s.symbols.count];
+        at = raw input_vaddr(s, isym.sec, isym.value);
+        size = isym.size;
+        name = isym.name;
+    }
+    drop put_columns(t, at, at +% lma_offset, size, 1u64);
+    drop text_put(t, "                ");
+    drop text_put(t, raw str_text(s, name));
+    drop text_put(t, "\n");
     pass NIL;
 };
 
-// Build complete -Map text bytes.
-pub func:build_map_bytes = List<uint8>(Session->:s) never fails {
-    List<uint8>:out = raw list_init::<uint8>(4096i64);
-    drop push_str(@out, "             VMA              LMA     Size Align Out     In      Symbol\n");
+// --- the parts ---------------------------------------------------------------
 
+func:put_sections = NIL(Session->:s, TextBuf->:t) never fails {
+    List<SortItem>:symbols = raw symbols_by_section(s);
+    List<int64>:first = raw list_init::<int64>(s.input_secs.count + 2i64); // by SecId
+    int64:at = 0i64;
+    for (int64:i in 0i64...(s.input_secs.count + 2i64)) {
+        while (at < symbols.count && symbols[at].key < (i =>! uint64)) decreases symbols.count - at { at = at + 1i64; }
+        drop list_push(@first, at);
+    }
     for (int64:oi in 0i64...s.out_secs.count) {
         OutSec:os = s.out_secs[oi];
-        drop push_hex16(@out, os.vaddr);
-        drop push_str(@out, " ");
-        drop push_hex16(@out, os.lma);
-        drop push_str(@out, " ");
-        drop push_hex8(@out, os.size);
-        drop push_str(@out, " ");
-        drop push_str(@out, int_to_string(os.align =>! int64));
-        drop push_str(@out, " ");
-        drop push_str(@out, raw str_text(s, os.name));
-        drop push_str(@out, "\n");
-
-        // Contributing input sections
-        for (int64:si in 0i64...s.input_secs.count) {
-            InputSec:sec = s.input_secs[si];
-            if (sec.discarded || sec.out_sec.i != os.id.i) { continue; }
-            InputFile:f = s.files[sec.file.i - 1i64];
-            drop push_hex16(@out, os.vaddr + sec.out_offset);
-            drop push_str(@out, " ");
-            drop push_hex16(@out, os.lma + sec.out_offset);
-            drop push_str(@out, " ");
-            drop push_hex8(@out, sec.sh_size);
-            drop push_str(@out, " ");
-            drop push_str(@out, int_to_string(sec.sh_addralign =>! int64));
-            drop push_str(@out, "         ");
-            drop push_str(@out, raw str_text(s, f.path));
-            if (f.member.i > 0i64) {
-                drop push_str(@out, "(");
-                drop push_str(@out, raw str_text(s, f.member));
-                drop push_str(@out, ")");
-            }
-            drop push_str(@out, ":(");
-            drop push_str(@out, raw str_text(s, sec.name));
-            drop push_str(@out, ")\n");
-
-            // Defined symbols in this input section
-            for (int64:gi in 0i64...s.symbols.count) {
-                Symbol:gs = s.symbols[gi];
-                if (gs.def == DefKind.None || gs.def == DefKind.SharedDef || gs.def_sec.i != sec.id.i) { continue; }
-                drop push_hex16(@out, gs.final_vaddr);
-                drop push_str(@out, " ");
-                drop push_hex16(@out, os.lma + sec.out_offset + gs.def_value);
-                drop push_str(@out, " ");
-                drop push_hex8(@out, gs.def_size);
-                drop push_str(@out, " 1                 ");
-                drop push_str(@out, raw str_text(s, gs.name));
-                drop push_str(@out, "\n");
+        uint64:lma_offset = os.lma -% os.vaddr;
+        drop put_columns(t, os.vaddr, os.lma, os.size, os.align);
+        drop text_put(t, raw str_text(s, os.name));
+        drop text_put(t, "\n");
+        for (int64:m in os.first_member...(os.first_member + os.member_count)) {
+            InputSec:sec = s.input_secs[s.members[m]];
+            drop put_columns(t, os.vaddr +% sec.out_offset, os.lma +% sec.out_offset, sec.sh_size, sec.sh_addralign);
+            drop text_put(t, "        ");
+            drop text_put(t, is (sec.file.i > 0i64) : (raw file_name_text(s, sec.file)) : "<internal>");
+            drop text_put(t, ":(");
+            drop text_put(t, raw str_text(s, sec.name));
+            drop text_put(t, ")\n");
+            for (int64:k in first[sec.id.i]...first[sec.id.i + 1i64]) {
+                drop put_symbol_line(s, t, symbols[k].val, lma_offset);
             }
         }
     }
+    pass NIL;
+};
 
-    // Special symbols (SHN_ABS, synthetic, undefined weak) clearly distinguished
-    drop push_str(@out, "\n# Special symbols\n");
-    for (int64:gi in 0i64...s.symbols.count) {
-        Symbol:gs = s.symbols[gi];
-        if (gs.def == DefKind.None) {
-            if (gs.refs.bits != REF_NONE) {
-                drop push_str(@out, "           UNDEF ");
-                drop push_str(@out, raw str_text(s, gs.name));
-                drop push_str(@out, "\n");
-            }
-        } else if (gs.def_shndx == SHN_ABS) {
-            drop push_hex16(@out, gs.final_vaddr);
-            drop push_str(@out, " ABS ");
-            drop push_str(@out, raw str_text(s, gs.name));
-            drop push_str(@out, "\n");
-        } else if (gs.is_synth) {
-            drop push_hex16(@out, gs.final_vaddr);
-            drop push_str(@out, " SYNTH ");
-            drop push_str(@out, raw str_text(s, gs.name));
-            drop push_str(@out, "\n");
+func:put_name_line = NIL(TextBuf->:t, string:kind, string:name) never fails {
+    drop text_put(t, kind);
+    drop text_put(t, name);
+    drop text_put(t, "\n");
+    pass NIL;
+};
+
+// Symbols without a section.
+func:put_other_symbols = NIL(Session->:s, TextBuf->:t) never fails {
+    drop text_put(t, "\n# Symbols without a section\n");
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol:g = s.symbols[i];
+        if (!(raw is_listed_global(s, @g)) || (raw global_section(s, @g)).i > 0i64) { continue; }
+        string:name = raw str_text(s, g.name);
+        if (g.def == DefKind.None) {
+            drop put_name_line(t, "           UNDEF ", name);
+        } else if (g.def == DefKind.SharedDef) {
+            drop text_put(t, "          IMPORT ");
+            drop text_put(t, name);
+            drop put_name_line(t, " from ", raw str_text(s, s.files[g.def_file.i - 1i64].soname));
+        } else {
+            drop text_hex(t, g.final_vaddr, 16i64);
+            drop put_name_line(t, is (g.is_synth) : " SYNTH " : " ABS ", name);
         }
     }
-    pass move(out);
+    pass NIL;
+};
+
+// Write the map to the file that -Map names, or to standard output for "-".
+pub func:write_map = bool(Session->:s) never fails {
+    TextBuf:t = raw text_new();
+    drop text_put(@t, "             VMA              LMA     Size Align Out     In      Symbol\n");
+    drop put_sections(s, @t);
+    drop put_other_symbols(s, @t);
+    if (!(raw str_eq(s.opts.map_file, "-"))) {
+        pass raw write_out_file(s, s.opts.map_file, raw text_view(@t), MODE_TEXT);
+    }
+    Result<NIL>:r = bytes_write_fd(raw text_view(@t), 1i64);
+    if (!r.is_error) { pass true; }
+    discard(raw diag_simple(s, OUT_MAP_WRITE, string_concat("standard output", raw because(r.err))));
+    pass false;
 };

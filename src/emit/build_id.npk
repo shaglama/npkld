@@ -14,6 +14,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
+use "../layout/made_secs.npk".*;
 
 func:rotr32 = uint32(uint32:x, uint32:n) pure never fails {
     pass (x >> n) | (x << (32u32 - n));
@@ -174,13 +175,20 @@ func:hex_nibble = uint8(uint8:c) pure never fails {
     pass 0u8;
 };
 
+// The size of the note that --build-id asks for.
+pub func:build_id_size = uint64(Session->:s) never fails {
+    pick (s.opts.build_id) {
+        (BuildIdKind.BuildIdNone) { pass 0u64; },
+        (BuildIdKind.BuildIdFast) { pass 32u64; }, // 12B header + 4B "GNU" + 16B
+        (BuildIdKind.BuildIdSha1) { pass 36u64; },
+        (BuildIdKind.BuildIdHex)  { pass 16u64 + (raw align_up((s.opts.build_id_hex.len / 2i64) =>! uint64, 4u64)); }
+    }
+};
+
 // Write GNU build-id note header with zeroed digest, then compute & patch final digest.
 pub func:emit_and_patch_build_id = NIL(Session->:s, uint8[]:img) never fails {
-    if (s.opts.build_id == BuildIdKind.BuildIdNone || s.dyn_tbls.sec_build_id.i <= 0i64) {
-        pass NIL;
-    }
-    OutSec:bs = s.out_secs[s.dyn_tbls.sec_build_id.i - 1i64];
-    int64:base = bs.file_off =>! int64;
+    if (!(raw has_made(s, Made.BuildId))) { pass NIL; }
+    int64:base = raw made_pos(s, Made.BuildId);
 
     uint32:descsz = 16u32;
     if (s.opts.build_id == BuildIdKind.BuildIdSha1) { descsz = 20u32; }

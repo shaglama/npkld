@@ -128,6 +128,8 @@ pub fixed int64:TLS_TPOFF_IN_DSO    = TLS + 3i64;
 pub fixed int64:LAY_CTORS           = LAY + 1i64;
 pub fixed int64:LAY_FLAT_TOO_BIG    = LAY + 2i64;
 pub fixed int64:LAY_NO_ENTRY        = LAY + 3i64;
+pub fixed int64:LAY_RWX             = LAY + 4i64;
+pub fixed int64:LAY_TOO_BIG         = LAY + 5i64;
 pub fixed int64:LAY_EXEC_STACK      = LAY + 20i64; // doc 03 section 1: NPKLD-LAY-020
 
 // Unwind (.eh_frame / .eh_frame_hdr)
@@ -219,6 +221,8 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == LAY_CTORS)           { pass "non-empty .ctors/.dtors sections are not supported"; }
     if (code == LAY_FLAT_TOO_BIG)    { pass "flat binary output exceeds 1 GiB limit"; }
     if (code == LAY_NO_ENTRY)        { pass "entry symbol not found; defaulting to start of text"; }
+    if (code == LAY_RWX)             { pass "output section would be both writable and executable"; }
+    if (code == LAY_TOO_BIG)         { pass "output is too big"; }
     if (code == LAY_EXEC_STACK)      { pass "input object requests or lacks .note.GNU-stack; stack remains non-executable"; }
     if (code == EHF_TRUNCATED)       { pass "truncated .eh_frame record"; }
     if (code == EHF_BAD_CIE)         { pass "invalid CIE pointer in .eh_frame FDE"; }

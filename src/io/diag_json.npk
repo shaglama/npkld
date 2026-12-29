@@ -153,6 +153,13 @@ pub func:diag_message = string(Session->:s, Diag:d) never fails {
     pass base;
 };
 
+// Why the system refused a file, to put behind its name in a message. The
+// language names only this one of the kernel's reasons.
+pub func:because = string(Error:e) never fails {
+    if (e == NotFound) { pass ": no such file or directory"; }
+    pass "";
+};
+
 // What --trace, --print-gc-sections and --version print goes to standard output.
 pub func:print_out = NIL(string:text) never fails {
     NioW:out = raw nio_stdout();

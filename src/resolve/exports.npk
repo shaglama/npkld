@@ -138,12 +138,8 @@ func:open_library = int64(Session->:s, SymId:sid) never fails {
     pass g.def_file.i - 1i64;
 };
 
-// Decide which --as-needed libraries the output needs: those a strong reference
-// from a kept section is bound to.
-pub func:finalize_as_needed = NIL(Session->:s) never fails {
-    for (int64:i in 0i64...s.files.count) {
-        if (s.files[i].kind == InputFileKind.SharedFile) { s.files[i].needed = !s.files[i].as_needed; }
-    }
+// With --gc-sections: the libraries that a section which is kept needs.
+func:find_libraries_in_use = NIL(Session->:s) never fails {
     // Only a library with a strongly referenced symbol can turn out to be needed.
     int64:undecided = 0i64;
     List<bool>:open = raw list_init::<bool>(s.files.count + 1i64);
@@ -172,6 +168,32 @@ pub func:finalize_as_needed = NIL(Session->:s) never fails {
             undecided = undecided - 1i64;
         }
     }
+    pass NIL;
+};
+
+// Decide which --as-needed libraries the output needs: those a strong reference
+// of an object is bound to. With --gc-sections it has to be in a kept section.
+pub func:finalize_as_needed = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind == InputFileKind.SharedFile) { s.files[i].needed = !s.files[i].as_needed; }
+    }
+    if (s.opts.gc_sections) {
+        drop find_libraries_in_use(s);
+        drop forget_unneeded_libraries(s);
+        pass NIL;
+    }
+    for (int64:i in 0i64...s.symbols.count) {
+        int64:lib = raw open_library(s, SymId{ i: i + 1i64 });
+        if (lib >= 0i64 && (raw ref_has_strong(s.symbols[i].refs))) { s.files[lib].needed = true; }
+    }
     drop forget_unneeded_libraries(s);
+
+    // The loader looks up every name an object mentions, used or not: that's how
+    // libstdc++ makes sure that it's new enough.
+    for (int64:i in 0i64...s.symbols.count) {
+        Symbol->:g = @s.symbols[i];
+        if (g.def != DefKind.None && g.def != DefKind.SharedDef) { continue; }
+        if (g.preemptible && (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) != 0u8) { g.in_dynsym = true; }
+    }
     pass NIL;
 };

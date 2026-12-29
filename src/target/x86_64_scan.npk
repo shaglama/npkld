@@ -93,6 +93,9 @@ func:record_of = SymId(Session->:s, Scan:m, InputReloc:rel) never fails {
     pass sid;
 };
 
+// A library that claims a larger object is damaged.
+fixed uint64:COPY_MAX = 0400000000hexu64; // 2^34
+
 func:need = NIL(Session->:s, SymId:sid, uint8:flag) never fails {
     Symbol->:g = @s.symbols[sid.i - 1i64];
     if (g.needs == 0u8) { drop list_push(@s.needy_syms, sid); }
@@ -122,6 +125,7 @@ func:fix_address = bool(Session->:s, InputSec->:sec, int64:ri, SymId:sid) never 
     else if (g.def_type == STT_OBJECT || g.def_type == STT_COMMON) {
         if (s.opts.z_nocopyreloc) { code = SYM_COPY_DISALLOWED; }
         else if (g.def_size == 0u64) { code = SYM_COPY_NO_SIZE; }
+        else if (g.def_size > COPY_MAX) { code = LAY_TOO_BIG; }
     } else if (g.def_type != STT_FUNC) {
         // Neither can be done without knowing which it is.
         pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against a library symbol without a type");
@@ -180,7 +184,7 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
 func:add_section_reloc = NIL(Session->:s, InputSec->:sec, InputReloc:rel, uint32:r_type, SymId:sym) never fails {
     if (sym.i > 0i64) { s.symbols[sym.i - 1i64].in_dynsym = true; }
     drop add_dyn_reloc(s, DynReloc{
-        table: DynTable.RelaDyn, area: DynArea.InSection, in_sec: sec.id, offset: rel.r_offset,
+        table: DynTable.RelaDyn, in_sec: sec.id, offset: rel.r_offset,
         r_type: r_type, sym: sym, addend: rel.r_addend
     });
     pass NIL;
@@ -267,6 +271,9 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
         if (!fits) { pass raw bad_reloc(s, sec, ri, SYM_TLS_MISMATCH, ""); }
     }
     if (is_tls) { pass raw scan_tls(s, m, sec, ri, rel, t); }
+    if (rt == R_X86_64_GOTOFF64 || rt == R_X86_64_GOTPC32 || rt == R_X86_64_GOTPC64) {
+        s.slot_plan.uses_got_base = true;
+    }
 
     if (rt == R_X86_64_PC32 || rt == R_X86_64_PC64 || rt == R_X86_64_PC16 || rt == R_X86_64_PC8 ||
         rt == R_X86_64_GOTOFF64) {
@@ -340,29 +347,25 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
 pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
     s.slot_plan.allow_got_relax = !s.has_script && !s.opts.no_relax &&
                                   (raw image_bound(s)) < (raw x86_64_target()).relax_max_img;
-    bool:compact = raw eh_is_compact(s);
     bool:ok = true;
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec:sec = s.input_secs[si];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.reloc_count == 0i64 ||
-            sec.sh_type == SHT_NOBITS) {
+            sec.sh_type == SHT_NOBITS || sec.body == SecBody.Records) {
             continue;
         }
-        if (compact && (raw is_eh_frame(s, @sec))) { continue; }
         if (!(raw scan_range(s, sec.id, 0i64, sec.reloc_count, 0u64, ~0u64))) { ok = false; }
     }
     // Of unwind data, only the records that stay count.
-    if (compact) {
-        for (int64:i in 0i64...s.eh_cies.count) {
-            EhCie:c = s.eh_cies[i];
-            if (!c.live) { continue; }
-            if (!(raw scan_range(s, c.sec, c.first_rel, c.rel_count, c.offset, c.offset + c.length))) { ok = false; }
-        }
-        for (int64:i in 0i64...s.eh_fdes.count) {
-            EhFde:f = s.eh_fdes[i];
-            if (!f.live) { continue; }
-            if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + f.length))) { ok = false; }
-        }
+    for (int64:i in 0i64...s.eh_cies.count) {
+        EhCie:c = s.eh_cies[i];
+        if (!c.live || s.input_secs[c.sec.i - 1i64].body != SecBody.Records) { continue; }
+        if (!(raw scan_range(s, c.sec, c.first_rel, c.rel_count, c.offset, c.offset + c.length))) { ok = false; }
+    }
+    for (int64:i in 0i64...s.eh_fdes.count) {
+        EhFde:f = s.eh_fdes[i];
+        if (!f.live || s.input_secs[f.sec.i - 1i64].body != SecBody.Records) { continue; }
+        if (!(raw scan_range(s, f.sec, f.first_rel, f.rel_count, f.offset, f.offset + f.length))) { ok = false; }
     }
     drop report_undefined(s);
     if (ok) { drop allocate_slots(s); }

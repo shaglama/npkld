@@ -1,17 +1,15 @@
-// SHF_MERGE string & constant deduplication (plan doc 01 section 1.3,
-// doc 03 section 4, doc 05 WP-18).
+// Sharing equal strings and constants (plan doc 01 section 1.3, doc 03
+// section 4, doc 05 WP-18).
 //
-// Eligible sections:
-//   - SHF_MERGE | SHF_STRINGS with sh_entsize in {1, 2, 4}
-//   - SHF_MERGE (non-string) with sh_entsize in 1..64
-//   - sh_size % sh_entsize == 0, not SHF_WRITE, and reloc_count == 0
-//   - Every PC-relative relocation against the section symbol has
-//     st_value + r_addend + 4 inside [0, sh_size); otherwise kept unmerged.
-// Exact deduplication by (output_section_bucket, flags, entsize, align, bytes).
+// A section can be cut into pieces if it is SHF_MERGE, isn't written to, has no
+// relocations of its own, and holds whole entries: NUL-terminated strings of
+// characters of 1, 2 or 4 bytes, or constants of up to 64 bytes. Of equal pieces
+// one is kept, in the pool of the output section, flags and entry size.
 
 mod:str_merge;
 
 use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
@@ -19,10 +17,10 @@ use "../resolve/intern.npk".*;
 use "../io/region.npk".*;
 use "../input/reloc_view.npk".*;
 
-func:is_merge_candidate = bool(InputSec:sec) pure never fails {
+func:can_cut = bool(InputSec->:sec) never fails {
     if (sec.discarded || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { pass false; }
-    if ((sec.sh_flags & SHF_ALLOC) == 0u64 || (sec.sh_flags & SHF_MERGE) == 0u64) { pass false; }
-    if ((sec.sh_flags & SHF_WRITE) != 0u64 || (sec.sh_flags & SHF_EXECINSTR) != 0u64) { pass false; }
+    if ((sec.sh_flags & SHF_MERGE) == 0u64 || sec.file.i <= 0i64) { pass false; }
+    if ((sec.sh_flags & (SHF_WRITE | SHF_EXECINSTR | SHF_TLS)) != 0u64) { pass false; }
     if (sec.reloc_count > 0i64) { pass false; }
     uint64:es = sec.sh_entsize;
     if ((sec.sh_flags & SHF_STRINGS) != 0u64) {
@@ -30,194 +28,168 @@ func:is_merge_candidate = bool(InputSec:sec) pure never fails {
     } else {
         if (es < 1u64 || es > 64u64) { pass false; }
     }
-    if ((sec.sh_size % es) != 0u64) { pass false; }
-    pass true;
+    pass (sec.sh_size % es) == 0u64;
 };
 
-func:frag_bytes_equal = bool(Session->:s, MergeFrag:a, MergeFrag:b) never fails {
-    if (a.size != b.size || a.entsize != b.entsize || a.align != b.align || a.sh_flags != b.sh_flags) {
-        pass false;
-    }
-    InputSec:sa = s.input_secs[a.src_sec.i - 1i64];
-    InputSec:sb = s.input_secs[b.src_sec.i - 1i64];
-    InputFile:fa = s.files[sa.file.i - 1i64];
-    InputFile:fb = s.files[sb.file.i - 1i64];
-    int64:oa = fa.data_off + (sa.sh_offset =>! int64) + (a.src_off =>! int64);
-    int64:ob = fb.data_off + (sb.sh_offset =>! int64) + (b.src_off =>! int64);
-    int64:n = a.size =>! int64;
-    pass raw bytes_equal(s.raw_bytes, oa, s.raw_bytes, ob, n);
+func:bytes_pos = int64(Session->:s, InputSec->:sec) never fails {
+    pass s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64);
 };
 
-// Return true if all `entsize` bytes at `off` in Session.raw_bytes are 0.
-func:is_zero_unit = bool(Session->:s, int64:off, int64:entsize) never fails {
+func:is_zero_unit = bool(Session->:s, int64:pos, int64:entsize) never fails {
     for (int64:i in 0i64...entsize) {
-        if (s.raw_bytes[off + i] != 0u8) { pass false; }
+        if (s.raw_bytes[pos + i] != 0u8) { pass false; }
     }
     pass true;
 };
 
-// Split eligible SHF_MERGE sections into MergeFrag pieces, falling back to
-// unmerged for any section hit by an out-of-range PC-relative section-sym reloc.
-pub func:split_merge_sections = NIL(Session->:s) never fails {
-    // 1. Mark candidate sections.
-    List<bool>:eligible = raw list_init::<bool>(s.input_secs.count + 1i64);
-    for (int64:i in 0i64...s.input_secs.count) {
-        drop list_push(@eligible, raw is_merge_candidate(s.input_secs[i]));
-    }
+// The offset a relocation against a section symbol means. The field of a
+// distance is 4 bytes before the end of its instruction, and the assembler has
+// taken those off the addend.
+pub func:section_target = uint64(InputSym->:isym, uint32:r_type, int64:addend) never fails {
+    pass isym.value +% (addend =>! uint64) +% (is (raw reloc_is_pcrel(r_type)) : 4u64 : 0u64);
+};
 
-    // 2. Check doc 01 section 1.3 PC-relative section-symbol safety rule across all relocs.
+// A reference to outside the section can't follow a piece, so such a section
+// stays whole.
+func:keep_whole_if_overrun = NIL(Session->:s, List<bool>->:cut) never fails {
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64) { continue; }
-        InputFile:f = s.files[sec.file.i - 1i64];
+        int64:first_sym = s.files[sec.file.i - 1i64].first_sym;
         for (int64:ri in 0i64...sec.reloc_count) {
             InputReloc:rel = raw reloc_get(s, sec, ri);
-            if (!(raw reloc_is_pcrel(rel.r_type))) { continue; }
-            InputSym:isym = s.input_syms[f.first_sym + rel.sym_index];
+            InputSym->:isym = @s.input_syms[first_sym + rel.sym_index];
             if (isym.typ != STT_SECTION || isym.sec.i <= 0i64) { continue; }
-            int64:tidx = isym.sec.i - 1i64;
-            if (!eligible[tidx]) { continue; }
-            InputSec:tsec = s.input_secs[tidx];
-            // Target must lie in [0, sh_size) for st_value + r_addend + 4.
-            int64:target = (isym.value =>! int64) + rel.r_addend + 4i64;
-            if (target < 0i64 || (target =>! uint64) >= tsec.sh_size) {
-                eligible[tidx] = false;
-            }
+            if (!(<-cut)[isym.sec.i - 1i64]) { continue; }
+            uint64:at = raw section_target(isym, rel.r_type, rel.r_addend);
+            if (at >= s.input_secs[isym.sec.i - 1i64].sh_size) { (<-cut)[isym.sec.i - 1i64] = false; }
         }
-    }
-
-    // 3. Split each eligible section into pieces.
-    for (int64:si in 0i64...s.input_secs.count) {
-        if (!eligible[si]) { continue; }
-        InputSec:sec = s.input_secs[si];
-        InputFile:f = s.files[sec.file.i - 1i64];
-        int64:base = f.data_off + (sec.sh_offset =>! int64);
-        int64:sz = sec.sh_size =>! int64;
-        int64:es = sec.sh_entsize =>! int64;
-        uint64:al = sec.sh_addralign;
-        if (al < sec.sh_entsize) { al = sec.sh_entsize; }
-        uint64:fl = sec.sh_flags & (SHF_ALLOC | SHF_MERGE | SHF_STRINGS);
-        bool:is_str = (sec.sh_flags & SHF_STRINGS) != 0u64;
-
-        // For SHF_STRINGS, verify the section ends with a NUL terminator unit; else keep whole.
-        if (is_str && !(raw is_zero_unit(s, base + sz - es, es))) {
-            continue;
-        }
-
-        int64:first_f = s.merge_frags.count;
-        int64:pos = 0i64;
-        while (pos < sz) decreases sz - pos {
-            int64:start = pos;
-            if (is_str) {
-                while (pos < sz) decreases sz - pos {
-                    bool:z = raw is_zero_unit(s, base + pos, es);
-                    pos = pos + es;
-                    if (z) { break; }
-                }
-            } else {
-                pos = pos + es;
-            }
-            int64:flen = pos - start;
-            uint64:h = raw bytes_hash(s.raw_bytes, base + start, flen);
-            // Mix flags/entsize/align into hash so buckets separate cleanly.
-            h = h ^ (fl *% 09E3779B1hexu64) ^ (sec.sh_entsize *% 085EBCA6Bhexu64) ^ (al *% 0C2B2AE35hexu64);
-            int64:fidx = s.merge_frags.count;
-            drop list_push(@s.merge_frags, MergeFrag{
-                id: MergeFragId{ i: fidx + 1i64 },
-                src_sec: sec.id,
-                src_off: start =>! uint64,
-                size: flen =>! uint64,
-                align: al,
-                entsize: sec.sh_entsize,
-                sh_flags: fl,
-                hash: h,
-                canon_idx: fidx,
-                out_sec: NO_OUT_SEC,
-                out_off: 0u64,
-                live: true
-            });
-        }
-        sec.merged = true;
-        sec.first_frag = first_f;
-        sec.frag_count = s.merge_frags.count - first_f;
-        s.input_secs[si] = sec;
     }
     pass NIL;
 };
 
-// Binary search for the MergeFrag index in `sec` containing `offset_in_sec`. Returns -1 if not found.
-pub func:find_merge_frag = int64(Session->:s, SecId:sec_id, uint64:off) never fails {
-    if (sec_id.i <= 0i64 || sec_id.i > s.input_secs.count) { pass (0i64 - 1i64); }
-    InputSec:sec = s.input_secs[sec_id.i - 1i64];
-    if (!sec.merged || sec.frag_count <= 0i64) { pass (0i64 - 1i64); }
-    int64:lo = 0i64;
-    int64:hi = sec.frag_count;
-    while (lo < hi) decreases hi - lo {
+func:add_piece = NIL(Session->:s, int64:pos, int64:size) never fails {
+    uint64:h = raw bytes_hash(s.raw_bytes, pos, size);
+    drop list_push(@s.pieces, Piece{ pos: pos, to: 0i64, hash: (h >> 32u64) =>! uint32, live: true });
+    pass NIL;
+};
+
+func:cut_section = NIL(Session->:s, int64:si) never fails {
+    InputSec:sec = s.input_secs[si];
+    int64:base = raw bytes_pos(s, @sec);
+    int64:stop = base + (sec.sh_size =>! int64);
+    int64:es = sec.sh_entsize =>! int64;
+    bool:strings = (sec.sh_flags & SHF_STRINGS) != 0u64;
+    if (strings && !(raw is_zero_unit(s, stop - es, es))) { pass NIL; }
+
+    sec.first_piece = s.pieces.count;
+    int64:pos = base;
+    while (pos < stop) decreases stop - pos {
+        int64:start = pos;
+        if (!strings) { pos = pos + es; }
+        else if (es == 1i64) { pos = pos + (raw bytes_cstr_len(s.raw_bytes, pos, stop)) + 1i64; }
+        else {
+            while (!(raw is_zero_unit(s, pos, es))) decreases stop - pos { pos = pos + es; }
+            pos = pos + es;
+        }
+        drop add_piece(s, start, pos - start);
+    }
+    sec.piece_count = s.pieces.count - sec.first_piece;
+    drop list_push(@s.pieces, Piece{ pos: stop, to: 0i64, hash: 0u32, live: false });
+    sec.body = SecBody.Pieces;
+    s.input_secs[si] = sec;
+    pass NIL;
+};
+
+// Cut up every section that allows it.
+pub func:cut_merge_sections = NIL(Session->:s) never fails {
+    List<bool>:cut = raw list_init::<bool>(s.input_secs.count + 1i64);
+    bool:found = false;
+    for (int64:i in 0i64...s.input_secs.count) {
+        bool:yes = raw can_cut(@s.input_secs[i]);
+        if (yes) { found = true; }
+        drop list_push(@cut, yes);
+    }
+    if (!found) { pass NIL; }
+    drop keep_whole_if_overrun(s, @cut);
+    for (int64:i in 0i64...cut.count) {
+        if (cut[i]) { drop cut_section(s, i); }
+    }
+    pass NIL;
+};
+
+// The piece that offset `off` of a section is in, or -1.
+pub func:find_piece = int64(Session->:s, InputSec->:sec, uint64:off) never fails {
+    if (sec.body != SecBody.Pieces || off >= sec.sh_size) { pass 0i64 - 1i64; }
+    int64:pos = (raw bytes_pos(s, sec)) + (off =>! int64);
+    int64:lo = sec.first_piece;
+    int64:hi = sec.first_piece + sec.piece_count;
+    while ((hi - lo) > 1i64) decreases hi - lo {
         int64:mid = lo + ((hi - lo) / 2i64);
-        MergeFrag:mf = s.merge_frags[sec.first_frag + mid];
-        if (off < mf.src_off) {
-            hi = mid;
-        } else if (off >= (mf.src_off + mf.size)) {
-            lo = mid + 1i64;
-        } else {
-            pass sec.first_frag + mid;
-        }
+        if (s.pieces[mid].pos <= pos) { lo = mid; }
+        else { hi = mid; }
     }
-    pass (0i64 - 1i64);
+    pass lo;
 };
 
-// Deduplicate all live MergeFrags into canonical representatives in order of first use.
-pub func:dedup_merge_frags = NIL(Session->:s) never fails {
-    int64:n = s.merge_frags.count;
-    if (n == 0i64) { pass NIL; }
-    int64:cap = 256i64;
-    while (cap < (n * 2i64)) decreases (n * 2i64) - cap { cap = cap * 2i64; }
-    List<int64>:ht = raw list_init::<int64>(cap);
-    for (int64:i in 0i64...cap) { drop list_push(@ht, 0i64 - 1i64); }
-    uint64:mask = (cap - 1i64) =>! uint64;
+func:same_piece = bool(Session->:s, int64:a, int64:b) never fails {
+    int64:size = s.pieces[a + 1i64].pos - s.pieces[a].pos;
+    if ((s.pieces[b + 1i64].pos - s.pieces[b].pos) != size) { pass false; }
+    pass raw bytes_equal(s.raw_bytes, s.pieces[a].pos, s.raw_bytes, s.pieces[b].pos, size);
+};
 
-    for (int64:i in 0i64...n) {
-        MergeFrag:mf = s.merge_frags[i];
-        if (!mf.live) { continue; }
-        InputSec:sec = s.input_secs[mf.src_sec.i - 1i64];
-        if (sec.discarded) {
-            mf.live = false;
-            s.merge_frags[i] = mf;
-            continue;
-        }
-        int64:slot = (mf.hash & mask) =>! int64;
-        int64:steps = 0i64;
-        while (steps < cap) decreases cap - steps {
-            int64:cur = ht[slot];
-            if (cur < 0i64) {
-                ht[slot] = i;
-                mf.canon_idx = i;
-                s.merge_frags[i] = mf;
-                break;
+// Give every live piece its place in the pool of its section, in order of first
+// use, and so every pool its size.
+pub func:fill_pools = NIL(Session->:s) never fails {
+    if (s.pools.count == 0i64) { pass NIL; }
+    int64:cap = 256i64;
+    while (cap < (s.pieces.count * 2i64)) decreases (s.pieces.count * 2i64) - cap { cap = cap * 2i64; }
+    // Hash table of the kept pieces: their numbers plus 1.
+    List<int64>:table = raw list_init::<int64>(cap);
+    for (int64:i in 0i64...cap) { drop list_push(@table, 0i64); }
+    for (int64:si in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.body != SecBody.Pieces || sec.discarded || sec.pool.i <= 0i64) { continue; }
+        uint64:align = s.input_secs[sec.pool.i - 1i64].sh_addralign;
+        uint64:size = s.input_secs[sec.pool.i - 1i64].sh_size;
+        // An odd multiplier gives every pool another value. So equal bytes with an
+        // equal key are in the same pool.
+        uint32:pool_key = ((sec.pool.i =>! uint64) & 0FFFFFFFFhexu64) =>! uint32;
+        pool_key = pool_key *% 09E3779B1hexu32;
+        for (int64:i in sec.first_piece...(sec.first_piece + sec.piece_count)) {
+            Piece:p = s.pieces[i];
+            if (!p.live) { continue; }
+            uint32:key = p.hash ^ pool_key;
+            s.pieces[i].hash = key;
+            int64:slot = (key => int64) & (cap - 1i64);
+            int64:same = 0i64 - 1i64;
+            while (table[slot] != 0i64 && same < 0i64) unbounded { // never more than half full
+                int64:kept = table[slot] - 1i64;
+                if (s.pieces[kept].hash == key && (raw same_piece(s, kept, i))) { same = kept; }
+                else { slot = (slot + 1i64) & (cap - 1i64); }
             }
-            MergeFrag:cmf = s.merge_frags[cur];
-            if (cmf.hash == mf.hash && (raw frag_bytes_equal(s, cmf, mf))) {
-                mf.canon_idx = cur;
-                s.merge_frags[i] = mf;
-                break;
+            if (same >= 0i64) {
+                s.pieces[i].to = 0i64 - 1i64 - same;
+                continue;
             }
-            slot = slot + 1i64;
-            if (slot >= cap) { slot = 0i64; }
-            steps = steps + 1i64;
+            table[slot] = i + 1i64;
+            size = raw align_up(size, align);
+            s.pieces[i].to = size =>! int64;
+            size = size + ((s.pieces[i + 1i64].pos - p.pos) =>! uint64);
         }
+        s.input_secs[sec.pool.i - 1i64].sh_size = size;
     }
     pass NIL;
 };
 
-// Compute final VMA of `off_in_sec` inside a merged section.
-pub func:resolve_merged_addr = bool(Session->:s, SecId:sec_id, uint64:off_in_sec, uint64->:out_vaddr) never fails {
-    int64:fidx = raw find_merge_frag(s, sec_id, off_in_sec);
-    if (fidx < 0i64) { pass false; }
-    MergeFrag:mf = s.merge_frags[fidx];
-    uint64:intra = off_in_sec - mf.src_off;
-    MergeFrag:cmf = s.merge_frags[mf.canon_idx];
-    if (cmf.out_sec.i <= 0i64) { pass false; }
-    OutSec:os = s.out_secs[cmf.out_sec.i - 1i64];
-    (<-out_vaddr) = os.vaddr + cmf.out_off + intra;
+// Where offset `off` of a cut-up section went, as an offset in its pool. False
+// if it's in no piece.
+pub func:pool_offset = bool(Session->:s, InputSec->:sec, uint64:off, uint64->:out) never fails {
+    int64:i = raw find_piece(s, sec, off);
+    if (i < 0i64) { pass false; }
+    uint64:inside = ((raw bytes_pos(s, sec)) - s.pieces[i].pos + (off =>! int64)) =>! uint64;
+    int64:to = s.pieces[i].to;
+    if (to < 0i64) { to = s.pieces[0i64 - 1i64 - to].to; }
+    (<-out) = (to =>! uint64) + inside;
     pass true;
 };

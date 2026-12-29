@@ -19,6 +19,10 @@ use "../io/region.npk".*;
 use "./dyn_relocs.npk".*;
 use "./gnu_hash.npk".*;
 use "./eh_frame_hdr.npk".*;
+use "./made_secs.npk".*;
+use "./property_note.npk".*;
+use "./sec_group.npk".*;
+use "../emit/build_id.npk".*;
 
 // System V ELF hash (used in Elf64_Verdef.vd_hash and Elf64_Vernaux.vna_hash).
 pub func:elf_sysv_hash = uint32(string:s) pure never fails {
@@ -50,41 +54,32 @@ func:join_rpaths = string(Session->:s) never fails {
     pass out;
 };
 
-// The sizes of the synthetic sections. Those of size 0 aren't made.
-#[derive(Copy)]
-pub struct:DynSizes = {
-    uint64:interp_sz;
-    uint64:gnu_hash_sz;
-    uint64:dynsym_sz;
-    uint64:dynstr_sz;
-    uint64:versym_sz;
-    uint64:verdef_sz;
-    uint64:verneed_sz;
-    uint64:rela_dyn_sz;
-    uint64:rela_plt_sz;
-    uint64:rela_iplt_sz;
-    uint64:plt_sz;
-    uint64:plt_got_sz;
-    uint64:iplt_sz;
-    uint64:dynamic_sz;
-    uint64:got_sz;
-    uint64:got_plt_sz;
-    int64:verdef_num;
-    int64:verneed_num;
-};
-
 // --- .dynamic ----------------------------------------------------------------
 
 func:dt_value = NIL(Session->:s, uint64:tag, uint64:value) never fails {
     drop list_push(@s.dyn_entries, DynEntry{
-        tag: tag, kind: DynValue.PlainValue, value: value, sec: NO_STR, sym: NO_SYM
+        tag: tag, kind: DynValue.PlainValue, value: value, sec: NO_SEC, name: NO_STR, sym: NO_SYM
     });
     pass NIL;
 };
 
-func:dt_section = NIL(Session->:s, uint64:tag, DynValue:kind, string:name) never fails {
+func:dt_address = NIL(Session->:s, uint64:tag, Made:which) never fails {
     drop list_push(@s.dyn_entries, DynEntry{
-        tag: tag, kind: kind, value: 0u64, sec: raw intern_str(s, name), sym: NO_SYM
+        tag: tag, kind: DynValue.SecAddress, value: 0u64, sec: raw made_id(s, which), name: NO_STR, sym: NO_SYM
+    });
+    pass NIL;
+};
+
+func:dt_size = NIL(Session->:s, uint64:tag, Made:which) never fails {
+    drop list_push(@s.dyn_entries, DynEntry{
+        tag: tag, kind: DynValue.SecSize, value: 0u64, sec: raw made_id(s, which), name: NO_STR, sym: NO_SYM
+    });
+    pass NIL;
+};
+
+func:dt_named = NIL(Session->:s, uint64:tag, DynValue:kind, string:name) never fails {
+    drop list_push(@s.dyn_entries, DynEntry{
+        tag: tag, kind: kind, value: 0u64, sec: NO_SEC, name: raw intern_str(s, name), sym: NO_SYM
     });
     pass NIL;
 };
@@ -96,25 +91,26 @@ func:dt_function = NIL(Session->:s, uint64:tag, string:name) never fails {
     DefKind:def = s.symbols[sid.i - 1i64].def;
     if (def == DefKind.None || def == DefKind.SharedDef) { pass NIL; }
     drop list_push(@s.dyn_entries, DynEntry{
-        tag: tag, kind: DynValue.SymAddress, value: 0u64, sec: NO_STR, sym: sid
+        tag: tag, kind: DynValue.SymAddress, value: 0u64, sec: NO_SEC, name: NO_STR, sym: sid
     });
     pass NIL;
 };
 
-func:dt_array = NIL(Session->:s, uint64:tag, uint64:size_tag, uint32:sh_type, string:name) never fails {
+func:dt_array = NIL(Session->:s, uint64:tag, uint64:size_tag, string:name) never fails {
     bool:found = false;
     for (int64:i in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_size == 0u64) { continue; }
-        if (sec.sh_type == sh_type || (raw str_starts_lit(s, sec.name, name))) { found = true; break; }
+        if (!(raw str_starts_lit(s, sec.name, name))) { continue; }
+        if (raw str_eq(raw family_of(raw str_text(s, sec.name)), name)) { found = true; break; }
     }
     if (!found) { pass NIL; }
-    drop dt_section(s, tag, DynValue.SecAddress, name);
-    drop dt_section(s, size_tag, DynValue.SecSize, name);
+    drop dt_named(s, tag, DynValue.NamedAddress, name);
+    drop dt_named(s, size_tag, DynValue.NamedSize, name);
     pass NIL;
 };
 
-func:plan_dynamic = NIL(Session->:s, DynSizes->:ds, uint32:rpath_off) never fails {
+func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
     for (int64:i in 0i64...s.needed_offs.count) {
         drop dt_value(s, DT_NEEDED, s.needed_offs[i] => uint64);
     }
@@ -125,28 +121,28 @@ func:plan_dynamic = NIL(Session->:s, DynSizes->:ds, uint32:rpath_off) never fail
     drop dt_function(s, DT_INIT, s.opts.init_sym);
     drop dt_function(s, DT_FINI, s.opts.fini_sym);
     if (s.opts.mode != LinkMode.SharedDso) {
-        drop dt_array(s, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, SHT_PREINIT_ARRAY, ".preinit_array");
+        drop dt_array(s, DT_PREINIT_ARRAY, DT_PREINIT_ARRAYSZ, ".preinit_array");
     }
-    drop dt_array(s, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, SHT_INIT_ARRAY, ".init_array");
-    drop dt_array(s, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, SHT_FINI_ARRAY, ".fini_array");
+    drop dt_array(s, DT_INIT_ARRAY, DT_INIT_ARRAYSZ, ".init_array");
+    drop dt_array(s, DT_FINI_ARRAY, DT_FINI_ARRAYSZ, ".fini_array");
 
-    drop dt_section(s, DT_GNU_HASH, DynValue.SecAddress, ".gnu.hash");
-    drop dt_section(s, DT_STRTAB, DynValue.SecAddress, ".dynstr");
-    drop dt_section(s, DT_SYMTAB, DynValue.SecAddress, ".dynsym");
-    drop dt_section(s, DT_STRSZ, DynValue.SecSize, ".dynstr");
+    drop dt_address(s, DT_GNU_HASH, Made.GnuHash);
+    drop dt_address(s, DT_STRTAB, Made.DynStr);
+    drop dt_address(s, DT_SYMTAB, Made.DynSym);
+    drop dt_size(s, DT_STRSZ, Made.DynStr);
     drop dt_value(s, DT_SYMENT, ELF64_SYM_SIZE);
     if (s.opts.mode != LinkMode.SharedDso) { drop dt_value(s, DT_DEBUG, 0u64); }
-    if (ds.rela_dyn_sz > 0u64) {
-        drop dt_section(s, DT_RELA, DynValue.SecAddress, ".rela.dyn");
-        drop dt_section(s, DT_RELASZ, DynValue.SecSize, ".rela.dyn");
+    if (raw has_made(s, Made.RelaDyn)) {
+        drop dt_address(s, DT_RELA, Made.RelaDyn);
+        drop dt_size(s, DT_RELASZ, Made.RelaDyn);
         drop dt_value(s, DT_RELAENT, ELF64_RELA_SIZE);
         if (s.slot_plan.relacount > 0i64) { drop dt_value(s, DT_RELACOUNT, s.slot_plan.relacount =>! uint64); }
     }
-    if (ds.rela_plt_sz > 0u64) {
-        drop dt_section(s, DT_PLTGOT, DynValue.SecAddress, ".got.plt");
-        drop dt_section(s, DT_PLTRELSZ, DynValue.SecSize, ".rela.plt");
+    if (raw has_made(s, Made.RelaPlt)) {
+        drop dt_address(s, DT_PLTGOT, Made.GotPlt);
+        drop dt_size(s, DT_PLTRELSZ, Made.RelaPlt);
         drop dt_value(s, DT_PLTREL, DT_RELA);
-        drop dt_section(s, DT_JMPREL, DynValue.SecAddress, ".rela.plt");
+        drop dt_address(s, DT_JMPREL, Made.RelaPlt);
     }
 
     uint64:flags = 0u64;
@@ -161,27 +157,30 @@ func:plan_dynamic = NIL(Session->:s, DynSizes->:ds, uint32:rpath_off) never fail
     flags_1 = flags_1 | s.opts.dt_flags_1;
     if (flags_1 != 0u64) { drop dt_value(s, DT_FLAGS_1, flags_1); }
 
-    if (ds.versym_sz > 0u64) { drop dt_section(s, DT_VERSYM, DynValue.SecAddress, ".gnu.version"); }
-    if (ds.verdef_num > 0i64) {
-        drop dt_section(s, DT_VERDEF, DynValue.SecAddress, ".gnu.version_d");
-        drop dt_value(s, DT_VERDEFNUM, ds.verdef_num =>! uint64);
+    if (raw has_made(s, Made.VerSym)) { drop dt_address(s, DT_VERSYM, Made.VerSym); }
+    if (raw has_made(s, Made.VerDef)) {
+        drop dt_address(s, DT_VERDEF, Made.VerDef);
+        drop dt_value(s, DT_VERDEFNUM, s.dyn_tbls.verdef_num =>! uint64);
     }
-    if (ds.verneed_num > 0i64) {
-        drop dt_section(s, DT_VERNEED, DynValue.SecAddress, ".gnu.version_r");
-        drop dt_value(s, DT_VERNEEDNUM, ds.verneed_num =>! uint64);
+    if (raw has_made(s, Made.VerNeed)) {
+        drop dt_address(s, DT_VERNEED, Made.VerNeed);
+        drop dt_value(s, DT_VERNEEDNUM, s.dyn_tbls.verneed_num =>! uint64);
     }
     drop dt_value(s, DT_NULL, 0u64);
     pass NIL;
 };
 
 func:dyn_entry_value = uint64(Session->:s, DynEntry:e) never fails {
-    if (e.kind == DynValue.PlainValue) { pass e.value; }
-    if (e.kind == DynValue.SymAddress) { pass raw sym_address(s, e.sym); }
-    for (int64:i in 0i64...s.out_secs.count) {
-        OutSec->:os = @s.out_secs[i];
-        if (os.name.i == e.sec.i) { pass is (e.kind == DynValue.SecSize) : os.size : os.vaddr; }
+    pick (e.kind) {
+        (DynValue.PlainValue) { pass e.value; },
+        (DynValue.SecAddress) { pass raw input_vaddr(s, e.sec, 0u64); },
+        (DynValue.SecSize)    { pass s.input_secs[e.sec.i - 1i64].sh_size; },
+        (DynValue.SymAddress) { pass raw sym_address(s, e.sym); },
+        (*)                   { }
     }
-    pass 0u64;
+    OutSecId:os = s.strings[e.name.i].out;
+    if (os.i <= 0i64) { pass 0u64; }
+    pass is (e.kind == DynValue.NamedSize) : s.out_secs[os.i - 1i64].size : s.out_secs[os.i - 1i64].vaddr;
 };
 
 // --- symbol versions (doc 01 section 4) --------------------------------------
@@ -322,36 +321,58 @@ func:plan_needed = NIL(Session->:s) never fails {
     pass NIL;
 };
 
-// Pre-layout: fix .dynsym order, .dynstr, versions, and exact sizes of ALL synthetic sections.
-pub func:plan_dynamic_tables = DynSizes(Session->:s) never fails {
-    drop plan_eh_frame(s);
-    bool:has_dyn = raw link_mode_has_dynamic(s.opts.mode);
-    s.dyn_tbls.active = has_dyn;
-    uint64:plts = s.slot_plan.plt_count =>! uint64;
+func:set_copy_section = NIL(Session->:s, Made:which, int64:size, uint64:align) never fails {
+    drop set_made_size(s, which, size =>! uint64);
+    SecId:id = raw made_id(s, which);
+    s.input_secs[id.i - 1i64].sh_addralign = align;
+    pass NIL;
+};
 
-    DynSizes:ds = DynSizes{
-        interp_sz: 0u64, gnu_hash_sz: 0u64, dynsym_sz: 0u64, dynstr_sz: 0u64,
-        versym_sz: 0u64, verdef_sz: 0u64, verneed_sz: 0u64,
-        rela_dyn_sz: (s.slot_plan.rela_dyn_count =>! uint64) * ELF64_RELA_SIZE,
-        rela_plt_sz: (s.slot_plan.rela_plt_count =>! uint64) * ELF64_RELA_SIZE,
-        rela_iplt_sz: (s.slot_plan.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE,
-        // PLT0 and the three reserved words of .got.plt serve all stubs.
-        plt_sz: is (plts > 0u64) : (16u64 + (plts * 16u64)) : 0u64,
-        plt_got_sz: (s.slot_plan.plt_got_count =>! uint64) * 8u64,
-        iplt_sz: (s.slot_plan.iplt_count =>! uint64) * 16u64,
-        dynamic_sz: 0u64,
-        got_sz: (s.slot_plan.got_count =>! uint64) * 8u64,
-        got_plt_sz: is (has_dyn || plts > 0u64) : (24u64 + (plts * 8u64)) : 0u64,
-        verdef_num: 0i64, verneed_num: 0i64
-    };
-    if (!has_dyn) { pass ds; }
+func:refers_to_got = bool(Session->:s) never fails {
+    if (s.slot_plan.uses_got_base) { pass true; }
+    SymId:sid = raw sym_find(s, raw intern_str(s, "_GLOBAL_OFFSET_TABLE_"));
+    if (sid.i <= 0i64) { pass false; }
+    pass s.symbols[sid.i - 1i64].is_synth;
+};
+
+// What the scan has decided on: slots, stubs, copies and relocations.
+func:size_slots = NIL(Session->:s) never fails {
+    SlotPlan:sp = s.slot_plan;
+    uint64:plts = sp.plt_count =>! uint64;
+    drop set_made_size(s, Made.RelaDyn, (sp.rela_dyn_count =>! uint64) * ELF64_RELA_SIZE);
+    drop set_made_size(s, Made.RelaPlt, (sp.rela_plt_count =>! uint64) * ELF64_RELA_SIZE);
+    drop set_made_size(s, Made.RelaIplt, (sp.rela_iplt_count =>! uint64) * ELF64_RELA_SIZE);
+    drop set_made_size(s, Made.PltGot, (sp.plt_got_count =>! uint64) * 8u64);
+    drop set_made_size(s, Made.Iplt, (sp.iplt_count =>! uint64) * 16u64);
+    drop set_made_size(s, Made.Got, (sp.got_count =>! uint64) * 8u64);
+    // PLT0 and the three reserved words of .got.plt serve all stubs.
+    if (plts > 0u64) { drop set_made_size(s, Made.Plt, 16u64 + (plts * 16u64)); }
+    if (plts > 0u64 || s.dyn_tbls.active || (raw refers_to_got(s))) {
+        drop set_made_size(s, Made.GotPlt, 24u64 + (plts * 8u64));
+    }
+    drop set_copy_section(s, Made.CopyRelro, sp.copy_relro_size, sp.copy_relro_align);
+    drop set_copy_section(s, Made.CopyBss, sp.copy_bss_size, sp.copy_bss_align);
+    pass NIL;
+};
+
+// Fix .dynsym, .dynstr, the versions and .dynamic, and so the size of every
+// section that the linker makes.
+pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
+    s.dyn_tbls.active = raw link_mode_has_dynamic(s.opts.mode);
+    drop plan_eh_frame(s);
+    drop size_slots(s);
+    if (s.opts.mode != LinkMode.FlatBinary) {
+        drop set_made_size(s, Made.Property, raw property_note_size(s));
+        drop set_made_size(s, Made.BuildId, raw build_id_size(s));
+    }
+    if (!s.dyn_tbls.active) { pass NIL; }
 
     if ((s.opts.mode == LinkMode.DynamicExec || s.opts.mode == LinkMode.PieExec) &&
         s.opts.interp.len > 0i64 && !s.opts.no_dynamic_linker) {
-        ds.interp_sz = (s.opts.interp.len + 1i64) =>! uint64;
+        drop set_made_size(s, Made.Interp, (s.opts.interp.len + 1i64) =>! uint64);
     }
-    ds.gnu_hash_sz = raw plan_dynsym_and_gnu_hash(s);
-    ds.dynsym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * ELF64_SYM_SIZE;
+    drop set_made_size(s, Made.GnuHash, raw plan_dynsym_and_gnu_hash(s));
+    drop set_made_size(s, Made.DynSym, (s.dyn_tbls.dynsym_count =>! uint64) * ELF64_SYM_SIZE);
 
     drop list_push(@s.dynstr_bytes, 0u8);
     drop plan_needed(s);
@@ -365,29 +386,25 @@ pub func:plan_dynamic_tables = DynSizes(Session->:s) never fails {
 
     int64:named = is (s.opts.mode == LinkMode.SharedDso) : (raw named_versions(s)) : 0i64;
     if (named > 0i64) {
-        ds.verdef_num = named + 1i64;
-        ds.verdef_sz = raw plan_verdefs(s);
+        s.dyn_tbls.verdef_num = named + 1i64;
+        drop set_made_size(s, Made.VerDef, raw plan_verdefs(s));
     }
-    ds.verneed_sz = raw plan_verneeds(s, (named + 2i64) =>! uint16);
-    ds.verneed_num = s.verneed_libs.count;
-    if (ds.verdef_num > 0i64 || ds.verneed_num > 0i64) {
-        ds.versym_sz = (s.dyn_tbls.dynsym_count =>! uint64) * 2u64;
+    drop set_made_size(s, Made.VerNeed, raw plan_verneeds(s, (named + 2i64) =>! uint16));
+    s.dyn_tbls.verneed_num = s.verneed_libs.count;
+    if (s.dyn_tbls.verdef_num > 0i64 || s.dyn_tbls.verneed_num > 0i64) {
+        drop set_made_size(s, Made.VerSym, (s.dyn_tbls.dynsym_count =>! uint64) * 2u64);
     }
-    ds.dynstr_sz = s.dynstr_bytes.count =>! uint64;
+    drop set_made_size(s, Made.DynStr, s.dynstr_bytes.count =>! uint64);
 
-    drop plan_dynamic(s, @ds, rpath_off);
-    ds.dynamic_sz = (s.dyn_entries.count =>! uint64) * ELF64_DYN_SIZE;
-    pass ds;
+    drop plan_dynamic(s, rpath_off);
+    drop set_made_size(s, Made.Dynamic, (s.dyn_entries.count =>! uint64) * ELF64_DYN_SIZE);
+    pass NIL;
 };
 
 // --- writing -----------------------------------------------------------------
 
-func:sec_pos = int64(Session->:s, OutSecId:os) never fails {
-    pass s.out_secs[os.i - 1i64].file_off =>! int64;
-};
-
 func:emit_dynsym = NIL(Session->:s, uint8[]:img) never fails {
-    int64:base = raw sec_pos(s, s.dyn_tbls.sec_dynsym);
+    int64:base = raw made_pos(s, Made.DynSym);
     for (int64:i in 1i64...s.dynsym_items.count) {
         Symbol->:g = @s.symbols[s.dynsym_items[i].sym.i - 1i64];
         SymEntry:e = raw sym_entry(s, g);
@@ -423,7 +440,7 @@ func:put_verdef = int64(uint8[]:img, int64:pos, uint16:flags, uint16:ndx, uint32
 func:emit_verdefs = NIL(Session->:s, uint8[]:img) never fails {
     uint32:hash = is (s.opts.soname.len > 0i64) : (raw elf_sysv_hash(s.opts.soname)) : (raw elf_sysv_hash(s.opts.output));
     int64:left = raw named_versions(s);
-    int64:pos = raw put_verdef(img, raw sec_pos(s, s.dyn_tbls.sec_verdef), VER_FLG_BASE, 1u16,
+    int64:pos = raw put_verdef(img, raw made_pos(s, Made.VerDef), VER_FLG_BASE, 1u16,
                                hash, s.soname_off, 0u32, left == 0i64);
     for (int64:i in 0i64...s.ver_nodes.count) {
         VerNode:vn = s.ver_nodes[i];
@@ -441,7 +458,7 @@ func:emit_verdefs = NIL(Session->:s, uint8[]:img) never fails {
 };
 
 func:emit_verneeds = NIL(Session->:s, uint8[]:img) never fails {
-    int64:pos = raw sec_pos(s, s.dyn_tbls.sec_verneed);
+    int64:pos = raw made_pos(s, Made.VerNeed);
     for (int64:l in 0i64...s.verneed_libs.count) {
         VerNeedLib:lib = s.verneed_libs[l];
         uint32:size = 16u32 + ((lib.aux_count =>! uint32) * 16u32);
@@ -471,21 +488,21 @@ pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
     // A static program has relocations too, for its IFUNCs.
     drop emit_dyn_relocs(s, img);
     if (!s.dyn_tbls.active) { pass NIL; }
-    if (s.dyn_tbls.sec_interp.i > 0i64) {
-        drop bytes_put_string(img, raw sec_pos(s, s.dyn_tbls.sec_interp), s.opts.interp);
+    if (raw has_made(s, Made.Interp)) {
+        drop bytes_put_string(img, raw made_pos(s, Made.Interp), s.opts.interp);
     }
-    drop bytes_put_list(img, raw sec_pos(s, s.dyn_tbls.sec_dynstr), @s.dynstr_bytes);
+    drop bytes_put_list(img, raw made_pos(s, Made.DynStr), @s.dynstr_bytes);
     drop emit_dynsym(s, img);
     drop emit_gnu_hash(s, img);
-    if (s.dyn_tbls.sec_versym.i > 0i64) {
-        int64:base = raw sec_pos(s, s.dyn_tbls.sec_versym);
+    if (raw has_made(s, Made.VerSym)) {
+        int64:base = raw made_pos(s, Made.VerSym);
         for (int64:i in 0i64...s.dynsym_items.count) {
             drop patch_u16(img, base + (i * 2i64), s.dynsym_items[i].versym);
         }
     }
-    if (s.dyn_tbls.sec_verdef.i > 0i64) { drop emit_verdefs(s, img); }
-    if (s.dyn_tbls.sec_verneed.i > 0i64) { drop emit_verneeds(s, img); }
-    int64:table = raw sec_pos(s, s.dyn_tbls.sec_dynamic);
+    if (raw has_made(s, Made.VerDef)) { drop emit_verdefs(s, img); }
+    if (raw has_made(s, Made.VerNeed)) { drop emit_verneeds(s, img); }
+    int64:table = raw made_pos(s, Made.Dynamic);
     for (int64:i in 0i64...s.dyn_entries.count) {
         drop patch_u64(img, table + (i * 16i64), s.dyn_entries[i].tag);
         drop patch_u64(img, table + (i * 16i64) + 8i64, raw dyn_entry_value(s, s.dyn_entries[i]));

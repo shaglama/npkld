@@ -1,0 +1,129 @@
+// The sections the linker makes itself (plan doc 03 sections 1, 2, 5 & 6).
+//
+// They are input sections without a file, so that layout and linker scripts
+// treat them like all others. They exist before the scan, which refers to some
+// of them. Their sizes are set after it, and the ones left empty are dropped.
+
+mod:made_secs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+
+// In the order of add_made_sections.
+#[derive(Copy)]
+pub enum:Made = {
+    Interp;
+    Property;
+    BuildId;
+    GnuHash;
+    DynSym;
+    DynStr;
+    VerSym;
+    VerDef;
+    VerNeed;
+    RelaDyn;
+    RelaPlt;
+    RelaIplt;
+    EhFrameHdr;
+    EhFrame;
+    Plt;
+    PltGot;
+    Iplt;
+    Dynamic;
+    Got;
+    GotPlt;
+    CopyRelro;           // copies of library objects that are read-only after start
+    CopyBss;             // and of the others
+};
+
+func:add_made = NIL(Session->:s, string:name, uint32:sh_type, uint64:flags,
+                    uint64:align, uint64:entsize) never fails {
+    InputSec:sec = raw no_input_sec();
+    sec.id = SecId{ i: s.input_secs.count + 1i64 };
+    sec.name = raw intern_str(s, name);
+    sec.sh_type = sh_type;
+    sec.sh_flags = SHF_ALLOC | flags;
+    sec.sh_addralign = align;
+    sec.sh_entsize = entsize;
+    sec.body = SecBody.FromLinker;
+    sec.live = true;
+    sec.discarded = true; // until it has a size
+    drop list_push(@s.input_secs, sec);
+    pass NIL;
+};
+
+pub func:add_made_sections = NIL(Session->:s) never fails {
+    uint64:w = SHF_WRITE;
+    uint64:x = SHF_EXECINSTR;
+    s.first_made = s.input_secs.count;
+    drop add_made(s, ".interp",            SHT_PROGBITS,    0u64, 1u64,  0u64);
+    drop add_made(s, ".note.gnu.property", SHT_NOTE,        0u64, 8u64,  0u64);
+    drop add_made(s, ".note.gnu.build-id", SHT_NOTE,        0u64, 4u64,  0u64);
+    drop add_made(s, ".gnu.hash",          SHT_GNU_HASH,    0u64, 8u64,  0u64);
+    drop add_made(s, ".dynsym",            SHT_DYNSYM,      0u64, 8u64,  ELF64_SYM_SIZE);
+    drop add_made(s, ".dynstr",            SHT_STRTAB,      0u64, 1u64,  0u64);
+    drop add_made(s, ".gnu.version",       SHT_GNU_VERSYM,  0u64, 2u64,  2u64);
+    drop add_made(s, ".gnu.version_d",     SHT_GNU_VERDEF,  0u64, 8u64,  0u64);
+    drop add_made(s, ".gnu.version_r",     SHT_GNU_VERNEED, 0u64, 8u64,  0u64);
+    drop add_made(s, ".rela.dyn",          SHT_RELA,        0u64, 8u64,  ELF64_RELA_SIZE);
+    drop add_made(s, ".rela.plt",          SHT_RELA,        SHF_INFO_LINK, 8u64, ELF64_RELA_SIZE);
+    drop add_made(s, ".rela.iplt",         SHT_RELA,        SHF_INFO_LINK, 8u64, ELF64_RELA_SIZE);
+    drop add_made(s, ".eh_frame_hdr",      SHT_PROGBITS,    0u64, 4u64,  0u64);
+    drop add_made(s, ".eh_frame",          SHT_PROGBITS,    0u64, 8u64,  0u64);
+    drop add_made(s, ".plt",               SHT_PROGBITS,    x,    16u64, 16u64);
+    drop add_made(s, ".plt.got",           SHT_PROGBITS,    x,    16u64, 8u64);
+    drop add_made(s, ".iplt",              SHT_PROGBITS,    x,    16u64, 16u64);
+    drop add_made(s, ".dynamic",           SHT_DYNAMIC,     w,    8u64,  ELF64_DYN_SIZE);
+    drop add_made(s, ".got",               SHT_PROGBITS,    w,    8u64,  8u64);
+    drop add_made(s, ".got.plt",           SHT_PROGBITS,    w,    8u64,  8u64);
+    drop add_made(s, ".bss.rel.ro",        SHT_NOBITS,      w,    1u64,  0u64);
+    drop add_made(s, ".bss",               SHT_NOBITS,      w,    1u64,  0u64);
+    pass NIL;
+};
+
+pub func:made_id = SecId(Session->:s, Made:which) never fails {
+    int64:n = which =>! int64;
+    pass SecId{ i: s.first_made + n + 1i64 };
+};
+
+// True for one that is in the output.
+pub func:has_made = bool(Session->:s, Made:which) never fails {
+    if (s.first_made < 0i64) { pass false; }
+    pass !s.input_secs[(raw made_id(s, which)).i - 1i64].discarded;
+};
+
+pub func:set_made_size = NIL(Session->:s, Made:which, uint64:size) never fails {
+    InputSec->:sec = @s.input_secs[(raw made_id(s, which)).i - 1i64];
+    sec.sh_size = size;
+    sec.discarded = (size == 0u64);
+    pass NIL;
+};
+
+pub func:made_size = uint64(Session->:s, Made:which) never fails {
+    pass s.input_secs[(raw made_id(s, which)).i - 1i64].sh_size;
+};
+
+// The output section it went to, or NO_OUT_SEC.
+pub func:made_out = OutSecId(Session->:s, Made:which) never fails {
+    if (!(raw has_made(s, which))) { pass NO_OUT_SEC; }
+    pass s.input_secs[(raw made_id(s, which)).i - 1i64].out_sec;
+};
+
+// Its address, or 0 if it isn't in the output.
+pub func:made_vaddr = uint64(Session->:s, Made:which) never fails {
+    OutSecId:os = raw made_out(s, which);
+    if (os.i <= 0i64) { pass 0u64; }
+    pass s.out_secs[os.i - 1i64].vaddr +% s.input_secs[(raw made_id(s, which)).i - 1i64].out_offset;
+};
+
+// Where it begins in the output file. Only for one that is in the output.
+pub func:made_pos = int64(Session->:s, Made:which) never fails {
+    OutSecId:os = raw made_out(s, which);
+    if (os.i <= 0i64) { !!! OutOfBounds; }
+    uint64:off = s.input_secs[(raw made_id(s, which)).i - 1i64].out_offset;
+    pass (s.out_secs[os.i - 1i64].file_off + off) =>! int64;
+};

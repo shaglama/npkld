@@ -210,7 +210,9 @@ pub func:forget_unneeded_libraries = NIL(Session->:s) never fails {
         if (g.def != DefKind.SharedDef) { continue; }
         if (s.files[g.def_file.i - 1i64].needed) { continue; }
         drop forget_definition(g);
-        g.refs = RefFlags{ bits: (g.refs.bits & (~REF_STRONG_OBJ)) | REF_WEAK_OBJ };
+        if (raw ref_has_strong(g.refs)) {
+            g.refs = RefFlags{ bits: (g.refs.bits & (~REF_STRONG_OBJ)) | REF_WEAK_OBJ };
+        }
     }
     pass NIL;
 };

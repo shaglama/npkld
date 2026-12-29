@@ -1,0 +1,179 @@
+// The symbol table of the output, .symtab with .strtab (plan doc 03 section 4).
+//
+// The local symbols come first: hidden ones that the linker made, and then, file
+// by file, an object's own local symbols and those of its global ones that
+// nobody outside this output can see. The global symbols follow in the order in
+// which they were first named.
+
+mod:symtab_out;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../resolve/str_merge.npk".*;
+use "../reloc/addresses.npk".*;
+use "../io/region.npk".*;
+use "./str_table.npk".*;
+
+// --- which symbols -----------------------------------------------------------
+
+// True if the output has the section, and the piece of it at `value`.
+func:is_in_output = bool(Session->:s, SecId:id, uint64:value) never fails {
+    InputSec->:sec = @s.input_secs[id.i - 1i64];
+    if (sec.discarded) { pass false; }
+    if (sec.body == SecBody.Records) { pass true; }
+    if (sec.out_sec.i <= 0i64) { pass false; }
+    if (sec.body != SecBody.Pieces) { pass true; }
+    int64:piece = raw find_piece(s, sec, value);
+    if (piece < 0i64) { pass false; }
+    pass s.pieces[piece].live;
+};
+
+// True for a local symbol of an input that the table lists.
+pub func:is_listed_local = bool(Session->:s, InputSym->:isym) never fails {
+    if (isym.name.i <= 0i64 || isym.typ == STT_SECTION || isym.shndx == SHN_UNDEF) { pass false; }
+    if (s.opts.locals == LocalSyms.LocalsNone) { pass false; }
+    if (isym.sec.i > 0i64) {
+        if (!(raw is_in_output(s, isym.sec, isym.value))) { pass false; }
+    } else if (isym.shndx != SHN_ABS) { pass false; }
+    if (s.opts.locals == LocalSyms.LocalsAll || !(raw str_starts_lit(s, isym.name, ".L"))) { pass true; }
+    // Assemblers drop their own labels, except where a mergeable section needs them.
+    if (s.opts.locals == LocalSyms.LocalsNoTemps || isym.sec.i <= 0i64) { pass false; }
+    pass (s.input_secs[isym.sec.i - 1i64].sh_flags & SHF_MERGE) == 0u64;
+};
+
+// True for a symbol that this output defines but keeps to itself.
+func:is_private = bool(Session->:s, Symbol->:g) never fails {
+    if (g.visibility == STV_HIDDEN || g.visibility == STV_INTERNAL) { pass true; }
+    pass s.opts.mode == LinkMode.SharedDso && !g.is_exported;
+};
+
+// True for a global symbol that the table lists.
+pub func:is_listed_global = bool(Session->:s, Symbol->:g) never fails {
+    if (g.is_local) { pass false; }
+    if (g.def == DefKind.None || (g.def == DefKind.SharedDef && !g.needs_copy)) {
+        // What nothing in the output refers to any more isn't worth a mention.
+        if (g.visibility != STV_DEFAULT || (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) == 0u8) { pass false; }
+        pass g.in_dynsym || !s.opts.gc_sections;
+    }
+    if (g.needs_copy || g.def_sec.i <= 0i64) { pass true; }
+    pass raw is_in_output(s, g.def_sec, g.def_value);
+};
+
+func:is_listed_private = bool(Session->:s, Symbol->:g) never fails {
+    if (g.def == DefKind.None || g.def == DefKind.SharedDef) { pass false; }
+    if (!(raw is_private(s, g))) { pass false; }
+    pass raw is_listed_global(s, g);
+};
+
+// --- writing -----------------------------------------------------------------
+
+struct:SymtabOut = {
+    int64:first;         // the table's offset in the image
+    int64:count;         // its entries so far
+    List<bool>:listed;   // by index in Session.symbols
+};
+
+func:put_symbol = NIL(Session->:s, SymtabOut->:o, StrTable->:names, StrId:name, SymEntry:e, uint8:other) never fails {
+    uint32:name_off = raw str_table_add(s, names, name);
+    uint8[]:img = raw region_view(s.img_map);
+    int64:at = o.first + (o.count * 24i64);
+    drop store_u32(img, at, name_off);
+    img[at + 4i64] = e.info;
+    img[at + 5i64] = other;
+    drop store_u16(img, at + 6i64, e.shndx =>! uint16);
+    drop store_u64(img, at + 8i64, e.value);
+    drop store_u64(img, at + 16i64, e.size);
+    o.count = o.count + 1i64;
+    pass NIL;
+};
+
+// The name without the "@version" of a .symver directive.
+func:plain_name = StrId(Session->:s, StrId:name) never fails {
+    string:base = raw sym_base_name(s, name);
+    if (base.len == (raw str_len(s, name))) { pass name; }
+    pass raw intern_str(s, base);
+};
+
+func:put_global = NIL(Session->:s, SymtabOut->:o, StrTable->:names, int64:i, bool:as_local) never fails {
+    SymEntry:e = raw sym_entry(s, @s.symbols[i]);
+    if (as_local) { e.info = raw elf64_st_info(STB_LOCAL, e.info & 15u8); }
+    drop put_symbol(s, o, names, raw plain_name(s, s.symbols[i].name), e, s.symbols[i].visibility);
+    o.listed[i] = true;
+    pass NIL;
+};
+
+func:put_local = NIL(Session->:s, SymtabOut->:o, StrTable->:names, InputSym:isym) never fails {
+    SymEntry:e = SymEntry{
+        info: raw elf64_st_info(STB_LOCAL, isym.typ), shndx: raw section_number(s, isym.sec),
+        value: isym.value, size: isym.size
+    };
+    if (isym.global_sym.i > 0i64) {
+        // It has a stub or a slot, and so a record of its own.
+        SymEntry:known = raw sym_entry(s, @s.symbols[isym.global_sym.i - 1i64]);
+        e.info = raw elf64_st_info(STB_LOCAL, known.info & 15u8);
+        e.shndx = known.shndx;
+        e.value = known.value;
+        e.size = known.size;
+    } else if (isym.sec.i > 0i64) {
+        e.value = raw input_vaddr(s, isym.sec, isym.value);
+        if (isym.typ == STT_TLS) { e.value = e.value -% s.dyn_tbls.tls_vaddr; }
+    }
+    drop put_symbol(s, o, names, isym.name, e, isym.vis);
+    pass NIL;
+};
+
+func:put_file_locals = NIL(Session->:s, SymtabOut->:o, StrTable->:names, int64:fi) never fails {
+    InputFile:f = s.files[fi];
+    if (f.kind != InputFileKind.ObjFile) { pass NIL; }
+    for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+        InputSym:isym = s.input_syms[k];
+        if (isym.bind == STB_LOCAL) {
+            if (raw is_listed_local(s, @isym)) { drop put_local(s, o, names, isym); }
+            continue;
+        }
+        int64:g = isym.global_sym.i - 1i64;
+        if (g < 0i64 || isym.shndx == SHN_UNDEF || s.symbols[g].def_file.i != f.id.i) { continue; }
+        if (!o.listed[g] && (raw is_listed_private(s, @s.symbols[g]))) { drop put_global(s, o, names, g, true); }
+    }
+    pass NIL;
+};
+
+// Where the finished table is, for its section header.
+#[derive(Copy)]
+pub struct:SymtabPlace = {
+    uint64:off;
+    uint64:size;
+    uint32:first_global;
+};
+
+// Append the symbol table to the image, and enter its names in `names`.
+pub func:emit_symtab = SymtabPlace(Session->:s, StrTable->:names) never fails {
+    // Room for every symbol there could be. What stays empty is given back.
+    int64:most = s.input_syms.count + s.symbols.count + 1i64;
+    int64:used = s.img_map.used;
+    int64:first = (used + 7i64) & (~7i64);
+    if (!(raw region_grow(@s.img_map, (first - used) + (most * 24i64)))) { !!! HeapOom; }
+    SymtabOut:o = SymtabOut{ first: first, count: 1i64, listed: raw list_init::<bool>(s.symbols.count + 1i64) };
+    for (int64:i in 0i64...s.symbols.count) { drop list_push(@o.listed, false); }
+
+    for (int64:i in 0i64...s.symbols.count) {
+        if (s.symbols[i].def_file.i > 0i64) { continue; }
+        if (raw is_listed_private(s, @s.symbols[i])) { drop put_global(s, @o, names, i, true); }
+    }
+    for (int64:fi in 0i64...s.files.count) { drop put_file_locals(s, @o, names, fi); }
+    // What --defsym put in a file's section isn't among the file's symbols.
+    for (int64:i in 0i64...s.symbols.count) {
+        if (!o.listed[i] && (raw is_listed_private(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, true); }
+    }
+    int64:locals = o.count;
+    for (int64:i in 0i64...s.symbols.count) {
+        if (!o.listed[i] && (raw is_listed_global(s, @s.symbols[i]))) { drop put_global(s, @o, names, i, false); }
+    }
+    s.img_map.used = first + (o.count * 24i64);
+    pass SymtabPlace{ off: first =>! uint64, size: (o.count * 24i64) =>! uint64, first_global: locals =>! uint32 };
+};

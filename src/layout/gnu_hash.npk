@@ -18,6 +18,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../io/cursor.npk".*;
+use "./made_secs.npk".*;
 
 func:str_less = bool(string:a, string:b) pure never fails {
     int64:n = a.len;
@@ -148,9 +149,8 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
 
 // Write .gnu.hash bytes directly into `img` at its output section's file offset.
 pub func:emit_gnu_hash = NIL(Session->:s, uint8[]:img) never fails {
-    if (s.dyn_tbls.sec_gnu_hash.i <= 0i64) { pass NIL; }
-    OutSec:os = s.out_secs[s.dyn_tbls.sec_gnu_hash.i - 1i64];
-    int64:base = os.file_off =>! int64;
+    if (!(raw has_made(s, Made.GnuHash))) { pass NIL; }
+    int64:base = raw made_pos(s, Made.GnuHash);
     int64:nbuckets = s.dyn_tbls.nbuckets;
     int64:symoffset = s.dyn_tbls.symoffset;
     int64:bwords = s.dyn_tbls.bloom_words;

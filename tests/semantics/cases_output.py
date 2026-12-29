@@ -1,1 +1,296 @@
 """What the output file consists of."""
+
+import re
+import struct
+
+from harness import (DT_NEEDED, PF_R, PF_W, PF_X, PT_GNU_PROPERTY, PT_GNU_RELRO, PT_LOAD, PT_TLS, SHF_ALLOC, SHN_ABS,
+                     SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_FUNC, Failed, case, expect, expect_in,
+                     expect_not_in)
+
+RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
+
+
+def property_note(features=None, isa=None):
+    """Assembler for a .note.gnu.property with these values."""
+    words = []
+    for number, value in ((0xC0000002, features), (0xC0008002, isa)):
+        if value is not None:
+            words += [number, 4, value, 0]
+    body = "".join(f" .long {w}\n" for w in words)
+    return (f'.section .note.gnu.property,"a",@note\n .p2align 3\n .long 4, {4 * len(words)}, 5\n'
+            f' .asciz "GNU"\n{body}.text\n')
+
+
+def properties(elf):
+    """What the one property note of the output says."""
+    data = elf.content(".note.gnu.property")
+    name_size, size, kind, name = struct.unpack_from("<III4s", data)
+    expect((name_size, kind, name, len(data)), (4, 5, b"GNU\0", 16 + size), "one property note")
+    found = {}
+    at = 16
+    while at < len(data):
+        number, length = struct.unpack_from("<II", data, at)
+        found[number], = struct.unpack_from("<I", data, at + 8)
+        at += 8 + (length + 7 & ~7)
+    return found
+
+
+# --- symbols -----------------------------------------------------------------
+
+@case
+def symbol_table_has_locals_first(t):
+    """.symtab names the files and their static functions, the hidden ones among them."""
+    a = t.obj("a.c", """
+        static __attribute__((noinline)) int quiet(int x){ return x + 1; }
+        __attribute__((visibility("hidden"))) int hidden(int x){ return quiet(x); }
+        __attribute__((weak)) int weak(int x){ return x; }
+        extern int absent(void) __attribute__((weak));
+        int main(int argc, char **argv){ return absent ? absent() : hidden(argc) - weak(2); }""", "-O1")
+    elf = t.elf(t.link("p", a))
+    expect(elf.sym("a.c")["type"], STT_FILE, "a.c")
+    for name, bind in (("quiet", STB_LOCAL), ("hidden", STB_LOCAL), ("main", STB_GLOBAL), ("weak", STB_WEAK)):
+        if not (name == "hidden" and t.linker == "bfd"):  # it keeps the binding
+            expect((elf.sym(name)["bind"], elf.sym(name)["type"]), (bind, STT_FUNC), name)
+        expect(elf.home(name), ".text", f"section of {name}")
+    absent = elf.sym("absent")
+    expect((absent["bind"], absent["shndx"]), (STB_WEAK, SHN_UNDEF), "absent")
+    binds = [s["bind"] for s in elf.symbols()]
+    first_global = elf.section(".symtab")["sh_info"]
+    expect(all(b == STB_LOCAL for b in binds[:first_global]), True, "locals below sh_info")
+    expect(all(b != STB_LOCAL for b in binds[first_global:]), True, "globals from sh_info on")
+
+
+@case
+def mentioned_name_is_imported(t):
+    """A name without a relocation still needs its library, as libstdc++ relies on."""
+    t.obj("lib.c", "int only_named(void){ return 1; }", "-fPIC")
+    t.link("libn.so", "lib.o", "-shared", "-Wl,-soname,libn.so")
+    a = t.obj("a.s", ".globl main\nmain: xorl %eax,%eax\n ret\n.globl only_named")
+    elf = t.elf(t.link("p", a, "-Wl,--as-needed", "libn.so"))
+    expect_in("only_named", elf.dynsym_names(), ".dynsym")
+    expect_in("libn.so", elf.dynamic_strings(DT_NEEDED), "DT_NEEDED")
+    expect_in("only_named", t.elf(t.link("s.so", a, "-shared")).dynsym_names(), ".dynsym of a library")
+
+
+@case
+def unneeded_library_leaves_no_trace(t):
+    """A library that isn't needed adds nothing to the symbol tables."""
+    t.obj("lib.c", "int one(void){ return 1; } int two(void){ return 2; }", "-fPIC")
+    t.link("libu.so", "lib.o", "-shared")
+    elf = t.elf(t.link("p", t.obj("a.c", "int main(void){ return 0; }"), "-Wl,--as-needed", "libu.so"))
+    for names, what in ((elf.sym_names(), ".symtab"), (elf.dynsym_names(), ".dynsym")):
+        expect_not_in("one", names, what)
+    expect_not_in("libu.so", elf.dynamic_strings(DT_NEEDED), "DT_NEEDED")
+
+
+@case
+def linker_made_names_have_a_section(t):
+    """An address that the linker makes up moves with a PIE, so it isn't absolute."""
+    a = t.obj("a.c", """
+        extern char __ehdr_start[] __attribute__((visibility("hidden"))), _end[], _edata[], _etext[];
+        extern void (*__init_array_start[])(void) __attribute__((visibility("hidden")));
+        extern void (*__init_array_end[])(void) __attribute__((visibility("hidden")));
+        int printf(const char*, ...); char zeros[100]; int data = 5;
+        static __attribute__((constructor)) void first(void){ data++; }
+        int main(void){ printf("%.3s %d %d %d %d\\n", __ehdr_start + 1, __init_array_end > __init_array_start,
+                               _etext > (char*)main, _edata > (char*)&data, _end > zeros); return 0; }""")
+    t.prints(t.link("p", a, "-pie"), "ELF 1 1 1 1")
+    elf = t.elf("p")
+    for name in ("__ehdr_start", "_end", "_edata", "_etext", "__init_array_start", "__init_array_end"):
+        expect(elf.sym(name)["shndx"] not in (SHN_ABS, SHN_UNDEF), True, f"{name} has a section")
+    expect((elf.home("__init_array_start"), elf.home("__init_array_end")), (".init_array", ".init_array"), "their section")
+    expect(elf.home("_DYNAMIC"), ".dynamic", "section of _DYNAMIC")
+
+
+@case(differs={"lld": "leaves EI_OSABI alone, so that readelf can't name these symbols"})
+def gnu_symbols_need_the_gnu_abi(t):
+    """Unique symbols and IFUNCs mean something only with ELFOSABI_GNU."""
+    unique = t.obj("u.cpp", "template<class T> struct A{ static int n; }; template<class T> int A<T>::n = 3;"
+                            "int main(){ return A<int>::n - 3; }")
+    plain = t.obj("p.c", "int main(void){ return 0; }")
+    expect(t.elf(t.link("u", unique, cc="g++")).data[7], 3, "EI_OSABI with a unique symbol")
+    expect(t.elf(t.link("p", plain)).data[7], 0, "EI_OSABI of a plain program")
+
+
+# --- sections ----------------------------------------------------------------
+
+@case
+def sections_are_joined_by_family(t):
+    """.text.hot and the like become .text, and other names stay as they are."""
+    a = t.obj("a.s", RET + """
+        .section .text.hot.f,"ax",@progbits; ret
+        .section .text.unlikely,"ax",@progbits; ret
+        .section .rodata.cst8,"aM",@progbits,8; .quad 1
+        .section .rodata.str1.1,"aMS",@progbits,1; .asciz "x"
+        .section .data.x,"aw",@progbits; .quad 1
+        .section .data.rel.ro.local,"aw",@progbits; .quad 1
+        .section .bss.y,"aw",@nobits; .zero 8
+        .section .tdata.z,"awT",@progbits; .quad 1
+        .section .tbss.z,"awT",@nobits; .quad 0
+        .section .init_array.5,"aw",@init_array; .quad _start
+        .section .gcc_except_table.f,"a",@progbits; .quad 1
+        .section .rodatax,"a",@progbits; .quad 1
+        .section my.data,"aw",@progbits; .quad 1
+        .section my.info,"",@progbits; .quad 1
+    """)
+    elf = t.elf(t.ld("p", a, "-z", "noseparate-code") if t.linker == "bfd" else t.ld("p", a))
+    names = elf.section_names()
+    for name in (".text", ".rodata", ".data", ".data.rel.ro", ".bss", ".tdata", ".tbss", ".init_array",
+                 ".gcc_except_table", ".rodatax", "my.data", "my.info"):
+        expect(names.count(name), 1, f"sections {name}")
+    expect([n for n in names if re.search(r"\.(hot|unlikely|cst8|str1|x|y|z|local|5|f)\b", n)], [], "input names left over")
+    info = elf.section("my.info")
+    expect((info["sh_flags"] & SHF_ALLOC, info["sh_addr"], elf.content("my.info")[0]), (0, 0, 1), "my.info isn't loaded")
+
+
+@case
+def constructors_run_in_order(t):
+    """By priority first, then in the order of the files; destructors the other way."""
+    body = """
+        int puts(const char*);
+        __attribute__((constructor(%d))) static void c1(void){ puts("%s-early"); }
+        __attribute__((constructor)) static void c2(void){ puts("%s"); }
+        __attribute__((destructor)) static void d2(void){ puts("%s-bye"); }
+    """
+    a = t.obj("a.c", body % (300, "a", "a", "a") + 'int main(void){ puts("main"); return 0; }')
+    b = t.obj("b.c", body % (200, "b", "b", "b"))
+    t.prints(t.link("p", a, b), "b-early\na-early\na\nb\nmain\nb-bye\na-bye")
+
+
+@case
+def equal_strings_are_stored_once(t):
+    """Strings of several files share their storage, in .rodata and in .comment."""
+    objs = [t.obj(f"{n}.c", f'const char *{n}(void){{ return "the same words"; }}'
+                            + ("int main(void){ return b() != a(); }" if n == "a" else "")
+                            .replace("int main", "const char *b(void); int main"), "-O1") for n in "ab"]
+    t.prints(t.link("p", *objs), "")
+    elf = t.elf("p")
+    expect(elf.data.count(b"the same words"), 1, "copies of the string")
+    comment = [c for c in elf.content(".comment").split(b"\0") if c and b"LLD" not in c]
+    expect(len(comment), len(set(comment)), "distinct strings in .comment")
+
+
+@case
+def big_alignment_holds_at_run_time(t):
+    """An object may ask for more than a page of alignment."""
+    a = t.obj("a.c", """
+        int printf(const char*, ...); _Alignas(65536) int far = 1; _Alignas(16384) char zeros[3];
+        int main(void){ printf("%lu %lu\\n", (unsigned long)&far % 65536, (unsigned long)zeros % 16384); return 0; }""")
+    for flag in ("-pie", "-no-pie", "-static"):
+        t.prints(t.link("p" + flag, a, flag), "0 0")
+
+
+@case
+def thread_locals_keep_their_alignment(t):
+    """Thread-local variables are aligned in every thread, initialised or not."""
+    a = t.obj("a.c", """
+        #include <pthread.h>
+        #include <stdio.h>
+        _Thread_local char c = 1; _Thread_local _Alignas(64) int x = 7; _Thread_local _Alignas(128) int z;
+        static void *f(void *p){ *(long*)p = (long)&x % 64 + (long)&z % 128 + (x != 7) + z + (c != 1); return 0; }
+        int main(void){ long r = -1, m = -1; pthread_t t; pthread_create(&t, 0, f, &r); pthread_join(t, 0); f(&m);
+                        printf("%ld %ld\\n", r, m); return 0; }""", "-O1")
+    for flag in ("-pie", "-static"):
+        t.prints(t.link("p" + flag, a, flag), "0 0")
+    tls, = t.elf("p-pie").segments(PT_TLS)
+    expect(tls["p_align"], 128, "alignment of PT_TLS")
+
+
+@case
+def huge_zeroed_data_takes_no_file_space(t):
+    """More than 4 GiB of zeroed data is fine: it isn't in the file."""
+    a = t.obj("a.s", RET + '.section .lbss,"awl",@nobits\n.globl huge\nhuge: .zero 0x140000000\n')
+    t.ld("p", a)
+    elf = t.elf("p")
+    expect(len(elf.data) < 100000, True, "the file is small")
+    expect(max(p["p_memsz"] for p in elf.segments(PT_LOAD)) >= 0x140000000, True, "it's in a segment")
+
+
+# --- segments and notes ------------------------------------------------------
+
+@case
+def property_notes_are_merged(t):
+    """The output has shadow stack support if every object has it, in one note."""
+    a = t.obj("a.s", property_note(3, 1) + RET)
+    b = t.obj("b.s", property_note(2, 4) + "ret")
+    c = t.obj("c.s", property_note(1) + "ret")
+    plain = t.obj("d.s", "ret")
+    elf = t.elf(t.ld("ab", a, b))
+    expect(properties(elf).get(0xC0000002), 2, "features of a and b")
+    if t.linker != "lld":
+        expect(properties(elf).get(0xC0008002), 5, "instruction sets that a or b needs")
+    note, = elf.segments(PT_GNU_PROPERTY)
+    expect(note["p_vaddr"], elf.section(".note.gnu.property")["sh_addr"], "PT_GNU_PROPERTY")
+    for other in (c, plain):
+        elf = t.elf(t.ld("x", a, b, other))
+        if ".note.gnu.property" in elf.section_names():
+            expect(properties(elf).get(0xC0000002), None, f"features with {other}")
+
+
+@case
+def read_only_after_relocation(t):
+    """Constant data with addresses is read-only once the program runs, and data beside it isn't."""
+    a = t.obj("a.c", """
+        #include <signal.h>
+        #include <stdio.h>
+        #include <unistd.h>
+        int target; int *const fixed[2] = {&target, &target}; int *writable[2] = {&target, &target};
+        static void caught(int n){ (void)n; _exit(write(1, "fault\\n", 6) != 6); }
+        int main(void){ writable[1] = 0; signal(SIGSEGV, caught); *(int *volatile *)&fixed[1] = 0; puts("written");
+                        return 1; }""", "-fPIE")
+    t.prints(t.link("p", a, "-pie", "-Wl,-z,relro"), "fault")
+    elf = t.elf("p")
+    relro, = elf.segments(PT_GNU_RELRO)
+    stop = relro["p_vaddr"] + relro["p_memsz"]
+    for name in (".data.rel.ro", ".dynamic", ".init_array"):
+        sh = elf.section(name)
+        expect(relro["p_vaddr"] <= sh["sh_addr"] and sh["sh_addr"] + sh["sh_size"] <= stop, True, f"{name} in RELRO")
+    expect(elf.section(".data")["sh_addr"] >= stop, True, ".data behind RELRO")
+
+
+@case
+def no_page_is_writable_and_executable(t):
+    """Code, constants and data are in segments of their own."""
+    a = t.obj("a.c", 'const char c[] = "x"; int d = 1; int main(void){ return d + c[0] == 0; }')
+    for flag in ("-pie", "-no-pie", "-static", "-static-pie"):
+        elf = t.elf(t.link("p" + flag, a, flag))
+        flags = {p["p_flags"] for p in elf.segments(PT_LOAD)}
+        expect(flags, {PF_R, PF_R | PF_X, PF_R | PF_W}, f"segments with {flag}")
+
+
+@case
+def entry_falls_back_to_text(t):
+    """Without its entry symbol a program starts at the start of .text, with a warning."""
+    a = t.obj("a.s", ".text\n nop\n.globl other\nother: ret")
+    r = t.ld_try("-o", "p", a, "-e", "missing")
+    expect(r.rc, 0, "exit code")
+    elf = t.elf("p")
+    if t.linker != "lld":  # it leaves the entry at 0
+        expect(elf.e_entry, elf.section(".text")["sh_addr"], "entry")
+    expect_in("missing", r.err, "warning")
+    if t.npkld:
+        expect_in("NPKLD-LAY-003", r.err, "warning")
+    expect(t.elf(t.ld("q", a, "-e", "other")).e_entry, elf.section(".text")["sh_addr"] + 1, "entry of other")
+    expect(t.elf(t.ld("n", a, "-e", "0x1234")).e_entry, 0x1234, "entry given as a number")
+    r = t.ld_try("-shared", "-o", "l.so", a)
+    expect((r.rc, r.err), (0, ""), "a library needs no entry")
+
+
+# --- the map -----------------------------------------------------------------
+
+@case(differs={"bfd": "has another format"})
+def map_lists_what_went_where(t):
+    """-Map gives every section's place, the inputs in it and their symbols."""
+    a = t.obj("a.c", "static int quiet(void){ return 4; } int loud = 3; int main(void){ return loud - 3 + quiet() - 4; }")
+    t.link("p", a, "-Wl,-Map=p.map")
+    elf = t.elf("p")
+    text = (t.dir / "p.map").read_text()
+    for name in ("main", "quiet", "loud"):
+        line = f"{elf.sym(name)['value']:16x} "
+        if not [ln for ln in text.splitlines() if ln.startswith(line) and ln.split()[-1] == name]:
+            raise Failed(f"the map doesn't have {name} at {line.strip()}")
+    expect_in("a.o:(.text)", text, "map")
+    expect_in(".interp", text, "map")
+    r = t.cc_link("q", a, "-Wl,-Map=-")
+    expect(r.rc, 0, "exit code of -Map=-")
+    expect_in("a.o:(.text)", r.out, "map on standard output")

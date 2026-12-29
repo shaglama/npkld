@@ -87,9 +87,9 @@ func:mark_section = NIL(Session->:s, Graph->:g, SecId:id) never fails {
 // Keep what lies at offset `off` of a section.
 func:mark_place = NIL(Session->:s, Graph->:g, SecId:id, uint64:off) never fails {
     drop mark_section(s, g, id);
-    if (id.i <= 0i64 || !s.input_secs[id.i - 1i64].merged) { pass NIL; }
-    int64:frag = raw find_merge_frag(s, id, off);
-    if (frag >= 0i64) { s.merge_frags[frag].live = true; }
+    if (id.i <= 0i64) { pass NIL; }
+    int64:piece = raw find_piece(s, @s.input_secs[id.i - 1i64], off);
+    if (piece >= 0i64) { s.pieces[piece].live = true; }
     pass NIL;
 };
 
@@ -126,9 +126,7 @@ func:mark_target = NIL(Session->:s, Graph->:g, int64:si, int64:ri) never fails {
         pass NIL;
     }
     uint64:off = isym.value;
-    if (isym.typ == STT_SECTION) {
-        off = off +% (rel.r_addend =>! uint64) +% (is (raw reloc_is_pcrel(rel.r_type)) : 4u64 : 0u64);
-    }
+    if (isym.typ == STT_SECTION) { off = raw section_target(@isym, rel.r_type, rel.r_addend); }
     drop mark_place(s, g, isym.sec, off);
     pass NIL;
 };
@@ -222,12 +220,23 @@ func:follow = NIL(Session->:s, Graph->:g, int64:si) never fails {
     pass NIL;
 };
 
-// Split mergeable sections, drop what --gc-sections can't reach, and find the
-// live unwind records and the pieces that are equal.
+// Pieces of loaded sections stay if something refers to them. Nothing keeps
+// track of references from debug sections, so theirs all stay.
+func:forget_pieces = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.body != SecBody.Pieces || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        for (int64:k in sec.first_piece...(sec.first_piece + sec.piece_count)) { s.pieces[k].live = false; }
+    }
+    pass NIL;
+};
+
+// Cut up the mergeable sections, drop what --gc-sections can't reach, and find
+// the live unwind records.
 pub func:run_gc_and_merge = NIL(Session->:s) never fails {
-    drop split_merge_sections(s);
+    if (!s.has_script) { drop cut_merge_sections(s); }
     if (s.opts.gc_sections) {
-        for (int64:i in 0i64...s.merge_frags.count) { s.merge_frags[i].live = false; }
+        drop forget_pieces(s);
         Graph:g = raw build_graph(s);
         drop mark_roots(s, @g);
         int64:head = 0i64;
@@ -249,6 +258,5 @@ pub func:run_gc_and_merge = NIL(Session->:s) never fails {
             if (target.i > 0i64 && s.input_secs[target.i - 1i64].live) { drop keep_fde(s, i); }
         }
     }
-    drop dedup_merge_frags(s);
     pass NIL;
 };

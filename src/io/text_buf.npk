@@ -1,0 +1,92 @@
+// Text under construction: maps, reports. Appending costs the same however long
+// the text is already.
+
+mod:text_buf;
+
+use "./region.npk".*;
+
+#[derive(Copy)]
+pub struct:TextBuf = {
+    Region:mem;
+};
+
+pub func:text_new = TextBuf() never fails {
+    pass TextBuf{ mem: raw region_reserve() };
+};
+
+// Room for `n` more bytes. Returns the offset of the first.
+func:text_extend = int64(TextBuf->:t, int64:n) never fails {
+    int64:at = t.mem.used;
+    if (!(raw region_grow(@t.mem, n))) { !!! HeapOom; }
+    pass at;
+};
+
+pub func:text_view = uint8[](TextBuf->:t) never fails {
+    pass raw region_view(t.mem);
+};
+
+pub func:text_put = NIL(TextBuf->:t, string:txt) never fails {
+    int64:at = raw text_extend(t, txt.len);
+    drop bytes_put_string(raw region_view(t.mem), at, txt);
+    pass NIL;
+};
+
+pub func:text_byte = NIL(TextBuf->:t, uint8:c) never fails {
+    int64:at = raw text_extend(t, 1i64);
+    uint8[]:mem = raw region_view(t.mem);
+    mem[at] = c;
+    pass NIL;
+};
+
+// `v` in base 10 or 16, right-aligned in `width` columns if it has fewer digits.
+func:text_number = NIL(TextBuf->:t, uint64:v, uint64:base, int64:width) never fails {
+    int64:digits = 1i64;
+    uint64:rest = v / base;
+    while (rest > 0u64) decreases rest { digits = digits + 1i64; rest = rest / base; }
+    int64:size = is (width > digits) : width : digits;
+    int64:at = raw text_extend(t, size);
+    uint8[]:mem = raw region_view(t.mem);
+    rest = v;
+    for (int64:i in 0i64...size) {
+        uint8:c = 32u8;
+        if (i < digits) {
+            uint8:d = (rest % base) =>! uint8;
+            c = is (d < 10u8) : (48u8 + d) : (87u8 + d);
+            rest = rest / base;
+        }
+        mem[at + size - 1i64 - i] = c;
+    }
+    pass NIL;
+};
+
+pub func:text_hex = NIL(TextBuf->:t, uint64:v, int64:width) never fails {
+    drop text_number(t, v, 16u64, width);
+    pass NIL;
+};
+
+pub func:text_dec = NIL(TextBuf->:t, uint64:v, int64:width) never fails {
+    drop text_number(t, v, 10u64, width);
+    pass NIL;
+};
+
+// --- reading -----------------------------------------------------------------
+
+// Read a decimal or 0x-hexadecimal number that is all of `t`.
+pub func:parse_number = bool(string:t, uint64->:out) never fails {
+    int64:i = 0i64;
+    uint64:base = 10u64;
+    if (t.len > 2i64 && t.ptr[0i64] == 48u8 && (t.ptr[1i64] | 32u8) == 120u8) { base = 16u64; i = 2i64; }
+    if (i >= t.len) { pass false; }
+    uint64:v = 0u64;
+    while (i < t.len) decreases t.len - i {
+        uint8:c = t.ptr[i];
+        uint64:d = 99u64;
+        if (c >= 48u8 && c <= 57u8) { d = (c - 48u8) => uint64; }
+        else if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { d = ((c | 32u8) - 87u8) => uint64; }
+        if (d >= base || v > ((~0u64 - d) / base)) { pass false; }
+        v = (v * base) + d;
+        i = i + 1i64;
+    }
+    (<-out) = v;
+    pass true;
+};

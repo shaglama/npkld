@@ -329,13 +329,14 @@ def test_at10(td: Path):
     # str2.2: 6+6 = 12 -> deduped: 6
     # str4.4: 8+8 = 16 -> deduped: 8
     # cst4: 4+4=8->4, cst8: 8+8=16->8, cst16: 16+16=32->16, cst32: 32+32=64->32
-    # Total raw >= 184 bytes; deduped with alignments <= 112 bytes!
+    # The sections ask for no alignment, so what is left lies back to back: 94 bytes,
+    # as with ld.lld.
     secs = run(["readelf", "-WS", str(exe)]).stdout
     ro_line = [l for l in secs.splitlines() if " .rodata " in l][0]
     after_name = ro_line.split(".rodata", 1)[1].split()
     # Columns after Name: Type Address Off Size ES Flg Lk Inf Al
     ro_size = int(after_name[3], 16)
-    assert ro_size == 0x70, f".rodata dedup size mismatch: got {ro_size:#x}, want 0x70 (112B)"
+    assert ro_size == 94, f".rodata dedup size mismatch: got {ro_size}, want 94"
 
     print(f"AT-10 pass: SHF_MERGE abs/PC32 section-sym mid-string ('world') & dedup (.rodata={ro_size}B)")
 

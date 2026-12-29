@@ -1,141 +1,431 @@
-// Output section grouping & .init_array / .fini_array priority sorting
-// (plan doc 03 section 1 & doc 05 WP-24).
+// Which output section every input section goes to, and in what order they
+// stand (plan doc 03 section 1, doc 05 WP-24).
 
 mod:sec_group;
 
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
-use "../resolve/synth_syms.npk".*;
+use "../resolve/str_merge.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
 
-// Parse numeric priority suffix after prefix (e.g. ".init_array.101" -> 101).
-// Unnumbered sections get priority 65536 so numbered ones sort first (doc 03 §1).
-pub func:init_array_priority = int64(Session->:s, StrId:name_id, string:prefix) never fails {
-    string:nm = raw str_text(s, name_id);
-    if (!(raw str_starts(nm, prefix))) { pass 65536i64; }
-    if (nm.len <= prefix.len) { pass 65536i64; }
-    if (nm.ptr[prefix.len] != 46u8) { pass 65536i64; } // '.'
-    int64:i = prefix.len + 1i64;
-    if (i >= nm.len) { pass 65536i64; }
-    int64:val = 0i64;
-    while (i < nm.len) decreases nm.len - i {
-        uint8:ch = nm.ptr[i];
-        if (ch < 48u8 || ch > 57u8) { pass 65536i64; }
-        val = (val * 10i64) + ((ch - 48u8) => int64);
-        if (val > 65535i64) { pass 65536i64; }
+// --- names -------------------------------------------------------------------
+
+// True for the name `family` itself, and for `family` followed by a period.
+func:in_family = bool(string:name, string:family) pure never fails {
+    if (!(raw str_starts(name, family))) { pass false; }
+    if (name.len == family.len) { pass true; }
+    pass name.ptr[family.len] == 46u8;
+};
+
+// Old compilers' COMDAT sections: .gnu.linkonce.t.NAME is code, and so on.
+func:linkonce_family = string(string:name) pure never fails {
+    if (raw str_starts(name, ".gnu.linkonce.d.rel.ro.")) { pass ".data.rel.ro"; }
+    if (raw str_starts(name, ".gnu.linkonce.tb.")) { pass ".tbss"; }
+    if (raw str_starts(name, ".gnu.linkonce.td.")) { pass ".tdata"; }
+    if (raw str_starts(name, ".gnu.linkonce.t.")) { pass ".text"; }
+    if (raw str_starts(name, ".gnu.linkonce.r.")) { pass ".rodata"; }
+    if (raw str_starts(name, ".gnu.linkonce.d.")) { pass ".data"; }
+    if (raw str_starts(name, ".gnu.linkonce.b.")) { pass ".bss"; }
+    if (raw str_starts(name, ".gnu.linkonce.wi.")) { pass ".debug_info"; }
+    pass "";
+};
+
+// The output section for the sections that compilers number or name after
+// functions, which are joined. "" for all others: they keep their names.
+pub func:family_of = string(string:name) pure never fails {
+    if (name.len < 2i64 || name.ptr[0i64] != 46u8) { pass ""; }
+    uint8:c = name.ptr[1i64];
+    if (c == 116u8) { // 't'
+        if (raw in_family(name, ".text")) { pass ".text"; }
+        if (raw in_family(name, ".tdata")) { pass ".tdata"; }
+        if (raw in_family(name, ".tbss")) { pass ".tbss"; }
+    } else if (c == 114u8) { // 'r'
+        if (raw in_family(name, ".rodata")) { pass ".rodata"; }
+    } else if (c == 100u8) { // 'd'
+        if (raw in_family(name, ".data.rel.ro")) { pass ".data.rel.ro"; }
+        if (raw in_family(name, ".data")) { pass ".data"; }
+    } else if (c == 98u8) { // 'b'
+        if (raw in_family(name, ".bss.rel.ro")) { pass ".bss.rel.ro"; }
+        if (raw in_family(name, ".bss")) { pass ".bss"; }
+    } else if (c == 105u8) { // 'i'
+        if (raw in_family(name, ".init_array")) { pass ".init_array"; }
+    } else if (c == 102u8) { // 'f'
+        if (raw in_family(name, ".fini_array")) { pass ".fini_array"; }
+    } else if (c == 112u8) { // 'p'
+        if (raw in_family(name, ".preinit_array")) { pass ".preinit_array"; }
+    } else if (c == 108u8) { // 'l'
+        if (raw in_family(name, ".lrodata")) { pass ".lrodata"; }
+        if (raw in_family(name, ".ldata")) { pass ".ldata"; }
+        if (raw in_family(name, ".lbss")) { pass ".lbss"; }
+    } else if (c == 103u8) { // 'g'
+        if (raw in_family(name, ".gcc_except_table")) { pass ".gcc_except_table"; }
+        if (raw str_starts(name, ".gnu.linkonce.")) { pass raw linkonce_family(name); }
+    }
+    pass "";
+};
+
+func:is_common = bool(InputSec->:sec) never fails {
+    pass sec.shndx == 0i64 && sec.file.i > 0i64;
+};
+
+func:standard_name = StrId(Session->:s, InputSec->:sec) never fails {
+    if (raw is_common(sec)) { pass raw intern_str(s, ".bss"); }
+    string:family = raw family_of(raw str_text(s, sec.name));
+    if (family.len == 0i64) { pass sec.name; }
+    pass raw intern_str(s, family);
+};
+
+// The place of a constructor section: by its number, and those without one
+// last (doc 03 section 1).
+pub func:array_priority = uint64(string:name) pure never fails {
+    int64:i = 0i64;
+    while (i < name.len && (i == 0i64 || name.ptr[i] != 46u8)) decreases name.len - i { i = i + 1i64; }
+    i = i + 1i64; // behind the second period
+    if (i >= name.len) { pass 65536u64; }
+    uint64:n = 0u64;
+    while (i < name.len) decreases name.len - i {
+        uint8:c = name.ptr[i];
+        if (c < 48u8 || c > 57u8) { pass 65536u64; }
+        n = (n * 10u64) + ((c - 48u8) => uint64);
+        if (n > 65535u64) { pass 65536u64; }
         i = i + 1i64;
     }
-    pass val;
+    pass n;
 };
 
-// Map an alloc InputSec to its canonical output section name and load index (0..3).
-pub func:classify_input_section = string(Session->:s, InputSec:sec, int64->:out_load) never fails {
-    uint64:fl = sec.sh_flags;
-    if ((fl & SHF_ALLOC) == 0u64) {
-        (<-out_load) = 0i64 - 1i64;
-        pass raw str_text(s, sec.name);
-    }
-    // TLS sections always live at the start of LOAD 2 (doc 03 §1).
-    if ((fl & SHF_TLS) != 0u64) {
-        (<-out_load) = 2i64;
-        if (sec.sh_type == SHT_NOBITS) { pass ".tbss"; }
-        pass ".tdata";
-    }
-    // Keep custom C-identifier section names intact for __start_NAME / __stop_NAME.
-    string:raw_nm = raw str_text(s, sec.name);
-    if (sec.shndx == 0i64) { // a common symbol
-        (<-out_load) = 3i64;
-        pass ".bss";
-    }
-    if (raw is_c_ident(raw_nm)) {
-        if ((fl & SHF_EXECINSTR) != 0u64) { (<-out_load) = 1i64; }
-        else if ((fl & SHF_WRITE) != 0u64) { (<-out_load) = 3i64; }
-        else { (<-out_load) = 0i64; }
-        pass raw_nm;
-    }
-    if ((fl & SHF_EXECINSTR) != 0u64) {
-        (<-out_load) = 1i64;
-        if (raw str_eq_lit(s, sec.name, ".init")) { pass ".init"; }
-        if (raw str_eq_lit(s, sec.name, ".fini")) { pass ".fini"; }
-        pass ".text";
-    }
-    if ((fl & SHF_WRITE) != 0u64) {
-        if (sec.sh_type == SHT_PREINIT_ARRAY || raw str_starts_lit(s, sec.name, ".preinit_array")) {
-            (<-out_load) = 2i64;
-            pass ".preinit_array";
-        }
-        if (sec.sh_type == SHT_INIT_ARRAY || raw str_starts_lit(s, sec.name, ".init_array")) {
-            (<-out_load) = 2i64;
-            pass ".init_array";
-        }
-        if (sec.sh_type == SHT_FINI_ARRAY || raw str_starts_lit(s, sec.name, ".fini_array")) {
-            (<-out_load) = 2i64;
-            pass ".fini_array";
-        }
-        if (raw str_starts_lit(s, sec.name, ".data.rel.ro")) {
-            (<-out_load) = 2i64;
-            pass ".data.rel.ro";
-        }
-        if (raw str_eq_lit(s, sec.name, ".tm_clone_table")) {
-            (<-out_load) = 3i64;
-            pass ".tm_clone_table";
-        }
-        (<-out_load) = 3i64;
-        if (sec.sh_type == SHT_NOBITS) { pass ".bss"; }
-        pass ".data";
-    }
-    // Read-only alloc section -> LOAD 0.
-    (<-out_load) = 0i64;
-    if (raw str_eq_lit(s, sec.name, ".eh_frame") || sec.sh_type == SHT_X86_64_UNWIND) {
-        pass ".eh_frame";
-    }
-    if (sec.sh_type == SHT_NOTE || raw str_starts_lit(s, sec.name, ".note")) {
-        pass raw_nm;
-    }
-    if (raw str_starts_lit(s, sec.name, ".gcc_except_table")) {
-        pass ".gcc_except_table";
-    }
-    pass ".rodata";
+// --- what goes out -----------------------------------------------------------
+
+func:is_debug_name = bool(string:name) pure never fails {
+    pass raw str_starts(name, ".debug") || raw str_starts(name, ".zdebug") ||
+         raw str_starts(name, ".gnu.debuglto_") || raw str_starts(name, ".gnu.linkonce.wi.") ||
+         raw str_starts(name, ".stab") || raw str_eq(name, ".gdb_index") || raw str_eq(name, ".line");
 };
 
-// Return input section indices belonging to `target_out_name`, sorted by
-// (priority, file_order, input_sec_index) for .init_array / .fini_array.
-pub func:collect_sorted_array_secs = List<int64>(Session->:s, string:target_out_name) never fails {
-    List<int64>:idxs = raw list_init::<int64>(8i64);
-    List<int64>:prios = raw list_init::<int64>(8i64);
-    for (int64:si in 0i64...s.input_secs.count) {
-        InputSec:sec = s.input_secs[si];
-        if (sec.discarded || sec.merged || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
-        int64:ld = 0i64 - 1i64;
-        string:oname = raw classify_input_section(s, sec, @ld);
-        if (raw str_eq(oname, target_out_name)) {
-            int64:pr = raw init_array_priority(s, sec.name, target_out_name);
-            drop list_push(@idxs, si);
-            drop list_push(@prios, pr);
+// True for a section that isn't loaded but belongs in the output: debug
+// information, .comment, and whatever else isn't about linking.
+func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
+    uint32:t = sec.sh_type;
+    if (t == SHT_NULL || t == SHT_SYMTAB || t == SHT_STRTAB || t == SHT_RELA || t == SHT_REL ||
+        t == SHT_GROUP || t == SHT_SYMTAB_SHNDX) {
+        pass false;
+    }
+    if (t == SHT_LLVM_LINKER_OPTIONS || t == SHT_LLVM_ADDRSIG ||
+        t == SHT_LLVM_DEPENDENT_LIBRARIES || t == SHT_LLVM_CALL_GRAPH_PROFILE) {
+        pass false;
+    }
+    if ((sec.sh_flags & SHF_EXCLUDE) != 0u64) { pass false; }
+    string:name = raw str_text(s, sec.name);
+    if (raw str_starts(name, ".note.GNU-") || raw str_starts(name, ".gnu.warning.") ||
+        raw str_starts(name, ".gnu.lto_")) {
+        pass false;
+    }
+    if (s.opts.strip_all || s.opts.strip_debug) { pass !(raw is_debug_name(name)); }
+    pass true;
+};
+
+// Records of .eh_frame are written to one section the linker makes, so their
+// own sections aren't in the output.
+pub func:goes_out = bool(Session->:s, InputSec->:sec) never fails {
+    if (sec.discarded || sec.body == SecBody.Records) { pass false; }
+    pass (sec.sh_flags & SHF_ALLOC) != 0u64 || (raw is_kept_unloaded(s, sec));
+};
+
+// --- output sections ---------------------------------------------------------
+
+pub func:add_out_sec = OutSecId(Session->:s, StrId:name) never fails {
+    OutSecId:id = OutSecId{ i: s.out_secs.count + 1i64 };
+    drop list_push(@s.out_secs, OutSec{
+        id: id, name: name, same_name: NO_OUT_SEC, sh_type: SHT_PROGBITS, sh_flags: 0u64,
+        vaddr: 0u64, lma: 0u64, file_off: 0u64, size: 0u64, align: 1u64, entsize: 0u64,
+        sh_link: 0u32, sh_info: 0u32, rank: 0i64, first_member: 0i64, member_count: 0i64
+    });
+    pass id;
+};
+
+// The first output section with this name, or NO_OUT_SEC.
+pub func:find_out_sec = OutSecId(Session->:s, string:name) never fails {
+    StrId:id = raw intern_str(s, name);
+    pass s.strings[id.i].out;
+};
+
+func:enter_name = NIL(Session->:s, OutSecId:id) never fails {
+    StrId:name = s.out_secs[id.i - 1i64].name;
+    OutSecId:at = s.strings[name.i].out;
+    if (at.i <= 0i64) { s.strings[name.i].out = id; pass NIL; }
+    while (s.out_secs[at.i - 1i64].same_name.i > 0i64) unbounded { // a chain without cycles
+        at = s.out_secs[at.i - 1i64].same_name;
+    }
+    s.out_secs[at.i - 1i64].same_name = id;
+    pass NIL;
+};
+
+// The output section for a name and flags. Loaded and other sections can't
+// share one, and neither can thread-local and other ones.
+func:out_sec_for = OutSecId(Session->:s, StrId:name, uint64:flags) never fails {
+    uint64:kind = flags & (SHF_ALLOC | SHF_TLS);
+    OutSecId:at = s.strings[name.i].out;
+    while (at.i > 0i64) unbounded {
+        if ((s.out_secs[at.i - 1i64].sh_flags & (SHF_ALLOC | SHF_TLS)) == kind) { pass at; }
+        at = s.out_secs[at.i - 1i64].same_name;
+    }
+    at = raw add_out_sec(s, name);
+    s.out_secs[at.i - 1i64].sh_flags = kind;
+    drop enter_name(s, at);
+    pass at;
+};
+
+// Make an input section part of an output section, which gets its flags, and
+// its type and entry size if all agree.
+pub func:join_out_sec = NIL(Session->:s, int64:si, OutSecId:id) never fails {
+    InputSec:sec = s.input_secs[si];
+    OutSec:os = s.out_secs[id.i - 1i64];
+    uint32:sh_type = is (sec.sh_type == SHT_X86_64_UNWIND) : SHT_PROGBITS : sec.sh_type;
+    uint64:fl = sec.sh_flags & (SHF_MERGE | SHF_STRINGS | SHF_INFO_LINK);
+    if ((sec.sh_flags & SHF_ALLOC) != 0u64) {
+        fl = fl | (sec.sh_flags & (SHF_ALLOC | SHF_WRITE | SHF_EXECINSTR | SHF_TLS));
+    }
+    if (os.member_count == 0i64) {
+        os.sh_type = sh_type;
+        os.sh_flags = os.sh_flags | fl;
+        os.entsize = sec.sh_entsize;
+    } else {
+        if (os.sh_type != sh_type) { os.sh_type = SHT_PROGBITS; }
+        uint64:pieces = SHF_MERGE | SHF_STRINGS;
+        bool:alike = os.entsize == sec.sh_entsize && ((os.sh_flags ^ fl) & pieces) == 0u64;
+        os.sh_flags = os.sh_flags | fl;
+        if (!alike) {
+            os.sh_flags = os.sh_flags & (~pieces);
+            os.entsize = 0u64;
         }
     }
-    // Stable insertion sort by (prio, original index which already reflects file order).
-    int64:n = idxs.count;
-    int64:i = 1i64;
-    while (i < n) decreases n - i {
-        int64:ki = idxs[i];
-        int64:kp = prios[i];
-        int64:j = i;
-        while (j > 0i64) decreases j {
-            if (prios[j - 1i64] > kp) {
-                idxs[j] = idxs[j - 1i64];
-                prios[j] = prios[j - 1i64];
-                j = j - 1i64;
-            } else {
-                break;
+    if (sec.sh_addralign > os.align) { os.align = sec.sh_addralign; }
+    os.member_count = os.member_count + 1i64;
+    s.out_secs[id.i - 1i64] = os;
+    s.input_secs[si].out_sec = id;
+    pass NIL;
+};
+
+// The pool for the pieces of section `si`, which has joined an output section.
+// Returns true if it has just been made, as the last of the input sections.
+pub func:choose_pool = bool(Session->:s, int64:si) never fails {
+    InputSec:sec = s.input_secs[si];
+    uint64:kind = SHF_ALLOC | SHF_MERGE | SHF_STRINGS;
+    for (int64:i in 0i64...s.pools.count) {
+        int64:pi = s.pools[i].i - 1i64;
+        if (s.input_secs[pi].out_sec.i != sec.out_sec.i || s.input_secs[pi].sh_entsize != sec.sh_entsize ||
+            s.input_secs[pi].sh_flags != (sec.sh_flags & kind)) {
+            continue;
+        }
+        if (s.input_secs[pi].sh_addralign != sec.sh_addralign) {
+            // Strings of other alignments stay apart, or all would need the greatest.
+            if ((sec.sh_flags & SHF_STRINGS) != 0u64) { continue; }
+            if (sec.sh_addralign > s.input_secs[pi].sh_addralign) { s.input_secs[pi].sh_addralign = sec.sh_addralign; }
+        }
+        s.input_secs[si].pool = SecId{ i: pi + 1i64 };
+        pass false;
+    }
+    InputSec:made = raw no_input_sec();
+    made.id = SecId{ i: s.input_secs.count + 1i64 };
+    made.name = sec.name;
+    made.sh_type = sec.sh_type;
+    made.sh_flags = sec.sh_flags & kind;
+    made.sh_addralign = sec.sh_addralign;
+    made.sh_entsize = sec.sh_entsize;
+    made.body = SecBody.FromLinker;
+    made.live = true;
+    made.out_sec = sec.out_sec;
+    drop list_push(@s.pools, made.id);
+    drop list_push(@s.input_secs, made);
+    s.input_secs[si].pool = made.id;
+    pass true;
+};
+
+// --- order -------------------------------------------------------------------
+
+pub fixed int64:RANK_CODE     = 100i64; // the second load, which is executable
+pub fixed int64:RANK_RELRO    = 200i64; // the third, read-only after start
+pub fixed int64:RANK_DATA     = 300i64; // the fourth, writable
+pub fixed int64:RANK_UNLOADED = 400i64;
+
+func:rank_read_only = int64(string:name, uint32:sh_type) pure never fails {
+    if (raw str_eq(name, ".interp")) { pass 0i64; }
+    if (raw str_eq(name, ".note.gnu.property")) { pass 1i64; }
+    if (raw str_eq(name, ".note.gnu.build-id")) { pass 2i64; }
+    if (sh_type == SHT_NOTE) { pass 3i64; }
+    if (sh_type == SHT_GNU_HASH) { pass 4i64; }
+    if (sh_type == SHT_DYNSYM) { pass 5i64; }
+    if (raw str_eq(name, ".dynstr")) { pass 6i64; }
+    if (sh_type == SHT_GNU_VERSYM) { pass 7i64; }
+    if (sh_type == SHT_GNU_VERDEF) { pass 8i64; }
+    if (sh_type == SHT_GNU_VERNEED) { pass 9i64; }
+    if (raw str_eq(name, ".rela.dyn")) { pass 10i64; }
+    if (raw str_eq(name, ".rela.plt")) { pass 11i64; }
+    if (raw str_eq(name, ".rela.iplt")) { pass 12i64; }
+    if (raw str_eq(name, ".rodata")) { pass 13i64; }
+    if (raw str_eq(name, ".gcc_except_table")) { pass 15i64; }
+    if (raw str_eq(name, ".eh_frame_hdr")) { pass 16i64; }
+    if (raw str_eq(name, ".eh_frame")) { pass 17i64; }
+    pass 14i64;
+};
+
+func:rank_code = int64(string:name) pure never fails {
+    if (raw str_eq(name, ".init")) { pass 0i64; }
+    if (raw str_eq(name, ".plt")) { pass 1i64; }
+    if (raw str_eq(name, ".plt.got")) { pass 2i64; }
+    if (raw str_eq(name, ".iplt")) { pass 3i64; }
+    if (raw str_eq(name, ".text")) { pass 4i64; }
+    if (raw str_eq(name, ".fini")) { pass 6i64; }
+    pass 5i64;
+};
+
+// Sections without contents come last in their load, so that they take no room
+// in the file.
+func:rank_writable = int64(string:name, bool:nobits, bool:bind_now) pure never fails {
+    if (raw str_eq(name, ".preinit_array")) { pass RANK_RELRO + 2i64; }
+    if (raw str_eq(name, ".init_array")) { pass RANK_RELRO + 3i64; }
+    if (raw str_eq(name, ".fini_array")) { pass RANK_RELRO + 4i64; }
+    if (raw str_eq(name, ".bss.rel.ro") || (nobits && raw str_eq(name, ".data.rel.ro"))) { pass RANK_RELRO + 9i64; }
+    if (raw str_eq(name, ".data.rel.ro")) { pass RANK_RELRO + 5i64; }
+    if (raw str_eq(name, ".dynamic")) { pass RANK_RELRO + 6i64; }
+    if (raw str_eq(name, ".got")) { pass RANK_RELRO + 7i64; }
+    if (raw str_eq(name, ".got.plt")) { pass is (bind_now) : (RANK_RELRO + 8i64) : RANK_DATA; }
+    if (nobits) { pass RANK_DATA + (is (raw str_eq(name, ".bss")) : 4i64 : 5i64); }
+    if (raw str_eq(name, ".data")) { pass RANK_DATA + 1i64; }
+    if (raw str_eq(name, ".tm_clone_table")) { pass RANK_DATA + 3i64; }
+    pass RANK_DATA + 2i64;
+};
+
+func:rank_of = int64(Session->:s, OutSec->:os) never fails {
+    if ((os.sh_flags & SHF_ALLOC) == 0u64) { pass RANK_UNLOADED; }
+    string:name = raw str_text(s, os.name);
+    bool:nobits = (os.sh_type == SHT_NOBITS);
+    if ((os.sh_flags & SHF_TLS) != 0u64) { pass RANK_RELRO + (is (nobits) : 1i64 : 0i64); }
+    if ((os.sh_flags & SHF_EXECINSTR) != 0u64) { pass RANK_CODE + (raw rank_code(name)); }
+    if ((os.sh_flags & SHF_WRITE) != 0u64) { pass raw rank_writable(name, nobits, s.opts.bind_now); }
+    pass raw rank_read_only(name, os.sh_type);
+};
+
+// Put the output sections in order: by rank, and by first use among equals.
+func:order_out_secs = NIL(Session->:s) never fails {
+    List<SortItem>:order = raw list_init::<SortItem>(s.out_secs.count + 1i64);
+    for (int64:i in 0i64...s.out_secs.count) {
+        int64:rank = raw rank_of(s, @s.out_secs[i]);
+        s.out_secs[i].rank = rank;
+        drop list_push(@order, SortItem{ key: rank =>! uint64, val: i });
+    }
+    drop sort_items(@order);
+    List<OutSec>:sorted = raw list_init::<OutSec>(s.out_secs.count + 1i64);
+    List<OutSecId>:new_id = raw list_init::<OutSecId>(s.out_secs.count + 1i64); // by old number
+    for (int64:i in 0i64...(s.out_secs.count + 1i64)) { drop list_push(@new_id, NO_OUT_SEC); }
+    for (int64:i in 0i64...order.count) {
+        OutSec:os = s.out_secs[order[i].val];
+        new_id[os.id.i] = OutSecId{ i: i + 1i64 };
+        os.id = OutSecId{ i: i + 1i64 };
+        os.same_name = NO_OUT_SEC;
+        drop list_push(@sorted, os);
+        s.strings[os.name.i].out = NO_OUT_SEC;
+    }
+    s.out_secs = move(sorted);
+    for (int64:i in 0i64...s.out_secs.count) { drop enter_name(s, s.out_secs[i].id); }
+    for (int64:i in 0i64...s.input_secs.count) {
+        OutSecId:was = s.input_secs[i].out_sec;
+        if (was.i > 0i64) { s.input_secs[i].out_sec = new_id[was.i]; }
+    }
+    pass NIL;
+};
+
+// --- members -----------------------------------------------------------------
+
+func:sort_by_priority = NIL(Session->:s, OutSecId:id) never fails {
+    if (id.i <= 0i64) { pass NIL; }
+    int64:first = s.out_secs[id.i - 1i64].first_member;
+    int64:n = s.out_secs[id.i - 1i64].member_count;
+    List<SortItem>:items = raw list_init::<SortItem>(n + 1i64);
+    for (int64:i in first...(first + n)) {
+        uint64:key = raw array_priority(raw str_text(s, s.input_secs[s.members[i]].name));
+        drop list_push(@items, SortItem{ key: key, val: s.members[i] });
+    }
+    drop sort_items(@items);
+    for (int64:i in 0i64...n) { s.members[first + i] = items[i].val; }
+    pass NIL;
+};
+
+// List the sections with bytes of their own by output section, in the order of
+// the inputs. What was cut in pieces is there as its pool.
+func:list_members = NIL(Session->:s) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.out_secs.count) { s.out_secs[i].member_count = 0i64; }
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.out_sec.i <= 0i64 || sec.body == SecBody.Pieces) { continue; }
+        OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
+        os.member_count = os.member_count + 1i64;
+        n = n + 1i64;
+    }
+    int64:at = 0i64;
+    for (int64:i in 0i64...s.out_secs.count) {
+        s.out_secs[i].first_member = at;
+        at = at + s.out_secs[i].member_count;
+        s.out_secs[i].member_count = 0i64;
+    }
+    drop list_clear(@s.members);
+    drop list_reserve(@s.members, n);
+    for (int64:i in 0i64...n) { drop list_push(@s.members, 0i64); }
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.out_sec.i <= 0i64 || sec.body == SecBody.Pieces) { continue; }
+        OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
+        s.members[os.first_member + os.member_count] = i;
+        os.member_count = os.member_count + 1i64;
+    }
+    drop sort_by_priority(s, raw find_out_sec(s, ".init_array"));
+    drop sort_by_priority(s, raw find_out_sec(s, ".fini_array"));
+    pass NIL;
+};
+
+// Give every member its offset, and so every output section its size.
+func:place_members = bool(Session->:s) never fails {
+    uint64:total = 0u64;
+    for (int64:oi in 0i64...s.out_secs.count) {
+        uint64:size = 0u64;
+        int64:first = s.out_secs[oi].first_member;
+        for (int64:i in first...(first + s.out_secs[oi].member_count)) {
+            InputSec->:sec = @s.input_secs[s.members[i]];
+            size = raw align_up(size, sec.sh_addralign);
+            sec.out_offset = size;
+            if (sec.sh_size > IMAGE_MAX || (size + sec.sh_size) > IMAGE_MAX) {
+                discard(raw diag_simple(s, LAY_TOO_BIG, raw str_text(s, s.out_secs[oi].name)));
+                pass false;
             }
+            size = size + sec.sh_size;
         }
-        idxs[j] = ki;
-        prios[j] = kp;
-        i = i + 1i64;
+        s.out_secs[oi].size = size;
+        total = total + size + s.out_secs[oi].align;
+        if (total > IMAGE_MAX) {
+            discard(raw diag_simple(s, LAY_TOO_BIG, ""));
+            pass false;
+        }
     }
-    pass idxs;
+    pass true;
+};
+
+// The standard layout, without a linker script. False after an error.
+pub func:group_sections = bool(Session->:s) never fails {
+    int64:n = s.input_secs.count; // the pools come behind
+    for (int64:i in 0i64...n) {
+        if (!(raw goes_out(s, @s.input_secs[i]))) { continue; }
+        StrId:name = raw standard_name(s, @s.input_secs[i]);
+        drop join_out_sec(s, i, raw out_sec_for(s, name, s.input_secs[i].sh_flags));
+        if (s.input_secs[i].body == SecBody.Pieces) { discard(raw choose_pool(s, i)); }
+    }
+    drop fill_pools(s);
+    drop order_out_secs(s);
+    drop list_members(s);
+    pass raw place_members(s);
 };

@@ -9,6 +9,7 @@ GnuHash, DynamicTags, Relocations, UnwindTable), and emits ElfAuditReportV1 JSON
 import argparse
 import hashlib
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -37,10 +38,13 @@ SHT_RELA = 4
 SHT_DYNAMIC = 6
 SHT_NOTE = 7
 SHT_NOBITS = 8
+SHT_REL = 9
 SHT_DYNSYM = 11
 SHT_INIT_ARRAY = 14
 SHT_FINI_ARRAY = 15
 SHT_PREINIT_ARRAY = 16
+SHT_GROUP = 17
+SHT_SYMTAB_SHNDX = 18
 SHT_GNU_HASH = 0x6FFFFFF6
 SHT_GNU_VERDEF = 0x6FFFFFFD
 SHT_GNU_VERNEED = 0x6FFFFFFE
@@ -53,6 +57,7 @@ SHF_EXECINSTR = 0x4
 SHF_MERGE = 0x10
 SHF_STRINGS = 0x20
 SHF_TLS = 0x400
+SHF_EXCLUDE = 0x80000000
 
 STB_LOCAL = 0
 STV_DEFAULT = 0
@@ -61,6 +66,8 @@ STV_HIDDEN = 2
 STV_PROTECTED = 3
 SHN_UNDEF = 0
 SHN_ABS = 0xFFF1
+STT_TLS = 6
+STT_GNU_IFUNC = 10
 
 DT_NULL = 0
 DT_NEEDED = 1
@@ -128,6 +135,7 @@ R_X86_64_SIZE64 = 33
 R_X86_64_IRELATIVE = 37
 R_X86_64_GOTPCRELX = 41
 R_X86_64_REX_GOTPCRELX = 42
+PCREL_TYPES = (R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_PC16, R_X86_64_PC8, R_X86_64_PC64)
 
 
 def gnu_hash(name: str) -> int:
@@ -766,68 +774,237 @@ def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
     return out
 
 
-def classify_out_name(sh: dict) -> str:
-    fl = sh["sh_flags"]
-    nm = sh["name"]
-    if fl & SHF_EXECINSTR:
-        if nm in (".init", ".fini"):
-            return nm
-        return ".text"
-    if fl & SHF_WRITE:
-        if nm.startswith(".preinit_array"):
-            return ".preinit_array"
-        if nm.startswith(".init_array"):
-            return ".init_array"
-        if nm.startswith(".fini_array"):
-            return ".fini_array"
-        if nm.startswith(".data.rel.ro"):
-            return ".data.rel.ro"
-        return ".bss" if sh["sh_type"] == SHT_NOBITS else ".data"
-    if nm == ".eh_frame" or sh["sh_type"] == SHT_X86_64_UNWIND:
-        return ".eh_frame"
-    if sh["sh_type"] == SHT_NOTE or nm.startswith(".note"):
-        return nm
-    return ".rodata"
+# --- a model of where every input section goes (doc 01 section 1.3, doc 03 section 1)
+
+FAMILIES = (
+    ".text", ".rodata", ".data.rel.ro", ".data", ".bss.rel.ro", ".bss", ".tdata", ".tbss",
+    ".init_array", ".fini_array", ".preinit_array", ".gcc_except_table", ".lrodata", ".ldata", ".lbss",
+)
+LINKONCE = {
+    "d.rel.ro": ".data.rel.ro", "tb": ".tbss", "td": ".tdata", "t": ".text",
+    "r": ".rodata", "d": ".data", "b": ".bss", "wi": ".debug_info",
+}
+NOT_IN_OUTPUT = {
+    SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_REL, SHT_GROUP, SHT_SYMTAB_SHNDX,
+    0x6FFF4C01, 0x6FFF4C03, 0x6FFF4C04, 0x6FFF4C09,  # notes from LLVM to the linker
+}
 
 
-def is_merge_sec(sh: dict, reloc_targets: set, obj_idx: int) -> bool:
-    fl = sh["sh_flags"]
-    if sh["sh_type"] == SHT_NOBITS or sh["sh_size"] == 0:
-        return False
-    if not (fl & SHF_ALLOC) or not (fl & SHF_MERGE):
-        return False
-    if (fl & SHF_WRITE) or (fl & SHF_EXECINSTR):
-        return False
-    if (obj_idx, sh["idx"]) in reloc_targets:
-        return False
-    es = sh["sh_entsize"]
-    if fl & SHF_STRINGS:
-        return es in (1, 2, 4) and (sh["sh_size"] % es) == 0
-    return 1 <= es <= 64 and (sh["sh_size"] % es) == 0
+def out_name(name: str) -> str:
+    """The name of the output section for an input section."""
+    for family in FAMILIES:
+        if name == family or name.startswith(family + "."):
+            return family
+    m = re.match(r"\.gnu\.linkonce\.(d\.rel\.ro|tb|td|wi|[trdb])\.", name)
+    return LINKONCE[m.group(1)] if m else name
 
 
-def split_merge_frags_py(obj: ElfFile, sh: dict) -> list:
-    raw = obj.section_bytes(sh)
-    es = sh["sh_entsize"]
-    al = max(sh["sh_addralign"] or 1, es)
-    fl = sh["sh_flags"] & (SHF_ALLOC | SHF_MERGE | SHF_STRINGS)
-    is_str = bool(sh["sh_flags"] & SHF_STRINGS)
-    if is_str and raw[-es:] != (b"\x00" * es):
+def goes_out(sh: dict) -> bool:
+    name, flags = sh["name"], sh["sh_flags"]
+    if sh["sh_type"] in NOT_IN_OUTPUT or flags & SHF_EXCLUDE:
+        return False
+    if sh["sh_type"] == SHT_X86_64_UNWIND or (name == ".eh_frame" and flags & SHF_ALLOC):
+        return False  # goes out record by record
+    if name == ".note.gnu.property":
+        return False  # the linker writes one of its own
+    return bool(flags & SHF_ALLOC) or not name.startswith((".note.GNU-", ".gnu.warning.", ".gnu.lto_"))
+
+
+def relas(obj: ElfFile, sh: dict):
+    """The relocations of one SHT_RELA section: offset, symbol, type, addend."""
+    for r_off, r_info, r_add in struct.iter_unpack("<QQq", obj.section_bytes(sh)):
+        yield r_off, r_info >> 32, r_info & 0xFFFFFFFF, r_add
+
+
+def section_target(isym: dict, r_type: int, addend: int) -> int:
+    """What a relocation against a section symbol selects in its section."""
+    return isym["value"] + addend + (4 if r_type in PCREL_TYPES else 0)
+
+
+def pieces_of(obj: ElfFile, sh: dict) -> list:
+    """(start, bytes) of every entry of a mergeable section, or [] if it stays whole."""
+    fl, es, raw = sh["sh_flags"], sh["sh_entsize"], obj.section_bytes(sh)
+    if not fl & SHF_MERGE or fl & (SHF_WRITE | SHF_EXECINSTR | SHF_TLS):
         return []
-    frags = []
-    pos = 0
-    while pos < len(raw):
-        start = pos
-        if is_str:
-            while pos < len(raw):
-                z = raw[pos:pos + es] == (b"\x00" * es)
-                pos += es
-                if z:
-                    break
-        else:
-            pos += es
-        frags.append((start, pos - start, al, es, fl, raw[start:pos]))
-    return frags
+    if sh["sh_type"] == SHT_NOBITS or not raw or not 1 <= es <= 64 or len(raw) % es:
+        return []
+    if any(r["sh_type"] == SHT_RELA and r["sh_info"] == sh["idx"] and r["sh_size"] for r in obj.shdrs[1:]):
+        return []
+    if not fl & SHF_STRINGS:
+        return [(i, raw[i:i + es]) for i in range(0, len(raw), es)]
+    zero = b"\0" * es
+    if es not in (1, 2, 4) or raw[-es:] != zero:
+        return []
+    out, start = [], 0
+    for i in range(0, len(raw), es):
+        if raw[i:i + es] == zero:
+            out.append((start, raw[start:i + es]))
+            start = i + es
+    return out
+
+
+class Placement:
+    """Where every section of a list of objects belongs in the output."""
+
+    def __init__(self, objs: list):
+        self.whole = {}   # (object, section) -> (output key, offset)
+        self.pieces = {}  # (object, section) -> [(start, size, output key, offset)]
+        dropped = self.dropped_groups(objs)
+        members, pools = {}, {}
+        for oi, obj in enumerate(objs):
+            overrun = self.overrun(obj)
+            for sh in obj.shdrs[1:]:
+                at = (oi, sh["idx"])
+                if at in dropped or not goes_out(sh):
+                    continue
+                fl, al = sh["sh_flags"], sh["sh_addralign"] or 1
+                key = (out_name(sh["name"]), bool(fl & SHF_ALLOC), bool(fl & SHF_TLS))
+                cut = [] if sh["idx"] in overrun else pieces_of(obj, sh)
+                if not cut:
+                    members.setdefault(key, []).append((at, sh, al))
+                    continue
+                strings = bool(fl & SHF_STRINGS)
+                pool = pools.setdefault((key, strings, sh["sh_entsize"], al if strings else 0), {"al": 1, "in": []})
+                pool["al"] = max(pool["al"], al)
+                pool["in"].append((at, cut))
+        size = {}
+        for key, group in members.items():
+            if key[0] in (".init_array", ".fini_array"):
+                group.sort(key=lambda m: self.priority(m[1]["name"]))
+            pos = 0
+            for at, sh, al in group:
+                pos = align_up(pos, al)
+                self.whole[at] = (key, pos)
+                pos += sh["sh_size"]
+            size[key] = pos
+        for (key, *_), pool in pools.items():
+            base, pos, known = align_up(size.get(key, 0), pool["al"]), 0, {}
+            for at, cut in pool["in"]:
+                for start, data in cut:
+                    if data not in known:
+                        pos = align_up(pos, pool["al"])
+                        known[data] = pos
+                        pos += len(data)
+                    self.pieces.setdefault(at, []).append((start, len(data), key, base + known[data]))
+            size[key] = base + pos
+
+    @staticmethod
+    def priority(name: str) -> int:
+        number = name.split(".", 2)[2] if name.count(".") > 1 else ""
+        return int(number) if number.isdigit() and int(number) < 65536 else 65536
+
+    @staticmethod
+    def dropped_groups(objs: list) -> set:
+        """The members of COMDAT groups that another object has too."""
+        dropped, seen = set(), set()
+        for oi, obj in enumerate(objs):
+            syms = obj.read_symtab(SHT_SYMTAB)
+            for sh in obj.shdrs[1:]:
+                if sh["sh_type"] != SHT_GROUP:
+                    continue
+                words = [w for (w,) in struct.iter_unpack("<I", obj.section_bytes(sh))]
+                if not words or not words[0] & 1:
+                    continue
+                sig = syms[sh["sh_info"]]
+                name = obj.shdrs[sig["shndx"]]["name"] if sig["type"] == 3 else sig["name"]
+                if name in seen:
+                    dropped.update((oi, w) for w in words[1:])
+                seen.add(name)
+        return dropped
+
+    @staticmethod
+    def overrun(obj: ElfFile) -> set:
+        """Sections with a reference to outside them, which can't be cut up."""
+        out, syms = set(), obj.read_symtab(SHT_SYMTAB)
+        for sh in obj.shdrs[1:]:
+            if sh["sh_type"] != SHT_RELA:
+                continue
+            for _, sym, r_type, addend in relas(obj, sh):
+                isym = syms[sym]
+                if isym["type"] == 3 and isym["shndx"] < len(obj.shdrs):
+                    size = obj.shdrs[isym["shndx"]]["sh_size"]
+                    if not 0 <= section_target(isym, r_type, addend) < size:
+                        out.add(isym["shndx"])
+        return out
+
+    def find(self, at: tuple, offset: int):
+        """(output key, offset) of a place in an input section, or None."""
+        if at in self.whole:
+            key, base = self.whole[at]
+            return key, base + offset
+        for start, size, key, base in self.pieces.get(at, ()):
+            if start <= offset < start + size:
+                return key, base + offset - start
+        return None
+
+
+def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, findings: list) -> int:
+    """Compute every relocated field of the inputs again and compare it with the output."""
+    placed = Placement(objs)
+    headers = {(sh["name"], bool(sh["sh_flags"] & SHF_ALLOC), bool(sh["sh_flags"] & SHF_TLS)): sh
+               for sh in elf.shdrs[1:]}
+    static = link_mode == "StaticExec"
+    globals_ = {s["name"]: s for s in elf.read_symtab(SHT_SYMTAB) if s["name"] and s["shndx"] != SHN_UNDEF}
+    examined = 0
+
+    def value(oi: int, isym: dict, r_type: int, addend: int):
+        """S + A, or None if this model doesn't say."""
+        at = (oi, isym["shndx"])
+        if isym["type"] == 3 and at in placed.pieces:
+            bias = 4 if r_type in PCREL_TYPES else 0
+            found = placed.find(at, isym["value"] + addend + bias)
+            return headers[found[0]]["sh_addr"] + found[1] - bias if found else None
+        if isym["bind"] != STB_LOCAL:
+            known = globals_.get(isym["name"]) if static else None
+            return known["value"] + addend if known and known["type"] != STT_TLS else None
+        if isym["shndx"] == SHN_ABS:
+            return isym["value"] + addend
+        if isym["type"] in (STT_TLS, STT_GNU_IFUNC):
+            return None
+        found = placed.find(at, isym["value"])
+        return headers[found[0]]["sh_addr"] + found[1] + addend if found else None
+
+    for oi, obj in enumerate(objs):
+        syms = obj.read_symtab(SHT_SYMTAB)
+        for sh in obj.shdrs[1:]:
+            if sh["sh_type"] != SHT_RELA or (oi, sh["sh_info"]) not in placed.whole:
+                continue
+            key, base = placed.whole[(oi, sh["sh_info"])]
+            osh = headers.get(key)
+            if osh is None:
+                if key[1]:
+                    findings.append(f"no output section {key[0]}")
+                continue  # stripped debug information
+            if osh["sh_type"] == SHT_NOBITS:
+                continue
+            for r_off, sym, r_type, addend in relas(obj, sh):
+                S_A = value(oi, syms[sym], r_type, addend)
+                if S_A is None:
+                    continue
+                P, dst = osh["sh_addr"] + base + r_off, osh["sh_offset"] + base + r_off
+                what = f"{Path(obj.path).name}:{key[0]}+{r_off:#x}"
+                if r_type == R_X86_64_64 and (static or not key[1]):
+                    want, width = S_A, 8
+                elif r_type in (R_X86_64_32, R_X86_64_32S):
+                    want, width = S_A, 4
+                elif r_type in (R_X86_64_PC32, R_X86_64_PLT32):
+                    want, width = S_A - P, 4
+                elif r_type in (R_X86_64_REX_GOTPCRELX, R_X86_64_GOTPCRELX):
+                    op, modrm = elf.data[dst - 2], elf.data[dst - 1]
+                    if (op == 0x8D and modrm & 0xC7 == 0x05) or (op == 0x67 and modrm == 0xE8):
+                        want, width = S_A - P, 4
+                    elif op == 0xE9 and elf.data[dst + 3] == 0x90:
+                        want, width, dst = S_A - P + 1, 4, dst - 1
+                    else:
+                        continue
+                else:
+                    continue
+                examined += 1
+                want &= (1 << (8 * width)) - 1
+                got = int.from_bytes(elf.data[dst:dst + width], "little")
+                if got != want:
+                    findings.append(f"{what} type {r_type}: got {got:#x} want {want:#x}")
+    return examined
 
 
 def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict) -> dict:
@@ -836,7 +1013,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
     dynsyms = elf.read_symtab(SHT_DYNSYM)
     loads = [p for p in elf.phdrs if p["p_type"] == PT_LOAD]
 
-    # Part A: validate all output dynamic relocation tables (.rela.dyn, .rela.plt, .rela.iplt).
+    # Part A: every relocation the output leaves to the loader or to itself.
     for rname in (".rela.dyn", ".rela.plt", ".rela.iplt"):
         rsh = elf.section_by_name(rname)
         if not rsh or rsh["sh_size"] == 0:
@@ -868,173 +1045,22 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
             elif rname == ".rela.iplt" and r_type != R_X86_64_IRELATIVE:
                 findings.append(f".rela.iplt[{i}]: unexpected r_type {r_type}")
 
-    # Part B: for static non-GC non-script links with ET_REL inputs, independently recompute
-    # every input relocation byte-for-byte.
-    if not input_paths:
-        if examined == 0:
-            return {"name": "Relocations", "result": "NotRun", "examined": 0}
-        res = "Passed" if not findings else "Failed"
-        out = {"name": "Relocations", "result": res, "examined": examined}
-        if findings:
-            out["findings"] = findings[:20]
-        return out
+    # Part B: the fields that the linker filled in itself. With an archive among the
+    # inputs, --gc-sections or a script the model can't tell what goes where.
+    objs = []
+    for p in input_paths:
+        data = Path(p).read_bytes()
+        if data[:4] != b"\x7fELF":
+            objs = None
+            break
+        obj = ElfFile(data, p)
+        if obj.e_type == 1:
+            objs.append(obj)
+    if objs and not zf["gc_sections"] and not zf["has_script"]:
+        examined += check_input_relocs(elf, objs, link_mode, findings)
 
-    if link_mode == "StaticExec" and not zf["gc_sections"] and not zf["has_script"]:
-        out_syms = {}
-        for sym in elf.read_symtab(SHT_SYMTAB):
-            if sym["name"] and sym["bind"] != STB_LOCAL:
-                out_syms[sym["name"]] = sym
-        out_secs = {sh["name"]: sh for sh in elf.shdrs[1:]}
-
-        in_objs = []
-        for p in input_paths:
-            data = Path(p).read_bytes()
-            if data[:4] == b"\x7fELF":
-                obj = ElfFile(data, p)
-                if obj.e_type == 1:
-                    in_objs.append(obj)
-
-        reloc_targets = set()
-        for oi, obj in enumerate(in_objs):
-            for sh in obj.shdrs[1:]:
-                if sh["sh_type"] == SHT_RELA and sh["sh_size"] > 0:
-                    reloc_targets.add((oi, sh["sh_info"]))
-
-        merged_secs = {}
-        for oi, obj in enumerate(in_objs):
-            for sh in obj.shdrs[1:]:
-                if is_merge_sec(sh, reloc_targets, oi):
-                    frags = split_merge_frags_py(obj, sh)
-                    if frags:
-                        merged_secs[(oi, sh["idx"])] = frags
-
-        sec_offsets = {}
-        cur_sizes = {}
-        merge_key_to_out = {}
-        for load_target in (0, 1, 2, 3):
-            for nb_pass in (0, 1):
-                for oi, obj in enumerate(in_objs):
-                    for sh in obj.shdrs[1:]:
-                        if not (sh["sh_flags"] & SHF_ALLOC) or (oi, sh["idx"]) in merged_secs:
-                            continue
-                        oname = classify_out_name(sh)
-                        if oname == ".eh_frame":
-                            continue
-                        is_nb = sh["sh_type"] == SHT_NOBITS
-                        if (nb_pass == 0 and is_nb) or (nb_pass == 1 and not is_nb):
-                            continue
-                        fl = sh["sh_flags"]
-                        if fl & SHF_EXECINSTR:
-                            lidx = 1
-                        elif fl & SHF_WRITE:
-                            lidx = 2 if oname in (".preinit_array", ".init_array", ".fini_array", ".data.rel.ro") else 3
-                        else:
-                            lidx = 0
-                        if lidx != load_target:
-                            continue
-                        al = sh["sh_addralign"] or 1
-                        cur = cur_sizes.get(oname, 0)
-                        aligned = align_up(cur, al)
-                        sec_offsets[(oi, sh["idx"])] = (oname, aligned)
-                        cur_sizes[oname] = aligned + sh["sh_size"]
-                if load_target == 0 and nb_pass == 0:
-                    for (oi, shndx), frags in merged_secs.items():
-                        for src_off, fsz, al, es, fl, fbytes in frags:
-                            k = (fl, es, al, fbytes)
-                            if k not in merge_key_to_out:
-                                cur = cur_sizes.get(".rodata", 0)
-                                aligned = align_up(cur, al)
-                                merge_key_to_out[k] = (".rodata", aligned)
-                                cur_sizes[".rodata"] = aligned + fsz
-
-        def resolve_merged(oi: int, shndx: int, off_in_sec: int):
-            for src_off, fsz, al, es, fl, fbytes in merged_secs[(oi, shndx)]:
-                if src_off <= off_in_sec < src_off + fsz:
-                    oname, ooff = merge_key_to_out[(fl, es, al, fbytes)]
-                    return out_secs[oname]["sh_addr"] + ooff + (off_in_sec - src_off)
-            return None
-
-        for oi, obj in enumerate(in_objs):
-            in_syms = obj.read_symtab(SHT_SYMTAB)
-            for sh in obj.shdrs[1:]:
-                if sh["sh_type"] != SHT_RELA:
-                    continue
-                target_idx = sh["sh_info"]
-                if (oi, target_idx) not in sec_offsets:
-                    continue
-                oname, off_in_out = sec_offsets[(oi, target_idx)]
-                if oname == ".eh_frame":
-                    continue
-                osh = out_secs.get(oname)
-                if osh is None or osh["sh_type"] == SHT_NOBITS:
-                    continue
-                sec_va = osh["sh_addr"] + off_in_out
-                sec_foff = osh["sh_offset"] + off_in_out
-                rela_raw = obj.section_bytes(sh)
-                for ri in range(len(rela_raw) // 24):
-                    r_off, r_info, r_add = struct.unpack_from("<QQq", rela_raw, ri * 24)
-                    r_sym = r_info >> 32
-                    r_type = r_info & 0xFFFFFFFF
-                    if r_type == R_X86_64_NONE:
-                        continue
-                    examined += 1
-                    isym = in_syms[r_sym]
-                    add_eff = r_add
-                    if isym["type"] == 3 and (oi, isym["shndx"]) in merged_secs:
-                        bias = 4 if r_type in (R_X86_64_PC32, R_X86_64_PLT32, R_X86_64_PC16, R_X86_64_PC8, R_X86_64_PC64) else 0
-                        mv = resolve_merged(oi, isym["shndx"], isym["value"] + r_add + bias)
-                        S = mv - bias
-                        add_eff = 0
-                    elif isym["bind"] != STB_LOCAL and isym["name"]:
-                        gs = out_syms.get(isym["name"])
-                        if gs is None:
-                            continue
-                        S = gs["value"]
-                    elif isym["shndx"] == SHN_ABS:
-                        S = isym["value"]
-                    elif (oi, isym["shndx"]) in merged_secs:
-                        S = resolve_merged(oi, isym["shndx"], isym["value"])
-                    elif (oi, isym["shndx"]) in sec_offsets:
-                        toname, toff = sec_offsets[(oi, isym["shndx"])]
-                        S = out_secs[toname]["sh_addr"] + toff + isym["value"]
-                    else:
-                        S = 0
-                    P = sec_va + r_off
-                    dst = sec_foff + r_off
-                    if r_type == R_X86_64_64:
-                        want = (S + add_eff) & 0xFFFFFFFFFFFFFFFF
-                        (got,) = struct.unpack_from("<Q", elf.data, dst)
-                        if got != want:
-                            findings.append(f"{obj.path}+{r_off:#x} R_X86_64_64: got {got:#x} want {want:#x}")
-                    elif r_type in (R_X86_64_PC32, R_X86_64_PLT32):
-                        want = (S + add_eff - P) & 0xFFFFFFFF
-                        (got,) = struct.unpack_from("<I", elf.data, dst)
-                        if got != want:
-                            findings.append(f"{obj.path}+{r_off:#x} PC32/PLT32: got {got:#x} want {want:#x}")
-                    elif r_type in (R_X86_64_32, R_X86_64_32S):
-                        want = (S + add_eff) & 0xFFFFFFFF
-                        (got,) = struct.unpack_from("<I", elf.data, dst)
-                        if got != want:
-                            findings.append(f"{obj.path}+{r_off:#x} 32/32S: got {got:#x} want {want:#x}")
-                    elif r_type in (R_X86_64_REX_GOTPCRELX, R_X86_64_GOTPCRELX):
-                        op = elf.data[dst - 2]
-                        modrm = elf.data[dst - 1]
-                        if op == 0x8D and (modrm & 0xC7) == 0x05:
-                            want = (S - P - 4) & 0xFFFFFFFF
-                            (got,) = struct.unpack_from("<I", elf.data, dst)
-                            if got != want:
-                                findings.append(f"{obj.path}+{r_off:#x} relaxed GOTPCRELX lea: got {got:#x} want {want:#x}")
-                        elif op == 0x67 and modrm == 0xE8:
-                            want = (S - P - 4) & 0xFFFFFFFF
-                            (got,) = struct.unpack_from("<I", elf.data, dst)
-                            if got != want:
-                                findings.append(f"{obj.path}+{r_off:#x} relaxed GOTPCRELX call: got {got:#x} want {want:#x}")
-                        elif op == 0xE9 and elf.data[dst + 3] == 0x90:
-                            want = (S - P - 3) & 0xFFFFFFFF
-                            (got,) = struct.unpack_from("<I", elf.data, dst - 1)
-                            if got != want:
-                                findings.append(f"{obj.path}+{r_off:#x} relaxed GOTPCRELX jmp: got {got:#x} want {want:#x}")
-
+    if examined == 0:
+        return {"name": "Relocations", "result": "NotRun", "examined": 0}
     res = "Passed" if not findings else "Failed"
     out = {"name": "Relocations", "result": res, "examined": examined}
     if findings:
@@ -1103,6 +1129,8 @@ def decode_eh_ptr(buf: bytes, pos: int, enc: int, field_va: int):
 def check_unwind_table(elf: ElfFile) -> dict:
     eh_sh = elf.section_by_name(".eh_frame")
     hdr_sh = elf.section_by_name(".eh_frame_hdr")
+    if eh_sh and not eh_sh["sh_flags"] & SHF_ALLOC:
+        eh_sh = None  # an input's own, which nothing unwinds by
     has_eh_ph = any(p["p_type"] == PT_GNU_EH_FRAME for p in elf.phdrs)
     if not eh_sh and not hdr_sh and not has_eh_ph:
         return {"name": "UnwindTable", "result": "DoesNotApply", "examined": 0}

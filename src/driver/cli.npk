@@ -14,6 +14,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/text_buf.npk".*;
 
 // What later inputs are subject to; --push-state and --pop-state save it.
 #[derive(Copy)]
@@ -118,26 +119,6 @@ func:print_help = NIL() never fails {
 };
 
 // --- values ------------------------------------------------------------------
-
-// Read a decimal or 0x-hexadecimal number that is all of `t`.
-pub func:parse_number = bool(string:t, uint64->:out) never fails {
-    int64:i = 0i64;
-    uint64:base = 10u64;
-    if (t.len > 2i64 && t.ptr[0i64] == 48u8 && (t.ptr[1i64] | 32u8) == 120u8) { base = 16u64; i = 2i64; }
-    if (i >= t.len) { pass false; }
-    uint64:v = 0u64;
-    while (i < t.len) decreases t.len - i {
-        uint8:c = t.ptr[i];
-        uint64:d = 99u64;
-        if (c >= 48u8 && c <= 57u8) { d = (c - 48u8) => uint64; }
-        else if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { d = ((c | 32u8) - 87u8) => uint64; }
-        if (d >= base || v > ((~0u64 - d) / base)) { pass false; }
-        v = (v * base) + d;
-        i = i + 1i64;
-    }
-    (<-out) = v;
-    pass true;
-};
 
 func:index_of = int64(string:t, uint8:c) pure never fails {
     for (int64:i in 0i64...t.len) {
@@ -371,7 +352,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "image-base") || raw str_eq(name, "Ttext-segment")) {
         uint64:base = 0u64;
-        if (!(raw parse_number(v, @base)) || (base % 4096u64) != 0u64 || base > ADDR_MAX) {
+        if (!(raw parse_number(v, @base)) || (base % 4096u64) != 0u64) {
             pass raw refuse(s, CLI_USAGE, string_concat("not the address of a page: ", v));
         }
         s.opts.image_base = base;

@@ -17,6 +17,7 @@ use "./contracts/diag_catalog.npk".*;
 use "./contracts/ir_link.npk".*;
 use "./contracts/session.npk".*;
 use "./resolve/intern.npk".*;
+use "./io/region.npk".*;
 use "./io/cursor.npk".*;
 use "./io/diag_json.npk".*;
 use "./driver/cli.npk".*;
@@ -32,6 +33,8 @@ use "./resolve/synth_syms.npk".*;
 use "./resolve/cli_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
 use "./target/x86_64_scan.npk".*;
+use "./layout/made_secs.npk".*;
+use "./layout/property_note.npk".*;
 use "./layout/dyn_eh.npk".*;
 use "./layout/segments.npk".*;
 use "./layout/script_eval.npk".*;
@@ -132,21 +135,18 @@ func:link = bool(Session->:s) never fails {
     drop compute_symbol_exports(s);
 
     // What stays, and what it needs.
+    drop combine_property_notes(s);
     drop run_gc_and_merge(s);
     drop finalize_as_needed(s);
+    drop add_made_sections(s);
     if (!(raw scan_x86_64_relocs(s))) { pass false; }
 
     // Where it goes: one pass, after which no size changes.
     List<ScriptDataPatch>:patches = raw list_init::<ScriptDataPatch>(8i64);
-    uint64:loaded_end = 0u64;
-    if (s.has_script) {
-        loaded_end = raw layout_with_script(s, @patches);
-    } else {
-        DynSizes:sizes = raw plan_dynamic_tables(s);
-        loaded_end = raw layout_elf_image(s, sizes);
-    }
-    if (s.error_count > 0i64) { pass false; }
-    pass raw emit_output(s, loaded_end, @patches);
+    drop plan_dynamic_tables(s);
+    bool:ok = is (s.has_script) : (raw layout_with_script(s, @patches)) : (raw layout_elf_image(s));
+    if (!ok || s.error_count > 0i64) { pass false; }
+    pass raw emit_output(s, @patches);
 };
 
 // Errors of the inputs count more than those of the command line and of files.
@@ -175,6 +175,7 @@ func:failsafe = int32(Error:e) {
     pick (e) {
         (cursor.ECursorBounds)   { exit EXIT_DEFECT; },
         (cursor.ECursorOverflow) { exit EXIT_DEFECT; },
+        (region.NoProgress)      { exit EXIT_DEFECT; },
         (nfs.EFsPath)            { exit EXIT_DEFECT; },
         (nfs.EFsIndex)           { exit EXIT_DEFECT; },
         (nfs.EFsRecord)          { exit EXIT_DEFECT; },

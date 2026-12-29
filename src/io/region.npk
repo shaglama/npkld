@@ -126,19 +126,20 @@ pub func:region_load_fd = int64(Region->:r, int64:file, int64->:out_len) never f
     pass off;
 };
 
+pub error:NoProgress;
+
 // Write all of `b` to descriptor `file`.
-pub func:bytes_write_fd = bool(uint8[]:b, int64:file) never fails {
+pub func:bytes_write_fd = NIL(uint8[]:b, int64:file) {
     int64:pos = 0i64;
     while (pos < b.len) decreases b.len - pos {
         int64:n = b.len - pos;
         if (n > 1073741824i64) { n = 1073741824i64; }
         wild uint8->:from = (@b[pos]) =>! wild uint8->;
-        Result<int64>:w = sys(raw NR_WRITE(), file, from, n);
-        if (w.is_error) { pass false; }
-        if (w.value <= 0i64) { pass false; }
-        pos = pos + w.value;
+        int64:done = relay sys(raw NR_WRITE(), file, from, n);
+        if (done <= 0i64) { fail NoProgress; }
+        pos = pos + done;
     }
-    pass true;
+    pass NIL;
 };
 
 // --- bulk copy, comparison and hashing ---------------------------------------

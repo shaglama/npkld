@@ -1,0 +1,113 @@
+// The .note.gnu.property of the output, made from those of the inputs (plan doc
+// 03 section 1).
+//
+// Two properties go out. Shadow stack support holds for the output only if every
+// object has it. The instruction sets that some object needs, the output needs.
+// Indirect branch tracking is never claimed, because the stubs of the PLT don't
+// begin with ENDBR64.
+
+mod:property_note;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/cursor.npk".*;
+use "../io/region.npk".*;
+use "./made_secs.npk".*;
+
+fixed uint32:X86_FEATURE_1_AND      = 0C0000002hexu32;
+fixed uint32:X86_ISA_1_NEEDED       = 0C0008002hexu32;
+fixed uint32:FEATURE_SHSTK          = 2u32;
+fixed uint32:GNU_NAME               = 000554E47hexu32; // "GNU\0"
+
+#[derive(Copy)]
+struct:Properties = {
+    uint32:features;
+    uint32:isa_needed;
+};
+
+// Add the properties in the notes between `at` and `stop` of the input bytes. What
+// doesn't fit its note ends the reading: a damaged note claims nothing.
+func:read_notes = NIL(Session->:s, int64:at, int64:stop, Properties->:out) never fails {
+    int64:note = at;
+    while ((note + 16i64) <= stop) decreases stop - note {
+        uint32:name_size = raw load_u32(s.raw_bytes, note);
+        int64:desc_size = (raw load_u32(s.raw_bytes, note + 4i64)) => int64;
+        uint32:kind = raw load_u32(s.raw_bytes, note + 8i64);
+        uint32:name = raw load_u32(s.raw_bytes, note + 12i64);
+        int64:p = note + 16i64;
+        if (name_size != 4u32 || desc_size > (stop - p)) { pass NIL; }
+        int64:desc_stop = p + desc_size;
+        if (kind == NT_GNU_PROPERTY_TYPE_0 && name == GNU_NAME) {
+            while ((p + 8i64) <= desc_stop) decreases desc_stop - p {
+                uint32:property = raw load_u32(s.raw_bytes, p);
+                int64:size = (raw load_u32(s.raw_bytes, p + 4i64)) => int64;
+                if (size > (desc_stop - p - 8i64)) { pass NIL; }
+                if (size == 4i64) {
+                    uint32:value = raw load_u32(s.raw_bytes, p + 8i64);
+                    if (property == X86_FEATURE_1_AND) { out.features = out.features | value; }
+                    if (property == X86_ISA_1_NEEDED) { out.isa_needed = out.isa_needed | value; }
+                }
+                p = p + 8i64 + ((size + 7i64) & (~7i64));
+            }
+        }
+        note = note + 16i64 + ((desc_size + 7i64) & (~7i64));
+    }
+    pass NIL;
+};
+
+// Take the property notes from the inputs, which don't go out themselves.
+pub func:combine_property_notes = NIL(Session->:s) never fails {
+    uint32:features = FEATURE_SHSTK;
+    uint32:isa_needed = 0u32;
+    bool:objects = false;
+    for (int64:fi in 0i64...s.files.count) {
+        InputFile:f = s.files[fi];
+        if (f.kind != InputFileKind.ObjFile) { continue; }
+        objects = true;
+        Properties:own = Properties{ features: 0u32, isa_needed: 0u32 };
+        for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+            InputSec:sec = s.input_secs[i];
+            if (sec.discarded || sec.sh_type != SHT_NOTE) { continue; }
+            if (!(raw str_eq_lit(s, sec.name, ".note.gnu.property"))) { continue; }
+            int64:at = f.data_off + (sec.sh_offset =>! int64);
+            drop read_notes(s, at, at + (sec.sh_size =>! int64), @own);
+            s.input_secs[i].discarded = true;
+        }
+        features = features & own.features;
+        isa_needed = isa_needed | own.isa_needed;
+    }
+    s.x86_features = is (objects) : features : 0u32;
+    s.isa_needed = isa_needed;
+    pass NIL;
+};
+
+pub func:property_note_size = uint64(Session->:s) never fails {
+    uint64:n = 0u64;
+    if (s.x86_features != 0u32) { n = n + 16u64; }
+    if (s.isa_needed != 0u32) { n = n + 16u64; }
+    pass is (n == 0u64) : 0u64 : (16u64 + n);
+};
+
+func:put_property = int64(uint8[]:img, int64:at, uint32:property, uint32:value) never fails {
+    if (value == 0u32) { pass at; }
+    drop patch_u32(img, at, property);
+    drop patch_u32(img, at + 4i64, 4u32);
+    drop patch_u32(img, at + 8i64, value);
+    pass at + 16i64;
+};
+
+pub func:emit_property_note = NIL(Session->:s, uint8[]:img) never fails {
+    if (!(raw has_made(s, Made.Property))) { pass NIL; }
+    int64:at = raw made_pos(s, Made.Property);
+    drop patch_u32(img, at, 4u32);
+    drop patch_u32(img, at + 4i64, ((raw property_note_size(s)) - 16u64) =>! uint32);
+    drop patch_u32(img, at + 8i64, NT_GNU_PROPERTY_TYPE_0);
+    drop patch_u32(img, at + 12i64, GNU_NAME);
+    // In the order of their numbers, as readers expect.
+    at = raw put_property(img, at + 16i64, X86_FEATURE_1_AND, s.x86_features);
+    discard(raw put_property(img, at, X86_ISA_1_NEEDED, s.isa_needed));
+    pass NIL;
+};

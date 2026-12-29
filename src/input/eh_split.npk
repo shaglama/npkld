@@ -27,6 +27,7 @@ pub fixed uint8:DW_EH_PE_SDATA2   = 0Ahexu8;
 pub fixed uint8:DW_EH_PE_SDATA4   = 0Bhexu8;
 pub fixed uint8:DW_EH_PE_SDATA8   = 0Chexu8;
 pub fixed uint8:DW_EH_PE_PCREL    = 10hexu8;
+pub fixed uint8:DW_EH_PE_DATAREL  = 30hexu8;
 pub fixed uint8:DW_EH_PE_INDIRECT = 80hexu8;
 pub fixed uint8:DW_EH_PE_OMIT     = 0FFhexu8;
 
@@ -359,17 +360,23 @@ pub func:is_eh_frame = bool(Session->:s, InputSec->:sec) never fails {
 
 // True if .eh_frame is written record by record. Otherwise its input sections
 // are copied like any others.
-pub func:eh_is_compact = bool(Session->:s) never fails {
+func:eh_is_compact = bool(Session->:s) never fails {
     pass !s.eh_fallback_raw && !s.has_script && s.eh_fdes.count > 0i64;
 };
 
 // Split all kept .eh_frame input sections across all loaded object files.
 pub func:split_all_eh_frames = bool(Session->:s) never fails {
     bool:ok = true;
+    List<int64>:found = raw list_init::<int64>(16i64);
     for (int64:i in 0i64...s.input_secs.count) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
-        if ((raw is_eh_frame(s, sec)) && !(raw split_eh_frame_section(s, sec.id))) { ok = false; }
+        if (!(raw is_eh_frame(s, sec))) { continue; }
+        drop list_push(@found, i);
+        if (!(raw split_eh_frame_section(s, SecId{ i: i + 1i64 }))) { ok = false; }
+    }
+    if (raw eh_is_compact(s)) {
+        for (int64:k in 0i64...found.count) { s.input_secs[found[k]].body = SecBody.Records; }
     }
     pass ok;
 };

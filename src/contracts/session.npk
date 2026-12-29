@@ -190,6 +190,7 @@ pub struct:StrEntry = {
     GroupId:group;       // the COMDAT group kept under this signature, or NO_GROUP
     int64:cand;          // the first archive member that defines it (index in
                          // Session.archive_members), or -1
+    OutSecId:out;        // the first output section of this name, or NO_OUT_SEC
 };
 
 // The single mutable linker state created in `main` and passed by pointer.
@@ -211,12 +212,15 @@ pub struct:Session = {
     List<InputSec>:input_secs;
     List<InputSym>:input_syms;
     List<ComdatGroup>:groups;
-    List<MergeFrag>:merge_frags;
+    List<Piece>:pieces;        // of mergeable sections
+    List<SecId>:pools;         // the sections that those went to
+    int64:first_made;          // where the linker's own begin in input_secs, or -1
     List<Symbol>:symbols;
     List<VersionedSym>:versioned;
     List<SymId>:wanted;        // symbols that an archive member may still define
     List<SymId>:synth_syms;    // the linker's own symbols
     List<OutSec>:out_secs;
+    List<int64>:members;       // indexes in input_secs, by output section
     List<Phdr>:phdrs;
     List<GotSlot>:got_slots;
     List<PltSlot>:plt_slots;
@@ -253,7 +257,10 @@ pub struct:Session = {
     List<uint32>:needed_offs;
     List<DynEntry>:dyn_entries;
     uint32:soname_off;
-    uint64:base_vaddr;
+    uint32:x86_features;       // for .note.gnu.property (layout/property_note.npk)
+    uint32:isa_needed;
+    uint64:base_vaddr;         // where the image begins
+    uint64:contents_size;      // of the file up to the end of the last section with contents
     // Diagnostics
     List<Diag>:diags;
     List<RelatedPlace>:related_places;
@@ -335,6 +342,7 @@ pub func:options_default = Options() never fails {
 pub func:slot_plan_empty = SlotPlan() pure never fails {
     pass SlotPlan{
         allow_got_relax: false,
+        uses_got_base: false,
         tls_ld_slot: NO_GOT_SLOT,
         has_static_tls: false,
         got_count: 0i64,
@@ -357,22 +365,15 @@ pub func:dyn_tables_empty = DynTables() pure never fails {
         active: false, dynsym_count: 0i64, symoffset: 1i64, nbuckets: 1i64,
         bloom_words: 1i64,
         tls_vaddr: 0u64, tls_filesz: 0u64, tls_memsz: 0u64, tls_align: 1u64, has_tls: false,
-        eh_frame_size: 0u64, eh_frame_hdr_size: 0u64, eh_live_fdes: 0i64,
-        sec_interp: NO_OUT_SEC, sec_build_id: NO_OUT_SEC, sec_gnu_hash: NO_OUT_SEC,
-        sec_dynsym: NO_OUT_SEC, sec_dynstr: NO_OUT_SEC, sec_versym: NO_OUT_SEC,
-        sec_verdef: NO_OUT_SEC, sec_verneed: NO_OUT_SEC, sec_rela_dyn: NO_OUT_SEC,
-        sec_rela_plt: NO_OUT_SEC, sec_rela_iplt: NO_OUT_SEC, sec_eh_frame_hdr: NO_OUT_SEC,
-        sec_eh_frame: NO_OUT_SEC, sec_plt: NO_OUT_SEC, sec_plt_got: NO_OUT_SEC,
-        sec_iplt: NO_OUT_SEC, sec_dynamic: NO_OUT_SEC, sec_got: NO_OUT_SEC,
-        sec_got_plt: NO_OUT_SEC, sec_bss_relro: NO_OUT_SEC, sec_bss: NO_OUT_SEC,
-        copy_bss_base: 0u64, common_bss_base: 0u64
+        verdef_num: 0i64, verneed_num: 0i64, eh_live_fdes: 0i64
     };
 };
 
 pub func:session_init = Session() never fails {
     List<StrEntry>:strs = raw list_init::<StrEntry>(64i64);
     // Index 0 is the empty sentinel for NO_STR.
-    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64, sym: NO_SYM, group: NO_GROUP, cand: 0i64 - 1i64 });
+    drop list_push(@strs, StrEntry{ off: 0i64, len: 0i64, hash: 0u64, sym: NO_SYM, group: NO_GROUP,
+                                    cand: 0i64 - 1i64, out: NO_OUT_SEC });
     List<int64>:sht = raw list_init::<int64>(256i64);
     for (int64:i in 0i64...256i64) { drop list_push(@sht, 0i64); }
     Region:inputs = raw region_reserve();
@@ -391,12 +392,15 @@ pub func:session_init = Session() never fails {
         input_secs: raw list_init::<InputSec>(64i64),
         input_syms: raw list_init::<InputSym>(128i64),
         groups: raw list_init::<ComdatGroup>(8i64),
-        merge_frags: raw list_init::<MergeFrag>(16i64),
+        pieces: raw list_init::<Piece>(16i64),
+        pools: raw list_init::<SecId>(8i64),
+        first_made: 0i64 - 1i64,
         symbols: raw list_init::<Symbol>(128i64),
         versioned: raw list_init::<VersionedSym>(4i64),
         wanted: raw list_init::<SymId>(16i64),
         synth_syms: raw list_init::<SymId>(16i64),
         out_secs: raw list_init::<OutSec>(32i64),
+        members: raw list_init::<int64>(64i64),
         phdrs: raw list_init::<Phdr>(16i64),
         got_slots: raw list_init::<GotSlot>(16i64),
         plt_slots: raw list_init::<PltSlot>(16i64),
@@ -432,7 +436,10 @@ pub func:session_init = Session() never fails {
         needed_offs: raw list_init::<uint32>(8i64),
         dyn_entries: raw list_init::<DynEntry>(40i64),
         soname_off: 0u32,
+        x86_features: 0u32,
+        isa_needed: 0u32,
         base_vaddr: 0400000hexu64,
+        contents_size: 0u64,
         diags: raw list_init::<Diag>(16i64),
         related_places: raw list_init::<RelatedPlace>(16i64),
         error_count: 0i64,

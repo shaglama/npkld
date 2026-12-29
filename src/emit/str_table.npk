@@ -1,0 +1,46 @@
+// A string table of the output, .strtab or .shstrtab. Every name is in it once.
+
+mod:str_table;
+
+use "../contracts/handles.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
+
+pub struct:StrTable = {
+    List<uint32>:at;     // by StrId: the offset of the name, or 0
+    List<StrId>:names;   // in the order they stand in the table
+    int64:size;
+};
+
+pub func:str_table_new = StrTable(Session->:s) never fails {
+    pass StrTable{
+        at: raw list_init::<uint32>(s.strings.count + 64i64),
+        names: raw list_init::<StrId>(64i64),
+        size: 1i64 // offset 0 is the empty name
+    };
+};
+
+// The offset of a name, which is entered unless it's there already.
+pub func:str_table_add = uint32(Session->:s, StrTable->:t, StrId:name) never fails {
+    if (name.i <= 0i64) { pass 0u32; }
+    while (t.at.count <= name.i) decreases name.i - t.at.count { drop list_push(@t.at, 0u32); }
+    if (t.at[name.i] != 0u32) { pass t.at[name.i]; }
+    uint32:off = t.size =>! uint32;
+    t.at[name.i] = off;
+    drop list_push(@t.names, name);
+    t.size = t.size + (raw str_len(s, name)) + 1i64;
+    pass off;
+};
+
+// Write the table, `t.size` bytes, to offset `at` of the image.
+pub func:str_table_write = NIL(Session->:s, StrTable->:t, uint8[]:img, int64:at) never fails {
+    int64:pos = at + 1i64;
+    uint8[]:text = raw region_view(s.str_map);
+    for (int64:i in 0i64...t.names.count) {
+        StrEntry:e = s.strings[t.names[i].i];
+        drop bytes_copy(img, pos, text, e.off, e.len);
+        pos = pos + e.len + 1i64;
+    }
+    pass NIL;
+};

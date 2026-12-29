@@ -63,6 +63,12 @@ pub fixed uint32:SHT_GNU_VERNEED    = 06FFFFFFEhexu32;
 pub fixed uint32:SHT_GNU_VERSYM     = 06FFFFFFFhexu32;
 pub fixed uint32:SHT_X86_64_UNWIND  = 070000001hexu32;
 
+// Notes of clang to the linker, which have no meaning in an output.
+pub fixed uint32:SHT_LLVM_LINKER_OPTIONS      = 06FFF4C01hexu32;
+pub fixed uint32:SHT_LLVM_ADDRSIG             = 06FFF4C03hexu32;
+pub fixed uint32:SHT_LLVM_DEPENDENT_LIBRARIES = 06FFF4C04hexu32;
+pub fixed uint32:SHT_LLVM_CALL_GRAPH_PROFILE  = 06FFF4C09hexu32;
+
 // Section flags (sh_flags)
 pub fixed uint64:SHF_WRITE       = 01hexu64;
 pub fixed uint64:SHF_ALLOC       = 02hexu64;
@@ -75,6 +81,7 @@ pub fixed uint64:SHF_GROUP       = 0200hexu64;
 pub fixed uint64:SHF_TLS         = 0400hexu64;
 pub fixed uint64:SHF_COMPRESSED  = 0800hexu64;
 pub fixed uint64:SHF_GNU_RETAIN  = 0200000hexu64;
+pub fixed uint64:SHF_EXCLUDE     = 080000000hexu64;
 
 // Group flags
 pub fixed uint32:GRP_COMDAT = 1u32;

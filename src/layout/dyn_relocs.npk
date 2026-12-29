@@ -9,18 +9,13 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../reloc/addresses.npk".*;
+use "./made_secs.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
 use "../io/sort.npk".*;
 
 func:target_vaddr = uint64(Session->:s, DynReloc->:dr) never fails {
-    pick (dr.area) {
-        (DynArea.InSection)   { pass raw input_vaddr(s, dr.in_sec, dr.offset); },
-        (DynArea.InGot)       { pass (raw out_vaddr(s, s.dyn_tbls.sec_got)) + dr.offset; },
-        (DynArea.InGotPlt)    { pass (raw out_vaddr(s, s.dyn_tbls.sec_got_plt)) + dr.offset; },
-        (DynArea.InCopyBss)   { pass (raw out_vaddr(s, s.dyn_tbls.sec_bss)) + s.dyn_tbls.copy_bss_base + dr.offset; },
-        (DynArea.InCopyRelro) { pass (raw out_vaddr(s, s.dyn_tbls.sec_bss_relro)) + dr.offset; }
-    }
+    pass raw input_vaddr(s, dr.in_sec, dr.offset);
 };
 
 // True if the loader looks the symbol up. A thread-local variable of this
@@ -33,9 +28,9 @@ func:names_symbol = bool(Session->:s, DynReloc->:dr) never fails {
 
 func:addend_of = uint64(Session->:s, uint8[]:img, DynReloc->:dr) never fails {
     if (dr.r_type == R_X86_64_RELATIVE) {
-        if (dr.area != DynArea.InSection) { pass raw sym_address(s, dr.sym); }
-        // The linked address is in the section already.
         InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+        if (sec.body == SecBody.FromLinker) { pass raw sym_address(s, dr.sym); }
+        // The linked address is in the section already.
         uint64:at = s.out_secs[sec.out_sec.i - 1i64].file_off + sec.out_offset + dr.offset;
         pass raw load_u64(img, at =>! int64);
     }
@@ -68,16 +63,16 @@ func:emit_entry = NIL(Session->:s, uint8[]:img, int64:dst, DynReloc->:dr) never 
     pass NIL;
 };
 
-func:table_pos = int64(Session->:s, OutSecId:os) never fails {
-    if (os.i <= 0i64) { pass 0i64; }
-    pass s.out_secs[os.i - 1i64].file_off =>! int64;
+func:table_pos = int64(Session->:s, Made:which) never fails {
+    if (!(raw has_made(s, which))) { pass 0i64; }
+    pass raw made_pos(s, which);
 };
 
 // Write the tables. The relocations of the sections must have been applied.
 pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
     List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.count + 1i64);
-    int64:plt_pos = raw table_pos(s, s.dyn_tbls.sec_rela_plt);
-    int64:iplt_pos = raw table_pos(s, s.dyn_tbls.sec_rela_iplt);
+    int64:plt_pos = raw table_pos(s, Made.RelaPlt);
+    int64:iplt_pos = raw table_pos(s, Made.RelaIplt);
     for (int64:i in 0i64...s.dyn_relocs.count) {
         DynReloc->:dr = @s.dyn_relocs[i];
         pick (dr.table) {
@@ -97,7 +92,7 @@ pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
         order[i].key = ((raw order_class(s, dr)) << 32u64) | sym;
     }
     drop sort_items(@order);
-    int64:pos = raw table_pos(s, s.dyn_tbls.sec_rela_dyn);
+    int64:pos = raw table_pos(s, Made.RelaDyn);
     for (int64:i in 0i64...order.count) {
         drop emit_entry(s, img, pos + (i * 24i64), @s.dyn_relocs[order[i].val]);
     }

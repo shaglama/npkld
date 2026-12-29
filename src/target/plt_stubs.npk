@@ -9,6 +9,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../reloc/addresses.npk".*;
+use "../layout/made_secs.npk".*;
 use "../io/cursor.npk".*;
 
 // Emit PLT0 (16B):
@@ -74,69 +75,39 @@ func:write_iplt = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) n
 
 // Write all .plt, .plt.got, .iplt, .got.plt reserved/lazy entries, and .got initial values.
 pub func:emit_plt_and_got = NIL(Session->:s, uint8[]:img) never fails {
-    uint64:got_va = 0u64;
-    int64:got_foff = 0i64;
-    if (s.dyn_tbls.sec_got.i > 0i64) {
-        OutSec:gs = s.out_secs[s.dyn_tbls.sec_got.i - 1i64];
-        got_va = gs.vaddr;
-        got_foff = gs.file_off =>! int64;
-    }
-
-    uint64:gotplt_va = 0u64;
+    uint64:got_va = raw made_vaddr(s, Made.Got);
+    uint64:gotplt_va = raw made_vaddr(s, Made.GotPlt);
     int64:gotplt_foff = 0i64;
-    if (s.dyn_tbls.sec_got_plt.i > 0i64) {
-        OutSec:gps = s.out_secs[s.dyn_tbls.sec_got_plt.i - 1i64];
-        gotplt_va = gps.vaddr;
-        gotplt_foff = gps.file_off =>! int64;
-        // .got.plt[0] = address of .dynamic (or 0); [1] = 0; [2] = 0 (doc 03 §2.3).
-        uint64:dyn_va = 0u64;
-        if (s.dyn_tbls.sec_dynamic.i > 0i64) {
-            dyn_va = s.out_secs[s.dyn_tbls.sec_dynamic.i - 1i64].vaddr;
-        }
-        drop patch_u64(img, gotplt_foff, dyn_va);
+    if (raw has_made(s, Made.GotPlt)) {
+        // The first word is the address of .dynamic. The loader fills in the next two.
+        gotplt_foff = raw made_pos(s, Made.GotPlt);
+        drop patch_u64(img, gotplt_foff, raw made_vaddr(s, Made.Dynamic));
     }
 
-    // 1. Emit .plt (PLT0 + PLTn) and initialize .got.plt[3 + n] to PLTn + 6.
-    if (s.dyn_tbls.sec_plt.i > 0i64 && s.slot_plan.plt_count > 0i64) {
-        OutSec:psec = s.out_secs[s.dyn_tbls.sec_plt.i - 1i64];
-        drop write_plt0(img, psec.file_off =>! int64, psec.vaddr, gotplt_va);
-        for (int64:i in 0i64...s.plt_slots.count) {
-            PltSlot:ps = s.plt_slots[i];
-            if (ps.is_ifunc || ps.is_plt_got) { continue; }
-            uint64:stub_va = psec.vaddr + ps.plt_off;
-            uint64:slot_va = gotplt_va + ps.got_plt_off;
-            drop write_pltn(img, (psec.file_off + ps.plt_off) =>! int64,
-                            stub_va, psec.vaddr, slot_va, ps.rela_plt_idx =>! uint32);
-            // Lazy binding initial slot value points to the `push idx` at stub_va + 6.
-            drop patch_u64(img, gotplt_foff + (ps.got_plt_off =>! int64), stub_va + 6u64);
+    if (raw has_made(s, Made.Plt)) {
+        drop write_plt0(img, raw made_pos(s, Made.Plt), raw made_vaddr(s, Made.Plt), gotplt_va);
+    }
+    for (int64:i in 0i64...s.plt_slots.count) {
+        PltSlot:ps = s.plt_slots[i];
+        Made:where_to = raw stub_section(@ps);
+        uint64:stub_va = (raw made_vaddr(s, where_to)) +% ps.plt_off;
+        int64:pos = (raw made_pos(s, where_to)) + (ps.plt_off =>! int64);
+        if (ps.is_ifunc) {
+            drop write_iplt(img, pos, stub_va, got_va +% ps.got_plt_off);
+        } else if (ps.is_plt_got) {
+            drop write_plt_got(img, pos, stub_va, got_va +% ps.got_plt_off);
+        } else {
+            drop write_pltn(img, pos, stub_va, raw made_vaddr(s, Made.Plt), gotplt_va +% ps.got_plt_off,
+                            ps.rela_plt_idx =>! uint32);
+            // For lazy binding, the slot leads back to the push behind the jump.
+            drop patch_u64(img, gotplt_foff + (ps.got_plt_off =>! int64), stub_va +% 6u64);
         }
     }
 
-    // 2. Emit .plt.got (8-byte stubs).
-    if (s.dyn_tbls.sec_plt_got.i > 0i64 && s.slot_plan.plt_got_count > 0i64) {
-        OutSec:pgs = s.out_secs[s.dyn_tbls.sec_plt_got.i - 1i64];
-        for (int64:i in 0i64...s.plt_slots.count) {
-            PltSlot:ps = s.plt_slots[i];
-            if (ps.is_ifunc || !ps.is_plt_got) { continue; }
-            drop write_plt_got(img, (pgs.file_off + ps.plt_off) =>! int64,
-                               pgs.vaddr + ps.plt_off, got_va + ps.got_plt_off);
-        }
-    }
-
-    // 3. Emit .iplt (16-byte stubs).
-    if (s.dyn_tbls.sec_iplt.i > 0i64 && s.slot_plan.iplt_count > 0i64) {
-        OutSec:ips = s.out_secs[s.dyn_tbls.sec_iplt.i - 1i64];
-        for (int64:i in 0i64...s.plt_slots.count) {
-            PltSlot:ps = s.plt_slots[i];
-            if (!ps.is_ifunc) { continue; }
-            drop write_iplt(img, (ips.file_off + ps.plt_off) =>! int64,
-                            ips.vaddr + ps.plt_off, got_va + ps.got_plt_off);
-        }
-    }
-
-    // 4. .got: whatever the loader doesn't have to look up. An address that moves
-    //    with the image is here too, under its RELATIVE relocation.
-    if (s.dyn_tbls.sec_got.i <= 0i64) { pass NIL; }
+    // .got: whatever the loader doesn't have to look up. An address that moves
+    // with the image is here too, under its RELATIVE relocation.
+    if (!(raw has_made(s, Made.Got))) { pass NIL; }
+    int64:got_foff = raw made_pos(s, Made.Got);
     for (int64:i in 0i64...s.got_slots.count) {
         GotSlot:gs = s.got_slots[i];
         if (gs.sym.i <= 0i64) { continue; }

@@ -29,7 +29,10 @@ STB_LOCAL, STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE = 0, 1, 2, 10
 STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION, STT_FILE, STT_TLS, STT_GNU_IFUNC = 0, 1, 2, 3, 4, 6, 10
 STV_DEFAULT, STV_HIDDEN, STV_PROTECTED = 0, 2, 3
 SHN_UNDEF, SHN_ABS = 0, 0xFFF1
+SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR = 1, 2, 4
+PT_LOAD, PT_NOTE, PT_TLS, PT_GNU_PROPERTY, PT_GNU_RELRO = 1, 4, 7, 0x6474E553, 0x6474E552
 PF_X, PF_W, PF_R = 1, 2, 4
+DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH = 1, 14, 15, 29
 
 
 class Failed(Exception):
@@ -91,6 +94,11 @@ class Elf(ElfFile):
 
     def sym_names(self):
         return sorted(s["name"] for s in self.read_symtab(SHT_SYMTAB)[1:])
+
+    def home(self, name):
+        """The section that a symbol of .symtab is in."""
+        shndx = self.sym(name)["shndx"]
+        return self.shdrs[shndx]["name"] if shndx < len(self.shdrs) else hex(shndx)
 
     def section(self, name):
         sh = self.section_by_name(name)

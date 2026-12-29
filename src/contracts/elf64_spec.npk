@@ -171,6 +171,14 @@ pub func:fits_u32 = bool(uint64:v) pure never fails {
 pub fixed uint64:ALIGN_MAX = 010000000000hexu64;        // 2^40
 pub fixed uint64:ADDR_MAX  = 04000000000000000hexu64;   // 2^62
 
+// No image is larger, so sums of a few sizes and alignments can't overflow.
+pub fixed uint64:IMAGE_MAX = 0800000000000hexu64;       // 2^47
+// The greatest alignment an input may ask for, and the greatest that GCC has. The
+// file has to be padded as far as the image, so more would only fill disks.
+pub fixed uint64:SEC_ALIGN_MAX = 010000000hexu64;       // 2^28
+// Program headers that e_phnum can count, with some to spare.
+pub fixed int64:PHDRS_MAX  = 65000i64;
+
 pub func:is_pow2_u64 = bool(uint64:a) pure never fails {
     pass a > 0u64 && (a & (a - 1u64)) == 0u64;
 };
@@ -185,17 +193,22 @@ pub func:align_up = uint64(uint64:addr, uint64:align) pure never fails
     pass (addr + mask) & (~mask);
 };
 
-// Align `vaddr` up to the lowest address >= min_vaddr congruent to `off` mod `page`.
+// The same for any address: kernels live near the top of the address space, and
+// behind its last byte comes 0.
+pub func:align_addr = uint64(uint64:addr, uint64:align) pure never fails
+    requires align >= 1u64
+    requires align <= ALIGN_MAX
+    requires (align & (align - 1u64)) == 0u64 {
+    uint64:mask = align - 1u64;
+    pass (addr +% mask) & (~mask);
+};
+
+// The lowest address from `min_vaddr` on that is congruent to `off` mod `page`.
 pub func:align_vaddr_to_off = uint64(uint64:min_vaddr, uint64:off, uint64:page) pure never fails
     requires page >= 1u64
     requires page <= ALIGN_MAX
-    requires (page & (page - 1u64)) == 0u64
-    requires min_vaddr <= ADDR_MAX {
-    uint64:mask = page - 1u64;
-    uint64:v_mod = min_vaddr & mask;
-    uint64:o_mod = off & mask;
-    if (v_mod <= o_mod) { pass min_vaddr + (o_mod - v_mod); }
-    pass min_vaddr + (page - (v_mod - o_mod));
+    requires (page & (page - 1u64)) == 0u64 {
+    pass min_vaddr +% ((off -% min_vaddr) & (page - 1u64));
 };
 
 // Variant II TLS offset (doc 02 section 4):

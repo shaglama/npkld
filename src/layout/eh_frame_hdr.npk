@@ -257,8 +257,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
     List<SortItem>:uniq = raw list_init::<SortItem>(table.count + 1i64);
     for (int64:i in 0i64...table.count) {
         if (uniq.count > 0i64 && uniq[uniq.count - 1i64].key == table[i].key) {
-            string:what = string_concat("two FDEs for the address ", raw hex_text(table[i].key));
-            discard(raw diag_simple(s, EHF_DUP_FDE, what));
+            discard(raw diag_simple(s, EHF_DUP_FDE, raw hex_text(table[i].key)));
             continue;
         }
         drop list_push(@uniq, table[i]);
@@ -273,7 +272,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         uint64:pc_rel = uniq[i].key -% hdr_va;
         uint64:fde_rel = (uniq[i].val =>! uint64) -% hdr_va;
         if (!(raw fits_i32s(pc_rel)) || !(raw fits_i32s(fde_rel))) {
-            discard(raw diag_simple(s, EHF_OVERFLOW, ".eh_frame_hdr table entry overflows sdata4"));
+            discard(raw diag_simple(s, EHF_OVERFLOW, "a function is too far from .eh_frame_hdr"));
             pass false;
         }
         drop patch_u32(img, tpos + 0i64, (pc_rel & 0FFFFFFFFhexu64) =>! uint32);

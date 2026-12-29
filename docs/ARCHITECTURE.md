@@ -154,7 +154,7 @@ Then `Session.start_over` is set, and `main` runs the link once more without the
 
 ## Errors
 
-`src/io/diag_json.npk` records what is wrong and goes on, so that one run reports as much as possible. Each message has a code from `src/contracts/diag_catalog.npk`, a severity, and a place in the inputs if there is one. All codes are explained in [DIAGNOSTICS.md](DIAGNOSTICS.md).
+`src/io/diag_json.npk` records what is wrong and goes on, so that one run reports as much as possible. Each message has a code from `src/contracts/diag_catalog.npk`, a severity, and a place in the inputs if there is one. All codes are explained in [DIAGNOSTICS.md](DIAGNOSTICS.md). At the end, `src/input/source_lines.npk` goes over the files that messages name, once for each file, and finds out in which functions and on which lines of the source the places are.
 
 Damaged inputs are errors like any other: every read of an input checks its range, either in the cursor (`src/io/cursor.npk`) or once for a whole table. A fault in npkld itself, such as an index outside of a table or a number that overflows, ends in `failsafe`, which reports `NPKLD-GEN-001` with exit code 3. So does running out of memory.
 
@@ -207,6 +207,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
+| `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |
 | `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, and where each `--defsym` stands |
 | `src/input/layout_script.npk` | scripts given with `-T` |

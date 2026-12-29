@@ -16,12 +16,22 @@ pub struct:Place = {
     StrId:member;
     StrId:section;
     int64:offset;        // -1 when absent
-    StrId:symbol;
+    StrId:symbol;        // what is defined there, or what the relocation there refers to
+    SecId:input_sec;     // the section, if there's an offset. Then input/source_lines.npk adds:
+    StrId:inside;        // the function or object that has these bytes
+    StrId:source;        // the file that they were compiled from
+    int64:line;          // and the line in it, or 0
+};
+
+pub func:place_of = Place(StrId:file, StrId:member, StrId:section) pure never fails {
+    pass Place{
+        file: file, member: member, section: section, offset: 0i64 - 1i64, symbol: NO_STR,
+        input_sec: NO_SEC, inside: NO_STR, source: NO_STR, line: 0i64
+    };
 };
 
 pub func:no_place = Place() pure never fails {
-    pass Place{ file: NO_STR, member: NO_STR, section: NO_STR,
-                offset: 0i64 - 1i64, symbol: NO_STR };
+    pass raw place_of(NO_STR, NO_STR, NO_STR);
 };
 
 #[derive(Copy)]

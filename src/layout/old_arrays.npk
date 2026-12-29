@@ -98,7 +98,7 @@ pub func:turn_old_arrays = bool(Session->:s, bool:placed) never fails {
             InputFile:f = s.files[sec.file.i - 1i64];
             Place:p = raw file_place(f.path, f.member);
             p.section = sec.name;
-            discard(raw diag_record(s, LAY_CTORS, raw str_text(s, sec.name), p));
+            discard(raw diag_record(s, LAY_CTORS, "", p));
             ok = false;
             continue;
         }

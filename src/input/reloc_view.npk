@@ -74,8 +74,11 @@ pub func:reloc_place = Place(Session->:s, InputSec->:sec, int64:ri) never fails 
     InputSym->:isym = @s.input_syms[f.first_sym + rel.sym_index];
     StrId:name = isym.name;
     if (name.i == 0i64 && isym.sec.i > 0i64) { name = s.input_secs[isym.sec.i - 1i64].name; }
-    pass Place{ file: f.path, member: f.member, section: sec.name,
-                offset: rel.r_offset =>! int64, symbol: name };
+    Place:p = raw place_of(f.path, f.member, sec.name);
+    p.offset = rel.r_offset =>! int64;
+    p.symbol = name;
+    p.input_sec = sec.id;
+    pass p;
 };
 
 // --- what the scan decided ---------------------------------------------------

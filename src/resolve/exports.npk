@@ -31,9 +31,9 @@ pub func:check_archive_backrefs = NIL(Session->:s) never fails {
         if (last_pos >= user.pos) { continue; }
         if (user.archive >= 0i64) { if (s.archives[user.archive].last_pos == last_pos) { continue; } }
         DiagId:id = raw diag_record(s, SYM_BACKREF, raw str_text(s, g.name),
-                                    raw definition_place(s, g.first_ref_file, NO_SEC, g.name));
+                                    raw definition_place(s, g.first_ref_file, NO_SEC, 0u64, g.name));
         drop diag_add_related(s, id, "defined in earlier archive",
-                              raw definition_place(s, g.def_file, NO_SEC, g.name));
+                              raw definition_place(s, g.def_file, NO_SEC, 0u64, g.name));
     }
     pass NIL;
 };
@@ -53,7 +53,7 @@ pub func:check_archive_duplicates = NIL(Session->:s) never fails {
         other.file = s.archives[member.archive_idx].path;
         other.member = member.name;
         DiagId:id = raw diag_record(s, ARC_DUP_MEMBER, raw str_text(s, offer.name), other);
-        drop diag_add_related(s, id, "taken from", raw definition_place(s, owner, NO_SEC, NO_STR));
+        drop diag_add_related(s, id, "taken from", raw definition_place(s, owner, NO_SEC, 0u64, NO_STR));
     }
     pass NIL;
 };
@@ -104,8 +104,9 @@ func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symb
             pass n;
         }
         if (s.opts.mode == LinkMode.SharedDso) {
-            discard(raw diag_record(s, SYM_NO_VERSION, raw str_text(s, g.name),
-                                    raw definition_place(s, g.def_file, g.def_sec, g.name)));
+            string:what = string_concat(raw str_text(s, g.name), string_concat("@", raw str_text(s, g.version)));
+            discard(raw diag_record(s, SYM_NO_VERSION, what,
+                                    raw definition_place(s, g.def_file, g.def_sec, g.def_value, g.name)));
         }
         pass none;
     }

@@ -1,8 +1,10 @@
-"""Names: which of them the rules of version scripts and lists take, and how C++ ones are shown."""
+"""Names: which of them the rules of version scripts and lists take, how C++ ones are shown, and
+where in the source messages find the place that they are about."""
 
 import json
+import os
 
-from harness import case, expect, expect_in, expect_not_in
+from harness import LLVM_BIN, case, expect, expect_in, expect_not_in
 
 # Symbols, and what they are in C++.
 CPP = {
@@ -197,7 +199,7 @@ def messages_name_a_symbol_once(t):
     a = t.obj("a.s", ".globl _start\n_start: call lost\n.data\n.quad lost\n")
     r = t.refused(t.ld_try("-o", "p", a), "NPKLD-SYM-002", "lost")
     if t.npkld:
-        expect(r.err, "npkld: NPKLD-SYM-002 [Error] a.o:.text+0x1: undefined symbol: lost\n"
+        expect(r.err, "npkld: NPKLD-SYM-002 [Error] a.o:.text+0x1 in _start: undefined symbol: lost\n"
                       "  note: also referenced here: a.o:.data+0x0\n", "message")
         b = t.obj("b.s", ".globl _start\n_start: ret\n")
         r = t.refused(t.ld_try("-o", "p", b, "--defsym=name=lost"), "NPKLD-SYM-002", "lost")
@@ -216,3 +218,108 @@ def map_shows_names_of_cpp(t):
         expect_in(".text._ZN2ns3Foo3barEi", text, "map")
         if not_there:
             expect_not_in(not_there, text, "map")
+
+
+# --- where a place is ---------------------------------------------------------
+
+LINES = {
+    "inc/deep.h": "int lost(int);\nstatic inline int deep(int x)\n{\n    return lost(x) * 2;\n}\n",
+    "src/main.c": """#include "deep.h"
+int gone(int);
+static int helper(int x)
+{
+    return gone(x)
+        + 1;
+}
+int main(void)
+{
+    int n = helper(3);
+    return deep(n) + gone(2);
+}
+""",
+}
+
+
+@case
+def messages_name_function_and_line(t):
+    """A message says in which function a reference stands, and on which line, for DWARF 2 to 5 of GCC and Clang."""
+    for name, text in LINES.items():
+        t.file(name, text)
+    compilers = {"gcc": ["", "-gdwarf-5", "-gdwarf-4", "-gdwarf-2", "-g -gdwarf64", "-g -ffunction-sections", "-g -gz=zlib", "-g -gz=zstd"],
+                 os.path.join(LLVM_BIN, "clang"): ["-gdwarf-5", "-gdwarf-4", "-gdwarf-2", "-gdwarf-5 -gdwarf64"]}
+    for cc, ways in compilers.items():
+        for way in ways:
+            if t.linker == "bfd" and "64" in way:
+                continue  # it can't read these tables
+            t.must([cc, "-c", "-Iinc", *way.split(), "src/main.c", "-o", "a.o"])
+            if way == "-gdwarf-4":
+                t.ld("joined.o", "-r", "a.o")
+                t.must(["mv", "joined.o", "a.o"])
+            r = t.refused(t.ld_try("-o", "p", "-e", "main", "a.o"), "NPKLD-SYM-002")
+            places = [("helper", "src/main.c:5"), ("main", "src/main.c:11"), ("deep", "inc/deep.h:4")]
+            for function, line in places:
+                expect_in(function, r.err, f"message with {cc} {way}")
+                if way:
+                    expect_in(line, r.err, f"message with {cc} {way}")
+                if t.npkld:
+                    expect_in(f" in {function} ({line}): " if way and function == "deep" else
+                              f" in {function} ({line})" if way else f" in {function}", r.err, f"message with {cc} {way}")
+
+
+@case
+def messages_name_lines_of_definitions(t):
+    """For a function that is defined twice, both definitions are named with their lines."""
+    a = t.obj("a.cpp", "namespace ns { int f(int); }\n\nint ns::f(int)\n{\n  return 1;\n}\nint main() { }\n", "-g")
+    b = t.obj("b.cpp", "namespace ns { int f(int); }\nint ns::f(int)\n{\n  return 2;\n}\n", "-g")
+    r = t.refused(t.ld_try("-o", "p", "-e", "main", a, b), "NPKLD-SYM-001", "ns::f(int)")
+    for line in ("a.cpp:4", "b.cpp:3"):
+        expect_in(line, r.err, "message")
+    if t.npkld:
+        expect(r.err, "npkld: NPKLD-SYM-001 [Error] b.o:.text+0x0 (b.cpp:3): duplicate symbol definition: ns::f(int)\n"
+                      "  note: previous definition: a.o:.text+0x0 (a.cpp:4)\n", "message")
+
+
+@case
+def labels_and_objects_have_places(t):
+    """What follows a label without a size belongs to it, and what stands behind a function with one to nothing."""
+    a = t.obj("a.s", """.globl _start
+        .text
+        nop
+        _start: call lost1
+        inner: call lost2
+        .type sized, @function
+        sized: call lost3
+        retry: call lost4
+        .size sized, . - sized
+        call lost5
+        after: call lost6
+        .data
+        .quad lost7
+        .type thing, @object
+        .size thing, 8
+        thing: .quad lost8
+        .quad lost9""")
+    r = t.refused(t.ld_try("-o", "p", a), "NPKLD-SYM-002")
+    if t.npkld:
+        places = dict(line.partition("[Error] ")[2].partition(": undefined symbol: ")[::2] for line in r.err.splitlines())
+        expect(places, {"a.o:.text+0x2 in _start": "lost1", "a.o:.text+0x7 in inner": "lost2", "a.o:.text+0xc in sized": "lost3",
+                        "a.o:.text+0x11 in sized": "lost4", "a.o:.text+0x16": "lost5", "a.o:.text+0x1b in after": "lost6",
+                        "a.o:.data+0x0": "lost7", "a.o:.data+0x8 in thing": "lost8", "a.o:.data+0x10": "lost9"}, "places")
+
+
+@case
+def reports_have_functions_and_lines(t):
+    """The JSON report has the function as `inside`, and the line with its file. A place can have a symbol as well."""
+    a = t.obj("a.cpp", "extern __thread int x;\nnamespace ns { int f() {\n  return x; } }\nint gone();\nint g() { return gone(); }\n",
+              "-g", "-ftls-model=local-exec")
+    t.obj("x.c", "__thread int x = 1;")
+    options = ["-shared", "-z", "defs", a, "x.o"]
+    r = t.refused(t.ld_try("-o", "l.so", *options), "NPKLD-TLS-003")
+    if not t.npkld:
+        return
+    expect_in(" 'x' in ns::f() (a.cpp:3): a shared library cannot use the local-exec TLS model", r.err, "message")
+    report = json.loads(t.ld_try("-o", "l.so", *options, "--json-diag").err)
+    places = {d["code"]: d["place"] for d in report["diagnostics"]}
+    for code, symbol, inside, line in (("NPKLD-TLS-003", "x", "_ZN2ns1fEv", 3), ("NPKLD-SYM-002", "_Z4gonev", "_Z1gv", 5)):
+        place = {key: places[code].get(key) for key in ("symbol", "inside", "source", "line")}
+        expect(place, {"symbol": symbol, "inside": inside, "source": "a.cpp", "line": line}, code)

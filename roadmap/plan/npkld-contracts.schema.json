@@ -218,6 +218,18 @@
         "symbol": {
           "type": "string",
           "minLength": 1
+        },
+        "inside": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
         }
       }
     },

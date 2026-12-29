@@ -70,6 +70,20 @@ __asm__(".section .text.shared,\"axG\",@progbits,shared,comdat\n.weak shared\nsh
 """
 
 # And of what a linker script can say.
+# Whatever is said about it names functions and lines, which npkld reads from its line table.
+LINES_OBJECT = """
+int absent(int);
+extern int missing[];
+int *pointer = missing + 1;
+static int helper(int n) {
+  return absent(n) + absent(2);
+}
+int _start(int n)
+{
+  if (n) return helper(n);
+  return absent(n + 1);
+}
+"""
 RICH_SCRIPT = """
 ENTRY(_start) SEARCH_DIR(.) EXTERN(work)
 MEMORY { rom (rx) : ORIGIN = 0x10000, LENGTH = 64K  ram (rw!x) : ORIGIN = 0x200000, LENGTH = 1M }
@@ -120,6 +134,11 @@ _start:
         subprocess.run([CC, "-c", "-g", f"-gz={method}", "-O1", "-fdebug-compilation-dir=.", "rich.c",
                         "-o", f"{method}.o"], cwd=cdir, check=True)
         packed_objs.append((cdir / f"{method}.o").read_bytes())
+    (cdir / "lines.c").write_text(LINES_OBJECT)
+    lines_objs = []
+    for version in ("5", "4"):
+        subprocess.run([CC, "-c", f"-gdwarf-{version}", "-fdebug-compilation-dir=.", "lines.c", "-o", "lines.o"], cwd=cdir, check=True)
+        lines_objs.append((cdir / "lines.o").read_bytes())
 
     # Valid archive seed
     subprocess.run([os.path.join(LLVM_BIN, "llvm-ar"), "rcs", str(cdir / "ok.a"), str(cdir / "ok.o")], check=True)
@@ -212,7 +231,7 @@ _start:
     rich_obj = (cdir / "rich.o").read_bytes()
     scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
 
-    seeds = [ok_obj, *packed_objs, rich_obj, *scripts, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, *scripts, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
     return directed, seeds
 
 

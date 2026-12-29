@@ -180,7 +180,7 @@ func:shown_name = string(Session->:s, Demangler->:names, string:text) never fail
 // begin with the name of a file.
 func:tells_symbol = bool(int64:code) pure never fails {
     if (code >= SYM_DUPLICATE && code <= SYM_VERSION_NAME) { pass true; }
-    pass code == SCR_VER_TWICE || code == ARC_DUP_MEMBER || code == REL_SPLIT_STACK;
+    pass code == SCR_VER_TWICE || code == ARC_DUP_MEMBER;
 };
 
 func:shown_message = string(Session->:s, Demangler->:p, Diag:d) never fails {
@@ -190,7 +190,8 @@ func:shown_message = string(Session->:s, Demangler->:p, Diag:d) never fails {
 
 // --- places ------------------------------------------------------------------
 
-func:place_text = string(Session->:s, Place:p, string:symbol) never fails {
+// A place as text, with the names of its symbol and of what it's in as they are to be shown.
+func:place_text = string(Session->:s, Place:p, string:symbol, string:inside) never fails {
     string:out = "";
     if (p.file.i > 0i64) {
         out = raw str_text(s, p.file);
@@ -209,21 +210,27 @@ func:place_text = string(Session->:s, Place:p, string:symbol) never fails {
         if (out.len > 0i64) { out = string_concat(out, " "); }
         out = string_concat(out, string_concat("'", string_concat(symbol, "'")));
     }
+    if (inside.len > 0i64) { out = string_concat(out, string_concat(" in ", inside)); }
+    if (p.source.i > 0i64) {
+        string:line = string_concat(":", int_to_string(p.line));
+        out = string_concat(out, string_concat(" (", string_concat(raw str_text(s, p.source), string_concat(line, ")"))));
+    }
     pass out;
 };
 
 pub func:format_place_text = string(Session->:s, Place:p) never fails {
-    pass raw place_text(s, p, raw str_text(s, p.symbol));
+    pass raw place_text(s, p, raw str_text(s, p.symbol), raw str_text(s, p.inside));
 };
 
 // A place as a message shows it. Its symbol is left out if the message names it anyway.
 func:shown_place = string(Session->:s, Demangler->:names, Place:p, Diag:d) never fails {
     string:symbol = raw str_text(s, p.symbol);
+    string:inside = raw shown_name(s, names, raw str_text(s, p.inside));
     if (raw tells_symbol(d.code)) {
         string:told = raw str_text(s, d.detail);
-        if (raw str_eq(symbol, raw str_slice_safe(told, 0i64, raw symbol_length(told)))) { pass raw place_text(s, p, ""); }
+        if (raw str_eq(symbol, raw str_slice_safe(told, 0i64, raw symbol_length(told)))) { pass raw place_text(s, p, "", inside); }
     }
-    pass raw place_text(s, p, raw shown_name(s, names, symbol));
+    pass raw place_text(s, p, raw shown_name(s, names, symbol), inside);
 };
 
 func:put_place = NIL(Session->:s, TextBuf->:t, Place:p) never fails {
@@ -237,6 +244,12 @@ func:put_place = NIL(Session->:s, TextBuf->:t, Place:p) never fails {
         drop text_dec(t, p.offset =>! uint64, 0i64);
     }
     drop put_name(s, t, @first, "symbol", p.symbol);
+    drop put_name(s, t, @first, "inside", p.inside);
+    drop put_name(s, t, @first, "source", p.source);
+    if (p.line > 0i64) {
+        drop put_key(t, @first, "line");
+        drop text_dec(t, p.line =>! uint64, 0i64);
+    }
     drop text_byte(t, 125u8);
     pass NIL;
 };

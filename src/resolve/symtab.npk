@@ -88,15 +88,19 @@ pub func:sym_base_name = string(Session->:s, StrId:key) never fails {
     pass raw str_slice_safe(raw str_text(s, key), 0i64, at);
 };
 
-// Where a file defines a symbol, for a message.
-pub func:definition_place = Place(Session->:s, FileId:fid, SecId:sec, StrId:name) never fails {
+// Where a file defines a symbol, for a message: at `value` in a section, if it's in one.
+pub func:definition_place = Place(Session->:s, FileId:fid, SecId:sec, uint64:value, StrId:name) never fails {
     Place:p = raw no_place();
     p.symbol = name;
     if (fid.i > 0i64) {
         p.file = s.files[fid.i - 1i64].path;
         p.member = s.files[fid.i - 1i64].member;
     }
-    if (sec.i > 0i64) { p.section = s.input_secs[sec.i - 1i64].name; }
+    if (sec.i > 0i64) {
+        p.section = s.input_secs[sec.i - 1i64].name;
+        p.offset = value =>! int64;
+        p.input_sec = sec;
+    }
     pass p;
 };
 
@@ -264,9 +268,9 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     if (s.opts.z_muldefs) { pass NIL; }
     Symbol:g = s.symbols[sid.i - 1i64];
     DiagId:id = raw diag_record(s, SYM_DUPLICATE, raw str_text(s, isym.name),
-                                raw definition_place(s, fid, isym.sec, isym.name));
+                                raw definition_place(s, fid, isym.sec, isym.value, isym.name));
     drop diag_add_related(s, id, "previous definition",
-                          raw definition_place(s, g.def_file, g.def_sec, isym.name));
+                          raw definition_place(s, g.def_file, g.def_sec, g.def_value, isym.name));
     pass NIL;
 };
 

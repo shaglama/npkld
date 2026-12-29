@@ -1,0 +1,547 @@
+// Where the places that messages name come from: the function or object that has the bytes,
+// and the line of the source that they were compiled from (plan doc 00 section 2).
+//
+// This runs once, when all messages are known. It goes over the symbols of every file that
+// they name, and over its line table, which is .debug_line of DWARF 2 to 5. A damaged table is
+// no error: then the place just has no line.
+
+mod:source_lines;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "./reloc_view.npk".*;
+
+// A place to look for.
+#[derive(Copy)]
+struct:Asked = {
+    int64:owner;         // the number of the message that has it, or -1 minus that of the note
+    int64:sec;
+    uint64:offset;
+    int64:part;          // where the part of the line table begins that knows it, or -1
+    uint64:file;         // the number of the source file there
+    int64:line;
+};
+
+// --- places ------------------------------------------------------------------
+
+func:place_by = Place(Session->:s, int64:owner) never fails {
+    if (owner >= 0i64) { pass s.diags[owner].place; }
+    pass s.related_places[(0i64 - 1i64) - owner].place;
+};
+
+func:put_place_by = NIL(Session->:s, int64:owner, Place:p) never fails {
+    if (owner >= 0i64) {
+        Diag:d = s.diags[owner];
+        d.place = p;
+        s.diags[owner] = d;
+        pass NIL;
+    }
+    int64:i = (0i64 - 1i64) - owner;
+    RelatedPlace:r = s.related_places[i];
+    r.place = p;
+    s.related_places[i] = r;
+    pass NIL;
+};
+
+// All places in sections of the inputs, by section and offset. So those of one file stand
+// together.
+func:asked_places = List<Asked>(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(16i64);
+    for (int64:i in (0i64 - s.related_places.count)...s.diags.count) {
+        Place:p = raw place_by(s, i);
+        if (p.input_sec.i <= 0i64 || p.offset < 0i64) { continue; }
+        drop list_push(@items, SortItem{ key: p.offset =>! uint64, val: i });
+    }
+    drop sort_items(@items);
+    for (int64:i in 0i64...items.count) {
+        int64:owner = items[i].val;
+        Place:p = raw place_by(s, owner);
+        items[i] = SortItem{ key: p.input_sec.i =>! uint64, val: owner };
+    }
+    drop sort_items(@items);
+    List<Asked>:asked = raw list_init::<Asked>(items.count + 1i64);
+    for (int64:i in 0i64...items.count) {
+        Place:p = raw place_by(s, items[i].val);
+        drop list_push(@asked, Asked{
+            owner: items[i].val, sec: p.input_sec.i, offset: p.offset =>! uint64,
+            part: 0i64 - 1i64, file: 0u64, line: 0i64
+        });
+    }
+    pass move(asked);
+};
+
+// The first of the places `from` to `to` that stands at `offset` in a section, or behind it.
+func:first_asked = int64(List<Asked>->:asked, int64:from, int64:to, int64:sec, uint64:offset) never fails {
+    int64:lo = from;
+    int64:hi = to;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        Asked:q = (<-asked)[mid];
+        if (q.sec < sec || (q.sec == sec && q.offset < offset)) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass lo;
+};
+
+// --- functions and objects ---------------------------------------------------
+
+func:end_of = uint64(InputSym:y) pure never fails {
+    uint64:stop = y.value +% y.size;
+    pass is (stop < y.value) : (~0u64) : stop;
+};
+
+// The symbols of a file in the sections that are asked for, by section and address.
+func:symbols_there = List<SortItem>(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(64i64);
+    for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+        InputSym:y = s.input_syms[k];
+        if (y.sec.i <= 0i64 || y.name.i <= 0i64 || y.typ == STT_SECTION || y.typ == STT_FILE) { continue; }
+        int64:at = raw first_asked(asked, from, to, y.sec.i, 0u64);
+        if (at == to) { continue; }
+        if ((<-asked)[at].sec != y.sec.i || raw str_starts_lit(s, y.name, ".L")) { continue; }
+        drop list_push(@items, SortItem{ key: y.value, val: k });
+    }
+    drop sort_items(@items);
+    for (int64:i in 0i64...items.count) {
+        int64:k = items[i].val;
+        items[i] = SortItem{ key: s.input_syms[k].sec.i =>! uint64, val: k };
+    }
+    drop sort_items(@items);
+    pass move(items);
+};
+
+// Which symbol has the byte that `q` stands for, or -1. `last` is the last symbol in front of
+// it or at it. `reach` says up to where the symbols of a section go, from its first one to each.
+func:symbol_around = int64(Session->:s, List<SortItem>->:items, List<uint64>->:reach, int64:last, Asked:q) never fails {
+    uint64:sec = q.sec =>! uint64;
+    int64:none = 0i64 - 1i64;
+    int64:k = last;
+    while (k >= 0i64) decreases k + 1i64 {
+        if ((<-items)[k].key != sec || (<-reach)[k] <= q.offset) { break; }
+        if ((raw end_of(s.input_syms[(<-items)[k].val])) > q.offset) { pass (<-items)[k].val; }
+        k = k - 1i64;
+    }
+    // A label has no size. What follows belongs to it, up to the next symbol, unless it stands
+    // in the middle of something.
+    if (last < 0i64) { pass none; }
+    if ((<-items)[last].key != sec) { pass none; }
+    InputSym:label = s.input_syms[(<-items)[last].val];
+    pass is (label.size == 0u64 && (<-reach)[last] == label.value) : (<-items)[last].val : none;
+};
+
+func:find_symbols = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f) never fails {
+    List<SortItem>:items = raw symbols_there(s, asked, from, to, f);
+    List<uint64>:reach = raw list_init::<uint64>(items.count + 1i64);
+    for (int64:i in 0i64...items.count) {
+        uint64:stop = raw end_of(s.input_syms[items[i].val]);
+        if (i > 0i64) {
+            if (items[i - 1i64].key == items[i].key && reach[i - 1i64] > stop) { stop = reach[i - 1i64]; }
+        }
+        drop list_push(@reach, stop);
+    }
+    int64:next = 0i64; // the first symbol behind the place
+    for (int64:a in from...to) {
+        Asked:q = (<-asked)[a];
+        uint64:sec = q.sec =>! uint64;
+        while (next < items.count) decreases items.count - next {
+            if (items[next].key > sec) { break; }
+            if (items[next].key == sec && s.input_syms[items[next].val].value > q.offset) { break; }
+            next = next + 1i64;
+        }
+        int64:k = raw symbol_around(s, @items, @reach, next - 1i64, q);
+        if (k < 0i64) { continue; }
+        Place:p = raw place_by(s, q.owner);
+        InputSym:y = s.input_syms[k];
+        if (y.value == q.offset && y.name.i == p.symbol.i) { continue; } // it's what the place is about
+        p.inside = y.name;
+        drop put_place_by(s, q.owner, p);
+    }
+    pass NIL;
+};
+
+// --- numbers of DWARF --------------------------------------------------------
+
+#[derive(Copy)]
+struct:Bytes = {
+    int64:at;            // the next byte, in Session.raw_bytes
+    int64:stop;
+    bool:ok;             // false as soon as something has been read behind the end
+};
+
+func:take = bool(Bytes->:r, uint64:n) never fails {
+    if (!r.ok || n > ((r.stop - r.at) =>! uint64)) { r.ok = false; pass false; }
+    r.at = r.at + (n =>! int64);
+    pass true;
+};
+
+// A number of `n` bytes.
+func:next_number = uint64(Session->:s, Bytes->:r, int64:n) never fails {
+    if (!(raw take(r, n =>! uint64))) { pass 0u64; }
+    uint64:v = 0u64;
+    for (int64:i in 0i64...n) {
+        v = v | ((s.raw_bytes[(r.at - n) + i] => uint64) << ((i * 8i64) =>! uint64));
+    }
+    pass v;
+};
+
+// A number with seven bits in each byte: ULEB128, and SLEB128 if it's signed.
+func:next_leb = uint64(Session->:s, Bytes->:r, bool:is_signed) never fails {
+    uint64:v = 0u64;
+    for (int64:i in 0i64...10i64) {
+        uint64:shift = (i * 7i64) =>! uint64;
+        uint64:b = raw next_number(s, r, 1i64);
+        v = v | ((b & 127u64) << shift);
+        if (b >= 128u64) { continue; }
+        if (is_signed && (b & 64u64) != 0u64 && i < 9i64) { v = v | ((~0u64) << (shift + 7u64)); }
+        pass v;
+    }
+    r.ok = false;
+    pass v;
+};
+
+// Bytes of Session.raw_bytes that are a text.
+#[derive(Copy)]
+struct:Text = { int64:at; int64:len; };
+
+// The text that comes next, up to its zero byte.
+func:next_text = Text(Session->:s, Bytes->:r) never fails {
+    int64:n = is (r.ok) : (raw bytes_cstr_len(s.raw_bytes, r.at, r.stop)) : (0i64 - 1i64);
+    if (n < 0i64) { r.ok = false; pass Text{ at: r.at, len: 0i64 }; }
+    int64:at = r.at;
+    r.at = at + n + 1i64;
+    pass Text{ at: at, len: n };
+};
+
+// --- a unit of the line table ------------------------------------------------
+
+fixed uint8:LNS_COPY             = 1u8;
+fixed uint8:LNS_ADVANCE_PC       = 2u8;
+fixed uint8:LNS_ADVANCE_LINE     = 3u8;
+fixed uint8:LNS_SET_FILE         = 4u8;
+fixed uint8:LNS_CONST_ADD_PC     = 8u8;
+fixed uint8:LNS_FIXED_ADVANCE_PC = 9u8;
+fixed uint64:LNE_END_SEQUENCE    = 1u64;
+fixed uint64:LNE_SET_ADDRESS     = 2u64;
+fixed uint64:LNCT_PATH            = 1u64;
+fixed uint64:LNCT_DIRECTORY_INDEX = 2u64;
+fixed uint64:FORM_DATA2     = 05hexu64;
+fixed uint64:FORM_DATA4     = 06hexu64;
+fixed uint64:FORM_DATA8     = 07hexu64;
+fixed uint64:FORM_STRING    = 08hexu64;
+fixed uint64:FORM_BLOCK     = 09hexu64;
+fixed uint64:FORM_DATA1     = 0Bhexu64;
+fixed uint64:FORM_STRP      = 0Ehexu64;
+fixed uint64:FORM_UDATA     = 0Fhexu64;
+fixed uint64:FORM_DATA16    = 01Ehexu64;
+fixed uint64:FORM_LINE_STRP = 01Fhexu64;
+
+// The header of a unit. Places are those in Session.raw_bytes.
+#[derive(Copy)]
+struct:LineUnit = {
+    int64:begin;
+    int64:stop;
+    bool:ok;             // whether npkld can read it
+    int64:offset_size;   // 4 bytes, or 8 in the format for large tables
+    int64:version;
+    int64:lengths;       // how many numbers follow each opcode, from the first one on
+    int64:tables;        // the directories and files
+    int64:program;
+    uint64:step;         // bytes for each unit of an address
+    int64:line_base;     // what an opcode of its own says about the line
+    int64:line_range;
+    int64:opcode_base;   // the first opcode of its own
+};
+
+func:read_unit = LineUnit(Session->:s, int64:at, int64:stop) never fails {
+    LineUnit:u = LineUnit{
+        begin: at, stop: stop, ok: false, offset_size: 4i64, version: 0i64, lengths: 0i64, tables: 0i64,
+        program: 0i64, step: 1u64, line_base: 0i64, line_range: 1i64, opcode_base: 1i64
+    };
+    Bytes:r = Bytes{ at: at, stop: stop, ok: true };
+    uint64:size = raw next_number(s, @r, 4i64);
+    if (size == 0FFFFFFFFhexu64) { u.offset_size = 8i64; size = raw next_number(s, @r, 8i64); }
+    if (!r.ok || size > ((stop - r.at) =>! uint64)) { pass u; }
+    u.stop = r.at + (size =>! int64);
+    r.stop = u.stop;
+    u.version = (raw next_number(s, @r, 2i64)) =>! int64;
+    if (u.version < 2i64 || u.version > 5i64) { pass u; }
+    if (u.version == 5i64) { discard(raw next_number(s, @r, 2i64)); } // sizes of addresses and selectors
+    uint64:header = raw next_number(s, @r, u.offset_size);
+    if (!r.ok || header > ((u.stop - r.at) =>! uint64)) { pass u; }
+    u.program = r.at + (header =>! int64);
+    r.stop = u.program;
+    u.step = raw next_number(s, @r, 1i64);
+    if (u.version >= 4i64) { discard(raw next_number(s, @r, 1i64)); } // operations in an instruction
+    discard(raw next_number(s, @r, 1i64)); // whether lines are statements
+    int64:base = (raw next_number(s, @r, 1i64)) =>! int64;
+    u.line_base = is (base > 127i64) : (base - 256i64) : base;
+    u.line_range = (raw next_number(s, @r, 1i64)) =>! int64;
+    u.opcode_base = (raw next_number(s, @r, 1i64)) =>! int64;
+    if (!r.ok || u.line_range == 0i64 || u.opcode_base == 0i64) { pass u; }
+    u.lengths = r.at;
+    if (!(raw take(@r, (u.opcode_base - 1i64) =>! uint64))) { pass u; }
+    u.tables = r.at;
+    u.ok = true;
+    pass u;
+};
+
+#[derive(Copy)]
+struct:LineRow = { uint64:address; uint64:file; int64:line; };
+
+// Run the program of a unit, which gives a row for each address at which another line begins,
+// and note the row of each place that is asked for. Whether there was one.
+func:run_program = bool(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f,
+                        InputSec->:table, LineUnit:u) never fails {
+    int64:base = f.data_off + (table.sh_offset =>! int64);
+    int64:rel = raw reloc_lower_bound(s, table, (u.program - base) =>! uint64);
+    Bytes:r = Bytes{ at: u.program, stop: u.stop, ok: true };
+    LineRow:now = LineRow{ address: 0u64, file: 1u64, line: 1i64 };
+    LineRow:row = now;         // the last one, if there is one
+    bool:has_row = false;
+    int64:sec = 0i64;          // the section whose addresses these are
+    int64:next = to;           // the first place that no row has reached yet
+    bool:found = false;
+    while (r.ok && r.at < r.stop) decreases r.stop - r.at {
+        int64:op = (raw next_number(s, @r, 1i64)) =>! int64;
+        bool:gives_row = false;
+        bool:ends = false;
+        if (op >= u.opcode_base) {
+            int64:by = op - u.opcode_base;
+            now.address = now.address +% (((by / u.line_range) =>! uint64) *% u.step);
+            now.line = now.line +% (u.line_base + (by % u.line_range));
+            gives_row = true;
+        } else if (op == 0i64) {
+            uint64:size = raw next_leb(s, @r, false);
+            Bytes:x = r;
+            if (!(raw take(@r, size)) || size == 0u64) { continue; }
+            uint64:what = raw next_number(s, @x, 1i64);
+            if (what == LNE_END_SEQUENCE) { gives_row = true; ends = true; }
+            else if (what == LNE_SET_ADDRESS) {
+                uint64:here = (x.at - base) =>! uint64;
+                while (rel < table.reloc_count) decreases table.reloc_count - rel {
+                    if ((raw reloc_offset(s, table, rel)) >= here) { break; }
+                    rel = rel + 1i64;
+                }
+                sec = 0i64;
+                next = to;
+                has_row = false;
+                if (rel >= table.reloc_count) { continue; }
+                InputReloc:target = raw reloc_get(s, table, rel);
+                if (target.r_offset != here) { continue; }
+                InputSym:y = s.input_syms[f.first_sym + target.sym_index];
+                sec = y.sec.i;
+                now.address = y.value +% (target.r_addend =>! uint64);
+                next = raw first_asked(asked, from, to, sec, now.address);
+            }
+        } else {
+            pick (op =>! uint8) {
+                (LNS_COPY) { gives_row = true; },
+                (LNS_ADVANCE_PC) { now.address = now.address +% ((raw next_leb(s, @r, false)) *% u.step); },
+                (LNS_ADVANCE_LINE) { now.line = now.line +% ((raw next_leb(s, @r, true)) =>! int64); },
+                (LNS_SET_FILE) { now.file = raw next_leb(s, @r, false); },
+                (LNS_CONST_ADD_PC) {
+                    now.address = now.address +% ((((255i64 - u.opcode_base) / u.line_range) =>! uint64) *% u.step);
+                },
+                (LNS_FIXED_ADVANCE_PC) { now.address = now.address +% (raw next_number(s, @r, 2i64)); },
+                (*) {
+                    int64:numbers = s.raw_bytes[u.lengths + (op - 1i64)] => int64;
+                    for (int64:i in 0i64...numbers) { discard(raw next_leb(s, @r, false)); }
+                }
+            }
+        }
+        if (!gives_row) { continue; }
+        // The row before this one goes up to here.
+        while (next < to) decreases to - next {
+            Asked:q = (<-asked)[next];
+            if (q.sec != sec || q.offset >= now.address) { break; }
+            if (has_row && q.offset >= row.address) {
+                q.part = u.begin;
+                q.file = row.file;
+                q.line = row.line;
+                (<-asked)[next] = q;
+                found = true;
+            }
+            next = next + 1i64;
+        }
+        row = now;
+        has_row = !ends;
+        if (ends) {
+            now = LineRow{ address: 0u64, file: 1u64, line: 1i64 };
+            sec = 0i64;
+            next = to;
+        }
+    }
+    pass found;
+};
+
+// --- names of source files ---------------------------------------------------
+
+#[derive(Copy)]
+struct:FileEntry = { Text:name; uint64:dir; };
+
+func:no_entry = FileEntry() pure never fails {
+    pass FileEntry{ name: Text{ at: 0i64, len: 0i64 }, dir: 0u64 };
+};
+
+// The text that the relocation at `here` leads to, in .debug_line_str or .debug_str.
+func:pointed_text = Text(Session->:s, InputFile:f, InputSec->:table, int64:here) never fails {
+    Text:none = Text{ at: 0i64, len: 0i64 };
+    uint64:off = (here - (f.data_off + (table.sh_offset =>! int64))) =>! uint64;
+    int64:i = raw reloc_lower_bound(s, table, off);
+    if (i >= table.reloc_count) { pass none; }
+    InputReloc:rel = raw reloc_get(s, table, i);
+    if (rel.r_offset != off) { pass none; }
+    InputSym:y = s.input_syms[f.first_sym + rel.sym_index];
+    if (y.sec.i <= 0i64) { pass none; }
+    InputSec:texts = s.input_secs[y.sec.i - 1i64];
+    uint64:at = y.value +% (rel.r_addend =>! uint64);
+    if (texts.sh_type == SHT_NOBITS || (texts.sh_flags & SHF_COMPRESSED) != 0u64 || at >= texts.sh_size) { pass none; }
+    int64:begin = f.data_off + (texts.sh_offset =>! int64);
+    Bytes:r = Bytes{ at: begin + (at =>! int64), stop: begin + (texts.sh_size =>! int64), ok: true };
+    pass raw next_text(s, @r);
+};
+
+// Read one of the lists of version 5, the directories or the files, and give the entry with
+// the number `wanted`. Each list says what its entries consist of.
+func:read_entries = FileEntry(Session->:s, InputFile:f, InputSec->:table, LineUnit:u, Bytes->:r, uint64:wanted) never fails {
+    FileEntry:e = raw no_entry();
+    int64:kinds = (raw next_number(s, r, 1i64)) =>! int64;
+    Bytes:first_kind = <-r;
+    for (int64:i in 0i64...kinds) {
+        discard(raw next_leb(s, r, false));
+        discard(raw next_leb(s, r, false));
+    }
+    uint64:count = raw next_leb(s, r, false);
+    if (kinds == 0i64) { pass e; }
+    uint64:n = 0u64;
+    while (r.ok && n < count) decreases r.stop - r.at {
+        Bytes:kind = first_kind;
+        for (int64:i in 0i64...kinds) {
+            uint64:what = raw next_leb(s, @kind, false);
+            uint64:form = raw next_leb(s, @kind, false);
+            Text:t = Text{ at: r.at, len: 0i64 };
+            uint64:v = 0u64;
+            if (form == FORM_STRING) { t = raw next_text(s, r); }
+            else if (form == FORM_LINE_STRP || form == FORM_STRP) {
+                discard(raw next_number(s, r, u.offset_size));
+                if (n == wanted && what == LNCT_PATH) { t = raw pointed_text(s, f, table, t.at); }
+            }
+            else if (form == FORM_UDATA) { v = raw next_leb(s, r, false); }
+            else if (form == FORM_DATA1) { v = raw next_number(s, r, 1i64); }
+            else if (form == FORM_DATA2) { v = raw next_number(s, r, 2i64); }
+            else if (form == FORM_DATA4) { v = raw next_number(s, r, 4i64); }
+            else if (form == FORM_DATA8) { v = raw next_number(s, r, 8i64); }
+            else if (form == FORM_DATA16) { discard(raw take(r, 16u64)); }
+            else if (form == FORM_BLOCK) { discard(raw take(r, raw next_leb(s, r, false))); }
+            else { r.ok = false; }
+            if (n != wanted) { continue; }
+            if (what == LNCT_PATH) { e.name = t; }
+            else if (what == LNCT_DIRECTORY_INDEX) { e.dir = v; }
+        }
+        n = n + 1u64;
+    }
+    pass e;
+};
+
+// The name of a source file: with its directory, unless that's where the compiler ran.
+func:source_name = StrId(Session->:s, InputFile:f, InputSec->:table, LineUnit:u, uint64:number) never fails {
+    Bytes:r = Bytes{ at: u.tables, stop: u.program, ok: true };
+    FileEntry:file = raw no_entry();
+    Text:dir = file.name;
+    if (u.version == 5i64) {
+        Bytes:dirs = r;
+        discard(raw read_entries(s, f, table, u, @r, 0u64));
+        file = raw read_entries(s, f, table, u, @r, number);
+        if (file.dir > 0u64) { dir = (raw read_entries(s, f, table, u, @dirs, file.dir)).name; }
+    } else {
+        // Directories up to an empty text, then files up to another one. Both count from 1.
+        Bytes:dirs = r;
+        while (r.ok && (raw next_text(s, @r)).len > 0i64) decreases r.stop - r.at { }
+        uint64:n = 0u64;
+        while (r.ok && n < number) decreases number - n {
+            n = n + 1u64;
+            file.name = raw next_text(s, @r);
+            if (file.name.len == 0i64) { pass NO_STR; }
+            file.dir = raw next_leb(s, @r, false);
+            discard(raw next_leb(s, @r, false)); // when it was changed
+            discard(raw next_leb(s, @r, false)); // and how long it was
+        }
+        n = 0u64;
+        while (dirs.ok && n < file.dir) decreases file.dir - n {
+            n = n + 1u64;
+            dir = raw next_text(s, @dirs);
+            if (dir.len == 0i64) { break; }
+        }
+    }
+    if (!r.ok || file.name.len == 0i64) { pass NO_STR; }
+    if (dir.len == 0i64 || s.raw_bytes[file.name.at] == 47u8) { pass raw intern_raw(s, file.name.at, file.name.len); }
+    string:path = string_concat(raw region_string(s.in_map, dir.at, dir.len), "/");
+    pass raw intern_str(s, string_concat(path, raw region_string(s.in_map, file.name.at, file.name.len)));
+};
+
+// --- lines -------------------------------------------------------------------
+
+func:read_table = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f, InputSec:table) never fails {
+    int64:at = f.data_off + (table.sh_offset =>! int64);
+    int64:stop = at + (table.sh_size =>! int64);
+    while (at < stop) decreases stop - at {
+        LineUnit:u = raw read_unit(s, at, stop);
+        at = u.stop;
+        if (!u.ok) { continue; }
+        if (!(raw run_program(s, asked, from, to, f, @table, u))) { continue; }
+        uint64:number = 0u64;
+        StrId:name = NO_STR;
+        bool:known = false;
+        for (int64:a in from...to) {
+            Asked:q = (<-asked)[a];
+            if (q.part != u.begin || q.line <= 0i64) { continue; } // line 0: the compiler made it up
+            if (!known || q.file != number) {
+                number = q.file;
+                name = raw source_name(s, f, @table, u, number);
+                known = true;
+            }
+            if (name.i <= 0i64) { continue; }
+            Place:p = raw place_by(s, q.owner);
+            p.source = name;
+            p.line = q.line;
+            drop put_place_by(s, q.owner, p);
+        }
+    }
+    pass NIL;
+};
+
+func:find_lines = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f) never fails {
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        InputSec:sec = s.input_secs[i];
+        if (sec.sh_type == SHT_NOBITS || (sec.sh_flags & SHF_COMPRESSED) != 0u64) { continue; }
+        if (raw str_eq_lit(s, sec.name, ".debug_line")) { drop read_table(s, asked, from, to, f, sec); }
+    }
+    pass NIL;
+};
+
+// Say of all places in the messages so far in which function they are, and on which line.
+pub func:locate_places = NIL(Session->:s) never fails {
+    List<Asked>:asked = raw asked_places(s);
+    int64:from = 0i64;
+    while (from < asked.count) decreases asked.count - from {
+        FileId:file = s.input_secs[asked[from].sec - 1i64].file;
+        int64:to = from + 1i64;
+        while (to < asked.count) decreases asked.count - to {
+            if (s.input_secs[asked[to].sec - 1i64].file.i != file.i) { break; }
+            to = to + 1i64;
+        }
+        if (file.i > 0i64 && file.i <= s.files.count) {
+            InputFile:f = s.files[file.i - 1i64];
+            drop find_symbols(s, @asked, from, to, f);
+            drop find_lines(s, @asked, from, to, f);
+        }
+        from = to;
+    }
+    pass NIL;
+};

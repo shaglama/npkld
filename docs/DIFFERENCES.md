@@ -169,6 +169,7 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 ## Reports and messages
 
 - Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
+- For a reference from data, a message names the object that has the bytes, but not the line where it's defined. GNU ld and ld.lld look that up in the debug information too.
 - Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both. Names that Rust makes in its newer form, which begin with `_R`, are shown as they are. The others know them.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.

@@ -43,7 +43,7 @@ func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
         pass raw bad_hdr();
     }
     if (m0 != ELFMAG0 || m1 != ELFMAG1 || m2 != ELFMAG2 || m3 != ELFMAG3) {
-        discard(raw diag_record(s, ELF_BAD_MAGIC, "missing \\x7fELF magic", fp));
+        discard(raw diag_record(s, ELF_BAD_MAGIC, "", fp));
         pass raw bad_hdr();
     }
     uint8:e_class  = relay cur_u8(s, cur, 4u64);

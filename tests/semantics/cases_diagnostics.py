@@ -351,7 +351,8 @@ def relocation_symbol_out_of_range(t):
     """A relocation against a symbol that doesn't exist."""
     a = t.obj("a.c", CALL)
     b = damage(t, a, ".rela.text", at=12, value=0x7000)
-    refuses(t, "NPKLD-REL-007", b, "-e", "main", "--unresolved-symbols=ignore-all")
+    refuses(t, "NPKLD-REL-007", b, "-e", "main", "--unresolved-symbols=ignore-all",
+            also=":.text: relocation references invalid symbol index: 28672, and the last")
 
 
 VERSIONED = "int f(void) { return 1; }"
@@ -442,7 +443,7 @@ def archive_without_index(t):
     """An archive of objects that ranlib hasn't seen."""
     archive(t)
     t.ar("plain.a", "m.o", flags="rcSD")
-    refuses(t, "NPKLD-ARC-002", "b.o", "plain.a", "-e", "main")
+    refuses(t, "NPKLD-ARC-002", "b.o", "plain.a", "-e", "main", also="run ranlib")
 
 
 @case(differs={"lld": "makes an index itself"})
@@ -550,7 +551,7 @@ def symbol_with_unknown_version(t):
     """.symver names a version that the version script doesn't have."""
     a = t.obj("a.s", ".globl f_1\n.type f_1, @function\nf_1: ret\n.symver f_1, f@@V9\n")
     t.file("v.map", "V1 { global: g; };")
-    refuses(t, "NPKLD-SYM-009", "-shared", a, "--version-script=v.map")
+    refuses(t, "NPKLD-SYM-009", "-shared", a, "--version-script=v.map", also="no such version: f@V9")
 
 
 @case

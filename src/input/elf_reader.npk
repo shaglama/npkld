@@ -24,8 +24,7 @@ use "./elf_validate.npk".*;
 use "./unpack.npk".*;
 
 pub func:file_place = Place(StrId:path_id, StrId:member_id) pure never fails {
-    pass Place{ file: path_id, member: member_id, section: NO_STR,
-                offset: 0i64 - 1i64, symbol: NO_STR };
+    pass raw place_of(path_id, member_id, NO_STR);
 };
 
 // Load an open file into Session.raw_bytes. False when it can't be read, or if `out_off` is
@@ -615,7 +614,9 @@ func:read_relocs = bool(Session->:s, FileScan->:fs) {
         for (int64:m in 0i64...n) {
             uint32:sym = raw load_u32(s.raw_bytes, table.base + (m * 24i64) + 12i64);
             if ((sym => int64) >= fs.sym_count) {
-                pass raw refuse(s, fs, REL_BAD_SYM, "relocation symbol index out of range");
+                fs.place.section = ts.name;
+                string:last = string_concat(", and the last symbol has the number ", int_to_string(fs.sym_count - 1i64));
+                pass raw refuse(s, fs, REL_BAD_SYM, string_concat(int_to_string(sym => int64), last));
             }
         }
         int64:ti = fs.first_sec + target;

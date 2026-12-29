@@ -126,8 +126,7 @@ func:find_cie = int64(Session->:s, int64:first, uint64:off) never fails {
 func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
     InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
     InputFile:f = s.files[sec.file.i - 1i64];
-    Place:sp = Place{ file: f.path, member: f.member, section: sec.name,
-                      offset: 0i64 - 1i64, symbol: NO_STR };
+    Place:sp = raw place_of(f.path, f.member, sec.name);
     bool:sorted = raw relocs_sorted(s, sec);
     BinCursor:cur = raw cursor_of(f.data_off + (sec.sh_offset =>! int64), sec.sh_size =>! int64);
 
@@ -368,9 +367,7 @@ pub func:split_eh_frame_section = bool(Session->:s, SecId:sec_id) never fails {
     if (r.is_error) {
         InputSec:sec = s.input_secs[sec_id.i - 1i64];
         InputFile:f = s.files[sec.file.i - 1i64];
-        Place:sp = Place{ file: f.path, member: f.member, section: sec.name,
-                          offset: 0i64 - 1i64, symbol: NO_STR };
-        discard(raw diag_record(s, EHF_DAMAGED, "truncated .eh_frame record", sp));
+        discard(raw diag_record(s, EHF_DAMAGED, "truncated .eh_frame record", raw place_of(f.path, f.member, sec.name)));
         pass false;
     }
     pass r.value;

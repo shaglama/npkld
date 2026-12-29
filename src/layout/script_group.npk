@@ -158,7 +158,7 @@ func:report_orphans = NIL(Session->:s) never fails {
         p.file = s.files[sec.file.i - 1i64].path;
         p.member = s.files[sec.file.i - 1i64].member;
         p.section = sec.name;
-        discard(raw diag_record_as(s, SCR_ORPHAN, severity, raw str_text(s, sec.name), p));
+        discard(raw diag_record_as(s, SCR_ORPHAN, severity, "", p));
     }
     pass NIL;
 };

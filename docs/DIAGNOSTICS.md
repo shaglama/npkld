@@ -10,12 +10,14 @@ Every message has a code that stays the same between versions, so scripts can re
 ## What a message looks like
 
 ```
-npkld: NPKLD-SYM-002 [Error] main.o:.text+0x2a: undefined symbol: compress
-npkld: NPKLD-SYM-001 [Error] b.o:.bss: duplicate symbol definition: init
-  note: previous definition: a.o:.bss
+npkld: NPKLD-SYM-002 [Error] main.o:.text+0x2a in main (main.c:5): undefined symbol: compress
+npkld: NPKLD-SYM-001 [Error] b.o:.bss+0x0: duplicate symbol definition: init
+  note: previous definition: a.o:.bss+0x0
 ```
 
-After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it. If a symbol belongs to the place that the rest of the message doesn't name, it follows in quotes. Then come the text for the code and the details. Notes name other places that have to do with it.
+After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it, and the function or object that has the bytes there. If the file has debug information (`-g`), the line of the source follows in brackets. If the place refers to a symbol that the rest of the message doesn't name, that stands behind the offset, in quotes: `a.o:.text+0x7 'counter' in main (a.c:12)`.
+
+Then come the text for the code and the details. Notes name other places that have to do with it.
 
 Names of C++ are shown as its source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
 
@@ -53,13 +55,14 @@ If the link fails, an output file from an earlier link is left as it is: npkld w
       "code": "NPKLD-SYM-002",
       "severity": "Error",
       "message": "undefined symbol: compress",
-      "place": { "file": "main.o", "section": ".text", "offset": 42, "symbol": "compress" }
+      "place": { "file": "main.o", "section": ".text", "offset": 42, "symbol": "compress",
+                 "inside": "main", "source": "main.c", "line": 5 }
     }
   ]
 }
 ```
 
-`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso`, `FlatBinary` or `Relocatable`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset` and `symbol`. `related` is a list of notes, each with `what` and a `place`. Symbols are always as the objects have them, also in `message`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
+`linkMode` is `StaticExec`, `StaticPie`, `DynamicExec`, `PieExec`, `SharedDso`, `FlatBinary` or `Relocatable`. It and `outputFile` are missing if the command line is wrong. `place` has only the keys that are known: `file`, `member`, `section`, `offset`, `symbol`, `inside`, which is the function or object that has the bytes, and `source` with `line`. `related` is a list of notes, each with `what` and a `place`. Symbols are always as the objects have them, also in `message`. Names in damaged files may hold any bytes; what isn't UTF-8 becomes U+FFFD, so that the report is always valid.
 
 The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap/plan/npkld-contracts.schema.json).
 

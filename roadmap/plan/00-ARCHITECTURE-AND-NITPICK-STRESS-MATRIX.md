@@ -63,7 +63,7 @@ With `-r` the way ends differently: behind "what stays", the sections are joined
 
 ### Diagnostics
 
-A diagnostic has a code, a severity and a message, and may have a **place** (file, archive member, section, offset, symbol; each only if there is one) and **related** places, each with a word on what it is. A doubled symbol has its second definition as the place and the first as a related one. Usage and file errors have no place. The report's output name and link mode are left out when the command line was wrong before they were known. As much as possible is reported in one go: all undefined symbols, all missing libraries.
+A diagnostic has a code, a severity and a message, and may have a **place** (file, archive member, section, offset, symbol, function or object, line of the source; each only if there is one) and **related** places, each with a word on what it is. The function or object is the smallest symbol whose range has the offset. If there's none, it's the last label without a size in front of it, unless a symbol with a size ends in between. The line comes from `.debug_line`, in the format of DWARF 2 to 5; a table that can't be read is no error. A doubled symbol has its second definition as the place and the first as a related one. Usage and file errors have no place. The report's output name and link mode are left out when the command line was wrong before they were known. As much as possible is reported in one go: all undefined symbols, all missing libraries.
 
 Every code is one row in `src/contracts/diag_catalog.npk`. Gate `AT-28` checks that each is raised by a case. `GEN-001` is for a defect of `npkld` itself, and for a lack of memory, which is what its case brings about.
 

@@ -131,7 +131,15 @@ ASSEMBLY = {
         table: .long 1, 2, 3
         """,
     # Those of the sample messages.
-    "undefined.s": ".globl _start\n _start: .fill 41, 1, 0x90\n call compress\n",
+    "undefined.s": """.file 1 "main.c"
+        .globl main
+        .type main, @function
+        main: .loc 1 4
+        .fill 41, 1, 0x90
+        .loc 1 5
+        call compress
+        .size main, . - main
+        """,
     "a.s": ".bss\n .globl init\n init: .zero 4\n",
     "b.s": ".bss\n .globl init\n init: .zero 4\n",
 }

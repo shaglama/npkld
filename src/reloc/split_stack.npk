@@ -157,12 +157,6 @@ func:redirect = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputReloc:rel,
     pass true;
 };
 
-func:cannot_change = NIL(Session->:s, StrId:name, string:why, Place:place) never fails {
-    string:what = string_concat(raw str_copy(raw str_text(s, name)), why);
-    discard(raw diag_record(s, REL_SPLIT_STACK, what, place));
-    pass NIL;
-};
-
 // Look after the functions of a section whose relocations have been applied. It begins at
 // offset `sec_off` of the image and at the address `sec_va`.
 pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSec->:sec,
@@ -184,7 +178,7 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
         st.functions[k].seen = true;
         Function:fun = st.functions[k];
         if (st.non_split.i == 0i64) {
-            drop cannot_change(s, fun.name, ": __morestack_non_split isn't defined", raw reloc_place(s, sec, ri));
+            discard(raw diag_record(s, REL_SPLIT_STACK, "__morestack_non_split isn't defined", raw reloc_place(s, sec, ri)));
             st.mixed = false; // once is enough
             pass false;
         }
@@ -195,7 +189,8 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
             if (k > last) { last = k; }
         } else if (!f.no_split_stack) {
             // The other note says that the file has functions without a check.
-            drop cannot_change(s, fun.name, ": its check of the stack has an unknown form", raw reloc_place(s, sec, ri));
+            discard(raw diag_record(s, REL_SPLIT_STACK, "its check of the stack has an unknown form",
+                                    raw reloc_place(s, sec, ri)));
             ok = false;
         }
     }
@@ -213,8 +208,8 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
     for (int64:k in first...(last + 1i64)) {
         Function:fun = st.functions[k];
         if (!fun.changed || fun.asks) { continue; }
-        drop cannot_change(s, fun.name, ": it has no direct call of __morestack",
-                           raw definition_place(s, sec.file, sec.id, fun.name));
+        discard(raw diag_record(s, REL_SPLIT_STACK, "it has no direct call of __morestack",
+                                raw definition_place(s, sec.file, sec.id, fun.start, fun.name)));
         ok = false;
     }
     pass ok;

@@ -137,7 +137,7 @@ pub func:check_shared_libraries = NIL(Session->:s) never fails {
             if (g.is_exported) { continue; }
             string:what = raw str_copy(raw str_text(s, y.name));
             if (g.def != DefKind.None) { what = string_concat(what, " (the program defines it, but doesn't export it)"); }
-            discard(raw diag_record_as(s, SYM_SHLIB_UNDEFINED, severity, what, raw definition_place(s, f.id, NO_SEC, NO_STR)));
+            discard(raw diag_record_as(s, SYM_SHLIB_UNDEFINED, severity, what, raw definition_place(s, f.id, NO_SEC, 0u64, NO_STR)));
         }
     }
     pass NIL;

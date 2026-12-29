@@ -497,13 +497,13 @@ def split_stacks_that_cannot_grow(t):
     # An unknown check, unless a note says that some functions of the file have none.
     unknown = RET + checking("odd", "sub $8, %rsp\n cmp %fs:0x70, %rsp", "ordinary")
     a = t.obj("a.s", unknown + NOTE_SPLIT)
-    t.refused(t.ld_try("-o", "p", a, b, more), "NPKLD-REL-010", "odd: its check of the stack has an unknown form")
+    t.refused(t.ld_try("-o", "p", a, b, more), "NPKLD-REL-010", "'ordinary' in odd: a function that checks its stack")
     t.ld("p", t.obj("a2.s", unknown + NOTE_SPLIT + NOTE_NO_SPLIT), b, more)
     # Nothing to call for more.
     c = t.obj("c.s", RET + checking("small", "cmp %fs:0x70, %rsp", "ordinary") + NOTE_SPLIT)
     only = t.obj("only.s", ".globl __morestack\n __morestack: ret\n" + NOTE_SPLIT)
-    t.refused(t.ld_try("-o", "p", c, b, only), "NPKLD-REL-010", "__morestack_non_split isn't defined")
+    t.refused(t.ld_try("-o", "p", c, b, only), "NPKLD-REL-010", "to ask for more: __morestack_non_split isn't defined")
     if t.npkld:  # ld.lld doesn't notice
         d = t.obj("d.s", RET + checking("far", "cmp %fs:0x70, %rsp", "ordinary").replace("1: call __morestack", "1: call *there(%rip)")
                   + ".data\n there: .quad __morestack\n" + NOTE_SPLIT)
-        t.refused(t.ld_try("-o", "p", d, b, more), "NPKLD-REL-010", "far: it has no direct call of __morestack")
+        t.refused(t.ld_try("-o", "p", d, b, more), "NPKLD-REL-010", "'far': a function that checks its stack")

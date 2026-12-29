@@ -31,6 +31,7 @@ use "./input/script_inputs.npk".*;
 use "./input/layout_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
+use "./input/source_lines.npk".*;
 use "./resolve/name_rules.npk".*;
 use "./resolve/symtab.npk".*;
 use "./resolve/exports.npk".*;
@@ -314,6 +315,7 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
     if (s.opts.print_memory && s.out_secs.count > 0i64) { drop print_memory_usage(@s); }
     (<-code) = raw exit_code(@s, ok);
     if (s.diags.count > 0i64 || s.opts.json_diag) {
+        drop locate_places(@s);
         if (!(raw flush_diagnostics(@s, <-code)) && (<-code) == EXIT_OK) { (<-code) = EXIT_USAGE; }
     }
     pass true;

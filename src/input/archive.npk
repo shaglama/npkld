@@ -114,8 +114,7 @@ func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     int64:off = mem.data_off;
     int64:len = mem.data_len;
     if (arc.is_thin) {
-        Place:ap = Place{ file: arc.path, member: mem.name, section: NO_STR,
-                          offset: 0i64 - 1i64, symbol: NO_STR };
+        Place:ap = raw place_of(arc.path, mem.name, NO_STR);
         if (!(raw load_thin_member_bytes(s, raw str_text(s, arc.dir), raw str_text(s, mem.name), ap, @off, @len))) {
             pass false;
         }
@@ -184,20 +183,20 @@ func:member_name = bool(Session->:s, ArchiveScan->:ar, int64:hdr, int64:nlen,
     if (nlen >= 3i64 && c0 == 35u8 && s.raw_bytes[hdr + 1i64] == 49u8 && s.raw_bytes[hdr + 2i64] == 47u8) {
         int64:ext = 0i64;
         if (!(raw parse_ar_dec(s, hdr + 3i64, nlen - 3i64, @ext)) || ext > (<-size)) {
-            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "invalid BSD #1/len extended member name");
+            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "its BSD name (#1/LENGTH) is longer than the member");
         }
         (<-name) = raw intern_raw(s, <-data, raw trimmed_len(s, <-data, ext, 0u8));
         (<-data) = (<-data) + ext;
         (<-size) = (<-size) - ext;
         if (raw is_bsd_index(s, <-name)) {
-            pass raw refuse_archive(s, ar, ARC_BSD_INDEX, "BSD __.SYMDEF archive index");
+            pass raw refuse_archive(s, ar, ARC_BSD_INDEX, "");
         }
         pass true;
     }
     if (nlen >= 2i64 && c0 == 47u8) {
         int64:at = 0i64;
         if (!(raw parse_ar_dec(s, hdr + 1i64, nlen - 1i64, @at)) || at >= ar.names_len) {
-            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "invalid GNU long-name offset");
+            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "its long name isn't in the table of names");
         }
         int64:start = ar.names_off + at;
         int64:stop = ar.names_off + ar.names_len;
@@ -223,14 +222,14 @@ func:read_members = bool(Session->:s, ArchiveScan->:ar) never fails {
     while (pos < ar.len) decreases ar.len - pos {
         int64:hdr = ar.base + pos;
         if ((pos + 60i64) > ar.len) {
-            pass raw refuse_archive(s, ar, ARC_TRUNCATED, "truncated 60-byte archive member header");
+            pass raw refuse_archive(s, ar, ARC_TRUNCATED, "the header of a member is cut off");
         }
         if (s.raw_bytes[hdr + 58i64] != 96u8 || s.raw_bytes[hdr + 59i64] != 10u8) {
-            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "archive member header missing '`\\n' trailer");
+            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "it doesn't end with '`\\n'");
         }
         int64:size = 0i64;
         if (!(raw parse_ar_dec(s, hdr + 48i64, 10i64, @size))) {
-            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "non-decimal archive member size field");
+            pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "its size isn't a decimal number");
         }
         int64:nlen = raw trimmed_len(s, hdr, 16i64, 32u8);
         StrId:field = raw intern_raw(s, hdr, nlen);
@@ -240,7 +239,7 @@ func:read_members = bool(Session->:s, ArchiveScan->:ar) never fails {
         // A thin archive holds only its tables; its members are separate files.
         bool:inside = !ar.thin || index32 || index64 || names;
         if (inside && size > (ar.len - (pos + 60i64))) {
-            pass raw refuse_archive(s, ar, ARC_TRUNCATED, "archive member size exceeds archive file length");
+            pass raw refuse_archive(s, ar, ARC_TRUNCATED, "a member ends behind the end of the file");
         }
         int64:data = hdr + 60i64;
         if (index32 || index64) {
@@ -252,7 +251,7 @@ func:read_members = bool(Session->:s, ArchiveScan->:ar) never fails {
             ar.names_len = size;
         } else {
             if (raw is_bsd_index(s, field)) {
-                pass raw refuse_archive(s, ar, ARC_BSD_INDEX, "BSD __.SYMDEF archive index");
+                pass raw refuse_archive(s, ar, ARC_BSD_INDEX, "");
             }
             StrId:name = NO_STR;
             int64:data_len = size;
@@ -313,7 +312,7 @@ func:offer_member = bool(Session->:s, StrId:name, int64:member) never fails {
 func:read_index = bool(Session->:s, ArchiveScan->:ar) {
     uint64:entry = ar.entry =>! uint64;
     if (ar.index_len < ar.entry) {
-        pass raw refuse_archive(s, ar, ARC_TRUNCATED, "archive symbol table shorter than count field");
+        pass raw refuse_archive(s, ar, ARC_TRUNCATED, "the symbol table is shorter than its number of symbols says");
     }
     BinCursor:table = raw cursor_of(ar.index_off, ar.index_len);
     bool:wide = (ar.entry == 8i64);
@@ -372,11 +371,11 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
     if (ar.entry == 0i64) {
         if (arc.member_count == 0i64) { pass true; }
         // Without an index nothing would ever be taken (doc 01 section 2.1).
-        pass raw refuse_archive(s, @ar, ARC_NO_INDEX, "archive has object members but no '/' or '/SYM64/' symbol table");
+        pass raw refuse_archive(s, @ar, ARC_NO_INDEX, "run ranlib on it");
     }
     Result<bool>:done = read_index(s, @ar);
     if (done.is_error) {
-        pass raw refuse_archive(s, @ar, ARC_TRUNCATED, "archive symbol table out of bounds");
+        pass raw refuse_archive(s, @ar, ARC_TRUNCATED, "the symbol table ends behind the end of the file");
     }
     pass done.value;
 };
@@ -458,16 +457,12 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
     // Otherwise parse as implicit linker script (doc 01 section 3.1).
     for (int64:si in 0i64...s.script_stack.count) {
         if (s.script_stack[si].i == path_sid.i) {
-            Place:cp = Place{ file: path_sid, member: NO_STR, section: NO_STR,
-                              offset: 0i64 - 1i64, symbol: NO_STR };
-            discard(raw diag_record(s, SCR_CYCLE, path, cp));
+            discard(raw diag_record(s, SCR_CYCLE, path, raw place_of(path_sid, NO_STR, NO_STR)));
             pass false;
         }
     }
     if (s.script_stack.count >= 16i64) {
-        Place:dp = Place{ file: path_sid, member: NO_STR, section: NO_STR,
-                          offset: 0i64 - 1i64, symbol: NO_STR };
-        discard(raw diag_record(s, SCR_DEPTH, path, dp));
+        discard(raw diag_record(s, SCR_DEPTH, path, raw place_of(path_sid, NO_STR, NO_STR)));
         pass false;
     }
 

@@ -167,6 +167,8 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 - Every output section begins with an even entry, so the size of the table doesn't depend on addresses. With a linker script it's counted in every round. It may grow, but never shrinks, so that the rounds come to an end; entries that are left over are 1, which relocates nothing.
 - An older loader would ignore the table, and the program would crash. That's why with the `-z` option the output needs the version `GLIBC_ABI_DT_RELR` of the C library, which glibc 2.36 and later have. It's added if there are packed relocations and if a `libc.so.*` is needed that has versions called `GLIBC_2.…`.
 
+**`GLIBC_ABI_GNU2_TLS`** is such a version too. It says that a call through a TLS descriptor keeps all registers, which wasn't so before glibc 2.40. An output needs it if a `TLSDESC` is left in `.rela.dyn` and the `libc.so.*` among the inputs defines it, with `--gnu2-tls-tag` also if that one doesn't, and with `--no-gnu2-tls-tag` never.
+
 ## 3. Keeping only what's used (`--gc-sections`)
 
 **Roots:** the entry symbol; `-u`, `--require-defined`, `-init`, `-fini`; every symbol that's exported or referred to by a library; `.init`, `.fini`, `.preinit_array*`, `.init_array*`, `.fini_array*`, `.ctors*`, `.dtors*`; notes that aren't in a group; sections with `SHF_GNU_RETAIN`; `KEEP(…)`; the target of a script's assignments.

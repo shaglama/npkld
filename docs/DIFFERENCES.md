@@ -141,6 +141,7 @@ Where npkld isn't like GNU ld:
 - NASM's references from code to strings, which only name the section and a distance, find their strings. GNU ld warns and takes another place, and ld.lld refuses some. The strings of such a section aren't merged.
 - A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
 - TLS descriptors are filled when the module is loaded, as with ld.lld. GNU ld fills them at the first use.
+- An output with TLS descriptors needs the version `GLIBC_ABI_GNU2_TLS` if the glibc that is linked has it, as with GNU ld 2.46. ld.lld never asks for it.
 - Functions compiled with `-fsplit-stack` ask for more stack where they call code that was compiled without it, as with ld.lld. That also works behind the `endbr64` that GCC puts first on many systems, for which ld.lld gives an error. GNU ld changes nothing, and such a program can crash. `--split-stack-adjust-size` says how much more, as with gold; ld.lld looks at it only for PowerPC.
 - Unwind records for no code at all, which Clang writes with `-fbasic-block-sections`, aren't in the search table, as with GNU ld. In ld.lld's table such a record can hide the one of the function behind it, whose exceptions then aren't caught.
 - Code of the medium and the large model (`-mcmodel`) links completely. ld.lld refuses large common symbols, and thread-local variables in the way that GCC's large model uses them.

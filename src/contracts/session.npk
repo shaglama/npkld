@@ -144,6 +144,11 @@ pub struct:WrapName = {
 #[derive(Copy)]
 pub enum:Symbolic = { SymbolicNone; SymbolicFunctions; SymbolicStrong; SymbolicStrongFunctions; SymbolicAll; };
 
+// Whether an output with TLS descriptors asks for a glibc that says it keeps all registers when
+// they are called: if the library that is linked says so, always, or never.
+#[derive(Copy)]
+pub enum:TlsVersion = { TlsVersionIfThere; TlsVersionAlways; TlsVersionNever; };
+
 // A text of .dynamic that an option gives, for the loader: --filter, --audit and the like.
 #[derive(Copy)]
 pub struct:LoaderText = {
@@ -225,6 +230,7 @@ pub struct:Options = {
     bool:hash_sysv;
     bool:pack_relative;         // -z pack-relative-relocs, --pack-dyn-relocs=relr
     bool:relr_version;          // and glibc has to be one that knows .relr.dyn
+    TlsVersion:tls_version;     // --[no-]gnu2-tls-tag
     bool:fill_places;           // --[no-]apply-dynamic-relocs: what the loader overwrites holds a value before
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
@@ -515,6 +521,7 @@ pub func:options_default = Options() never fails {
         hash_sysv: false,
         pack_relative: false,
         relr_version: false,
+        tls_version: TlsVersion.TlsVersionIfThere,
         fill_places: true,
         relro: true,
         bind_now: true,
@@ -590,6 +597,7 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
         tls_ld_slot: NO_GOT_SLOT,
         tls_base: NO_SYM,
         has_static_tls: false,
+        has_descriptors: false,
         got_count: 0i64,
         plt_count: 0i64,
         plt_got_count: 0i64,

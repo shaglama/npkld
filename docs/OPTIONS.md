@@ -221,6 +221,8 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | `--pack-dyn-relocs=HOW` | `relr` packs relative relocations into `.relr.dyn`, usually to a tenth of the size or less. `none` is the default. See `-z pack-relative-relocs`. |
 | `--apply-dynamic-relocs` | Fill in what is known of the words that the loader is going to write, such as addresses before the program is moved. This is the default. |
 | `--no-apply-dynamic-relocs` | Leave them 0, so that the file compresses better. The loader doesn't read them, except for those in `.relr.dyn`, which are filled in all the same. |
+| `--gnu2-tls-tag` | If TLS descriptors are left in the output (GCC makes them with `-mtls-dialect=gnu2`), let it need the version `GLIBC_ABI_GNU2_TLS`. Then a glibc refuses to load it that doesn't say it handles them correctly. Before 2.40, calls through them could lose registers. Without this option it's the same if the glibc that is linked has this version. |
+| `--no-gnu2-tls-tag` | Never let it need that version. |
 
 ### Version scripts
 

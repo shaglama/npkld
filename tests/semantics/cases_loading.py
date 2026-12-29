@@ -193,6 +193,23 @@ def packing_needs_a_new_glibc(t):
     expect(elf.section_by_name(".relr.dyn"), None, ".relr.dyn")
 
 
+@case(differs={"lld": "asks for no such version"})
+def descriptors_need_a_repaired_glibc(t):
+    """Calls through TLS descriptors lost registers before glibc 2.40. An output that has some asks for a later one."""
+    user = t.obj("user.c", 'int puts(const char *); __thread int own; int get(void) { puts("x"); return own; }',
+                 "-O1", "-fPIC", "-mtls-dialect=gnu2")
+    asks = lambda *args: b"GLIBC_ABI_GNU2_TLS\0" in t.elf(t.ld("p", user, *args)).content(".dynstr")
+    t.obj("c.c", "int puts(const char *s) { return 0; } int other(void) { return 1; }", "-fPIC")
+    names = "GLIBC_2.2.5 { global: puts; local: *; };"
+    for age, more in (("old", ""), ("new", "GLIBC_ABI_GNU2_TLS { global: other; };")):
+        (t.dir / age).mkdir()
+        t.file("names.v", names + more)
+        libc = t.ld(age + "/libc.so.6", "-shared", "c.o", "-soname", "libc.so.6", "--version-script=names.v")
+        for option, expected in ((None, age == "new"), ("--gnu2-tls-tag", True), ("--no-gnu2-tls-tag", False)):
+            expect(asks("-shared", libc, *([option] if option else [])), expected, f"{age} glibc with {option}")
+    expect(asks(libc, "-e", "get", "--gnu2-tls-tag"), False, "a program, where no descriptor is left")
+
+
 @case
 def packed_words_under_a_script(t):
     """A linker script may move everything, and the table's size, which its addresses depend on, still fits."""

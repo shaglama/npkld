@@ -47,7 +47,7 @@ To see which linker ran, add `-Wl,--version` to the compiler's command line.
 ## What it does
 
 - **Kinds of output**: static programs, static PIE, PIE, position-dependent dynamic programs, shared libraries, flat binary images, and objects joined into one (`-r`).
-- **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, compressed debug sections, and any file as data.
+- **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, compressed debug sections, any file as data, and the names of a program that is linked already.
 - **Symbols**: weak, common, hidden, protected, unique and versioned symbols, version scripts, `--wrap`, `--defsym`, `-Bsymbolic`, and duplicates resolved as the other linkers do.
 - **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC. They can stay in the output, for tools that move it (`-q`).
 - **Smaller outputs**: `--gc-sections`, equal strings and constants once, unwind records without those of dropped code, packed relocations, debug sections compressed with zlib or Zstandard.

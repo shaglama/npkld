@@ -65,7 +65,7 @@ A program with `-z now`, `.rodata` 0x100, code 0x1D0, `.tdata` 4 bytes and `.tbs
 
 ### Stack
 
-`PT_GNU_STACK` has R and W. An input whose `.note.GNU-stack` is executable, or an object with code and without that note, gives a warning (`NPKLD-LAY-020`) and changes nothing. Only `-z execstack` makes the stack executable; then the audit (doc 04 §2) allows that one header.
+`PT_GNU_STACK` has R and W. An input whose `.note.GNU-stack` is executable, or an object with code and without that note, gives a warning (`NPKLD-LAY-020`), or an error with `--error-execstack`, and changes nothing. Only `-z execstack` makes the stack executable; then the audit (doc 04 §2) allows that one header.
 
 ## 2. Dynamic outputs
 
@@ -78,6 +78,8 @@ In this order:
 | `NEEDED` | one for each library that's needed, in order | offset in `.dynstr` |
 | `SONAME` | given | offset in `.dynstr` |
 | `RUNPATH`, or `RPATH` with `--disable-new-dtags` | given | offset in `.dynstr` |
+| `FILTER`, `AUXILIARY` | one for each `-F` and `-f` | offset in `.dynstr` |
+| `AUDIT`, `DEPAUDIT` | given; the second also if a needed library has an `AUDIT` | offset in `.dynstr`: the names with colons between them, each one once |
 | `INIT`, `FINI` | the functions of `-init` and `-fini` (`_init` and `_fini`, if nothing is said) are defined here | address |
 | `PREINIT_ARRAY*`, `INIT_ARRAY*`, `FINI_ARRAY*` | not empty; the first one only in programs | address and bytes |
 | `HASH`, `GNU_HASH` | as `--hash-style` says | address |
@@ -88,6 +90,7 @@ In this order:
 | `PLTGOT`, `PLTRELSZ`, `PLTREL`, `JMPREL` | `.rela.plt` isn't empty | `.got.plt`, bytes, 7 (`DT_RELA`), address |
 | `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin` |
 | `FLAGS_1` | not 0 | `DF_1_NOW` 1 with `-z now`, `DF_1_PIE` 0x08000000, and those of other `-z` options, such as `DF_1_NODELETE` 8 |
+| `GNU_FLAGS_1` | not 0 | `DF_GNU_1_UNIQUE` 1 with `-z unique` |
 | `VERSYM`, `VERDEF`, `VERDEFNUM`, `VERNEED`, `VERNEEDNUM` | versions are used | address, address, count, address, count |
 | `NULL` | last | 0 |
 
@@ -149,7 +152,7 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 
 **`.rela.dyn`** is sorted by class, in a class by the number of the symbol, and for one symbol by address, since loaders remember the last one they looked up:
 
-1. `RELATIVE`. `DT_RELACOUNT` is their number. The address stands in the addend and in the relocated word too.
+1. `RELATIVE`. `DT_RELACOUNT` is their number. The address stands in the addend and in the relocated word too, unless `--no-apply-dynamic-relocs` is given: then every word that an entry of `.rela.dyn` names is 0.
 2. All others.
 3. Those against an IFUNC that this image defines but another module may replace, since the loader may have to call the resolver for them.
 4. `IRELATIVE`, whose resolvers may use whatever comes before.

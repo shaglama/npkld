@@ -45,6 +45,24 @@ func:join_rpaths = string(Session->:s) never fails {
     pass out;
 };
 
+// A library that wants to be audited, as DT_AUDIT says, gets that wherever it's needed: what is
+// named there joins the DT_DEPAUDIT of the output.
+func:take_audits = NIL(Session->:s) never fails {
+    int64:last = s.opts.loader_texts.count - 1i64;
+    bool:has_own = last >= 0i64 && s.opts.loader_texts[last].tag == DT_DEPAUDIT; // which stands last
+    string:files = is (has_own) : (raw str_copy(raw str_text(s, s.opts.loader_texts[last].text))) : (raw str_copy(""));
+    for (int64:i in 0i64...s.files.count) {
+        InputFile->:f = @s.files[i];
+        if (f.kind != InputFileKind.SharedFile || !f.needed || f.audit.i <= 0i64) { continue; }
+        files = raw join_file_lists(files, raw str_text(s, f.audit));
+    }
+    if (files.len == 0i64) { pass NIL; }
+    LoaderText:t = LoaderText{ tag: DT_DEPAUDIT, text: raw intern_str(s, files), off: 0u32 };
+    if (has_own) { s.opts.loader_texts[last] = t; }
+    else { drop list_push(@s.opts.loader_texts, t); }
+    pass NIL;
+};
+
 // --- .dynamic ----------------------------------------------------------------
 
 func:dt_value = NIL(Session->:s, uint64:tag, uint64:value) never fails {
@@ -117,6 +135,10 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
     if (rpath_off != 0u32) {
         drop dt_value(s, is (s.opts.disable_new_dtags) : DT_RPATH : DT_RUNPATH, rpath_off => uint64);
     }
+    for (int64:i in 0i64...s.opts.loader_texts.count) {
+        LoaderText:t = s.opts.loader_texts[i];
+        drop dt_value(s, t.tag, t.off => uint64);
+    }
     drop dt_function(s, DT_INIT, s.opts.init_sym);
     drop dt_function(s, DT_FINI, s.opts.fini_sym);
     if (s.opts.mode != LinkMode.SharedDso) {
@@ -161,6 +183,7 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
     if (s.opts.mode == LinkMode.PieExec || s.opts.mode == LinkMode.StaticPie) { flags_1 = flags_1 | DF_1_PIE; }
     flags_1 = flags_1 | s.opts.dt_flags_1;
     if (flags_1 != 0u64) { drop dt_value(s, DT_FLAGS_1, flags_1); }
+    if (s.opts.dt_gnu_flags_1 != 0u64) { drop dt_value(s, DT_GNU_FLAGS_1, s.opts.dt_gnu_flags_1); }
 
     if (raw has_made(s, Made.VerSym)) { drop dt_address(s, DT_VERSYM, Made.VerSym); }
     if (raw has_made(s, Made.VerDef)) {
@@ -413,8 +436,13 @@ pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
 
     drop list_push(@s.dynstr_bytes, 0u8);
     drop plan_needed(s);
+    drop take_audits(s);
     s.soname_off = raw dynstr_add(s, s.opts.soname);
     uint32:rpath_off = raw dynstr_add(s, raw join_rpaths(s));
+    for (int64:i in 0i64...s.opts.loader_texts.count) {
+        uint32:off = raw dynstr_add(s, raw str_text(s, s.opts.loader_texts[i].text));
+        s.opts.loader_texts[i].off = off;
+    }
     for (int64:i in 1i64...s.dynsym_items.count) {
         StrId:name = s.symbols[s.dynsym_items[i].sym.i - 1i64].name;
         uint32:name_off = raw dynstr_add(s, raw sym_base_name(s, name));

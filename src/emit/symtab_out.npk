@@ -62,7 +62,11 @@ func:is_still_wanted = bool(Session->:s, Symbol->:g) never fails {
 // True for a global symbol that the table lists.
 pub func:is_listed_global = bool(Session->:s, Symbol->:g) never fails {
     if (g.is_local) { pass false; }
-    if (g.def == DefKind.None && s.opts.mode == LinkMode.Relocatable) { pass raw is_still_wanted(s, g); }
+    // An object gets those names of another program that it refers to, and no others: _end, for
+    // example, would stand for this one's end when the object is linked.
+    if (s.opts.mode == LinkMode.Relocatable && (g.def == DefKind.None || raw is_borrowed(s, g.id))) {
+        pass raw is_still_wanted(s, g);
+    }
     if (g.def == DefKind.None || (g.def == DefKind.SharedDef && !g.needs_copy)) {
         if ((g.needs & NEED_ENTRY) != 0u8) { pass true; }
         // What nothing in the output refers to any more isn't worth a mention.

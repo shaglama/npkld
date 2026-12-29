@@ -66,6 +66,15 @@ func:emit_entry = NIL(Session->:s, uint8[]:img, int64:dst, DynReloc->:dr) never 
     pass NIL;
 };
 
+// Take away what stands where the loader is going to write (--no-apply-dynamic-relocs).
+func:clear_place = NIL(Session->:s, uint8[]:img, DynReloc->:dr) never fails {
+    InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+    OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
+    if (dr.r_type == R_X86_64_COPY || os.sh_type == SHT_NOBITS) { pass NIL; }
+    drop patch_u64(img, (os.file_off + sec.out_offset + dr.offset) =>! int64, 0u64);
+    pass NIL;
+};
+
 func:table_pos = int64(Session->:s, Made:which) never fails {
     if (!(raw has_made(s, which))) { pass 0i64; }
     pass raw made_pos(s, which);
@@ -99,6 +108,9 @@ pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
     int64:pos = raw table_pos(s, Made.RelaDyn);
     for (int64:i in 0i64...order.count) {
         drop emit_entry(s, img, pos + (i * 24i64), @s.dyn_relocs[order[i].val]);
+    }
+    if (!s.opts.fill_places) { // all entries have what they need from there now
+        for (int64:i in 0i64...order.count) { drop clear_place(s, img, @s.dyn_relocs[order[i].val]); }
     }
     drop emit_relr(s, img);
     pass NIL;

@@ -17,7 +17,8 @@ Every damaged input runs with bounded time and output size:
 Two of five are linked with compressed debug sections, one in each format, and every third
 one with --emit-relocs. Every tenth one is also joined with -r, by the same rules and in two of
 three cases with compression. The object that comes out must then link or fail as the input
-itself did. Another tenth is linked once more between --start-lib and --end-lib.
+itself did. Another tenth is linked once more between --start-lib and --end-lib. And with
+another one, a damaged program gives its names to --just-symbols, by the same rules.
 """
 
 import argparse
@@ -109,7 +110,8 @@ SECTIONS {
 
 
 def build_seed_corpus(cdir: pathlib.Path) -> tuple:
-    """Create valid ELF .o, archive .a, linker script, and shared .so seeds + directed malformed cases."""
+    """Directed malformed cases, the valid files that others are made from (objects, an archive, a
+    shared library, linker scripts), and a program."""
     (cdir / "ok.s").write_text(r'''
 .text
 .globl _start
@@ -231,8 +233,14 @@ _start:
     rich_obj = (cdir / "rich.o").read_bytes()
     scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
 
+    # A program, and an object that uses names of it.
+    subprocess.run([NPKLD, "-w", "--image-base=0x10000000", "-o", "program", "rich.o", "s.o"], cwd=cdir, check=True)
+    (cdir / "user.s").write_text(".globl _start\n_start: call f\n call work\n mov $names, %eax\n ret\n"
+                                 '.section .note.GNU-stack,"",@progbits\n')
+    subprocess.run([CC, "-c", "user.s", "-o", "user.o"], cwd=cdir, check=True)
+
     seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, *scripts, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
-    return directed, seeds
+    return directed, seeds, (cdir / "program").read_bytes()
 
 
 def damaged(seeds: list, number: int) -> tuple:
@@ -352,8 +360,15 @@ def verdict_on_lib(corpus: str, data: bytes, options: list, in_path: pathlib.Pat
     return why and f"--start-lib: {why}"
 
 
+def verdict_on_names(corpus: str, data: bytes, options: list, in_path: pathlib.Path, out_path: pathlib.Path) -> str:
+    """What is wrong with how npkld takes the names of this program."""
+    r = npkld(corpus, *options, "-o", out_path, "user.o", "--just-symbols", in_path)
+    why = verdict(r, data, options, out_path)
+    return why and f"--just-symbols: {why}"
+
+
 def run_worker(args_tuple):
-    first, count, seeds, work_base, corpus = args_tuple
+    first, count, seeds, program, work_base, corpus = args_tuple
     limit = 256 << 20
     resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
     wdir = pathlib.Path(work_base) / f"w_{first}"
@@ -374,6 +389,10 @@ def run_worker(args_tuple):
                 why = verdict_on_join(corpus, data, packed, options, in_path, r.returncode)
             if not why and number % 10 == 5:
                 why = verdict_on_lib(corpus, data, options, in_path, out_path)
+            if not why and number % 10 == 3:
+                data, options = damaged([program], number)
+                in_path.write_bytes(data)
+                why = verdict_on_names(corpus, data, options, in_path, out_path)
             linked += r.returncode == 0
         except subprocess.TimeoutExpired:
             why = "TIMEOUT"
@@ -400,7 +419,7 @@ def main():
         wdir = td / "work"
         wdir.mkdir()
 
-        directed, seeds = build_seed_corpus(cdir)
+        directed, seeds, program = build_seed_corpus(cdir)
 
         # 1. Run every directed malformed case first!
         dir_pass = 0
@@ -420,7 +439,7 @@ def main():
         # 2. Run seeded fuzz mutations across workers!
         share = max(1, (args.count + args.workers - 1) // args.workers)
         stop = args.first + args.count
-        tasks = [(n, min(share, stop - n), seeds, str(wdir), str(cdir)) for n in range(args.first, stop, share)]
+        tasks = [(n, min(share, stop - n), seeds, program, str(wdir), str(cdir)) for n in range(args.first, stop, share)]
         linked = 0
         all_fail = []
         with ProcessPoolExecutor(max_workers=args.workers) as ex:

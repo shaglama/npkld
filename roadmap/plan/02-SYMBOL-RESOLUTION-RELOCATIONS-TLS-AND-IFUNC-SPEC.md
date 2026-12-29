@@ -55,7 +55,7 @@ A symbol is **preemptible**, which means that only the loader knows its address,
 
 - its definition is in a shared library;
 - it's undefined, with default visibility, and the output has a loader;
-- it's exported from a shared output with default visibility and nothing binds it. `-Bsymbolic` binds all, `-Bsymbolic-functions` functions, and a dynamic list what it doesn't name.
+- it's exported from a shared output with default visibility and nothing binds it. `-Bsymbolic` binds all, `-Bsymbolic-functions` functions, the two forms with `-non-weak` the same without weak definitions, and a dynamic list what it doesn't name.
 
 What a program defines is never replaced.
 
@@ -86,7 +86,7 @@ Made only when something refers to them and no object defines them. A library ma
 | `__bss_start` | start of `.bss`; visible like these |
 | `__tdata_start` | start of `.tdata` |
 | `_TLS_MODULE_BASE_` | start of the thread-local block, a thread-local symbol (§4) |
-| `__start_NAME`, `__stop_NAME` | ends of output section NAME, if it's a C identifier; protected. If `--gc-sections` has taken all sections of that name, they are undefined |
+| `__start_NAME`, `__stop_NAME` | ends of output section NAME, if it's a C identifier; protected, or as `-z start-stop-visibility` says. If `--gc-sections` has taken all sections of that name, they are undefined |
 
 `etext`, `edata`, `end`, `__bss_start` and `__tdata_start` are left to a linker script that has `SECTIONS`.
 

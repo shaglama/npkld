@@ -1674,6 +1674,33 @@ def insert_needs_its_section(t):
         expect(elf.content(".new"), b"\x02", "in an object")
 
 
+@case
+def default_script_waits_for_another(t):
+    """--default-script and -dT are for links without -T, and see all options that stand behind them."""
+    t.obj("a.s", RET)
+    t.file("one.ld", "SECTIONS { . = DEFINED(base) ? base : 0x100000; .text : { *(.text) } }")
+    t.file("two.ld", "INPUT(a.o) SECTIONS { . = 0x700000; .text : { *(.text) } }")
+    start = lambda *args: t.elf(t.ld("p", *args)).sym("_start")["value"]
+    expect(start("-dT", "one.ld", "a.o"), 0x100000, "-dT")
+    expect(start("--default-script=one.ld", "a.o", "--defsym=base=0x200000"), 0x200000, "--defsym behind it")
+    expect(start("--default-script", "one.ld", "-T", "two.ld"), 0x700000, "-T behind it")
+    expect(start("-T", "two.ld", "-dT", "one.ld"), 0x700000, "-T in front of it")
+    expect(start("-dT", "one.ld", "-dT", "two.ld"), 0x700000, "the last of two")
+    t.refused(t.ld_try("-dT", "nowhere.ld", "a.o", "-o", "p"), "NPKLD-CLI-004", "nowhere.ld")
+    t.refused(t.ld_try("-dT", "one.ld", "-o", "p"), "NPKLD-CLI-006")
+
+
+@case(differs={"lld": "doesn't read it, as there is another script"})
+def insert_goes_into_the_default_script(t):
+    """A -T script with INSERT adds to the one of --default-script, in every order."""
+    t.obj("a.s", RET + bytes_in(".one", [2], RW))
+    t.file("base.ld", "SECTIONS { . = 0x100000; .text : { *(.text) } .data : { *(.data) } }")
+    add = script(t, "SECTIONS { .one : { *(.one) } } INSERT AFTER .text;", "add.ld")
+    for args in ((add, "-dT", "base.ld"), ("-dT", "base.ld", add)):
+        elf = t.elf(t.ld("p", "a.o", *args, "--no-warn-rwx-segments"))
+        expect([elf.section(n)["sh_addr"] for n in (".text", ".one")], [0x100000, 0x100001], f"places with {args}")
+
+
 @case(differs={"lld": "takes it for the whole layout"})
 def input_script_adds_sections(t):
     """SECTIONS in a script among the inputs come behind all others, with a question whether that's meant."""

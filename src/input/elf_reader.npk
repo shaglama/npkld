@@ -63,7 +63,7 @@ pub func:has_elf_magic = bool(Session->:s, int64:off, int64:len) never fails {
 };
 
 // Split `.symver` suffix (`foo@@V2` or `foo@V1`) out of an object symbol name.
-func:split_symver = StrId(Session->:s, StrId:raw_name, StrId->:out_ver, bool->:out_def) never fails {
+pub func:split_symver = StrId(Session->:s, StrId:raw_name, StrId->:out_ver, bool->:out_def) never fails {
     (<-out_ver) = NO_STR;
     (<-out_def) = true;
     int64:at = raw str_at_sign(s, raw_name);
@@ -107,6 +107,7 @@ struct:FileScan = {
     int64:sym_count;
     int64:local_sym_end;
     StrId:soname;
+    StrId:audit;
     // Section numbers of the tables, -1 when the file has none.
     int64:symtab;
     int64:symtab_shndx;
@@ -265,6 +266,7 @@ func:read_dynamic = NIL(Session->:s, FileScan->:fs, BinCursor:names) {
         uint64:val = relay cur_u64(s, fs.cur, at + 8u64);
         if (tag == DT_NULL) { break; }
         if (tag == DT_SONAME) { fs.soname = relay cur_intern_cstr(s, names, val); }
+        if (tag == DT_AUDIT) { fs.audit = relay cur_intern_cstr(s, names, val); }
         if (tag == DT_NEEDED) {
             StrId:need = relay cur_intern_cstr(s, names, val);
             drop list_push(@s.lib_needs, need);
@@ -634,14 +636,14 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
                               bool:from_dash_l, bool:as_needed) {
     Place:fp = raw file_place(path_id, member_id);
     BinCursor:cur = raw cursor_of(data_off, data_len);
-    ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp);
+    ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp, false);
     if (!vh.ok) { pass NO_FILE; }
 
     FileScan:fs = FileScan{
         cur: cur, fid: FileId{ i: s.files.count + 1i64 }, place: fp,
         is_dso: (vh.e_type == ET_DYN),
         first_sec: s.input_secs.len, sec_count: vh.shnum =>! int64,
-        first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR,
+        first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64, soname: NO_STR, audit: NO_STR,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
         has_groups: false, has_linked: false, has_packed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
@@ -666,11 +668,11 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     }
     drop list_push(@s.files, InputFile{
         id: fs.fid,
-        kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile, is_data: false,
+        kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile, is_data: false, names_only: false,
         path: path_id,
         given: s.input_given,
         member: is (fs.is_dso) : NO_STR : member_id,
-        soname: fs.soname, data_off: data_off, data_len: data_len, order: order, pos: s.input_pos,
+        soname: fs.soname, audit: fs.audit, data_off: data_off, data_len: data_len, order: order, pos: s.input_pos,
         first_sec: fs.first_sec, sec_count: fs.sec_count,
         first_sym: fs.first_sym, sym_count: fs.sym_count, local_sym_end: fs.local_sym_end,
         as_needed: fs.is_dso && as_needed, needed: fs.is_dso && !as_needed,
@@ -699,23 +701,17 @@ pub func:read_elf_file = FileId(Session->:s, StrId:path_id, StrId:member_id,
 };
 
 func:find_defined_names = bool(Session->:s, BinCursor:cur, Place:fp, List<StrId>->:out) {
-    ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp);
+    ValidatedElfHdr:vh = raw validate_elf64_header(s, cur, fp, false);
     if (!vh.ok) { pass false; }
     for (int64:i in 1i64...(vh.shnum =>! int64)) {
-        uint64:hdr = vh.shoff + ((i =>! uint64) * 64u64);
-        if ((relay cur_u32(s, cur, hdr + 4u64)) != SHT_SYMTAB) { continue; }
-        uint64:text_sec = (relay cur_u32(s, cur, hdr + 40u64)) => uint64;
-        if (text_sec >= vh.shnum) { fail ECursorBounds; }
-        uint64:text_hdr = vh.shoff + (text_sec * 64u64);
-        BinCursor:text = relay cur_sub(cur, relay cur_u64(s, cur, text_hdr + 24u64), relay cur_u64(s, cur, text_hdr + 32u64));
-        BinCursor:table = relay cur_sub(cur, relay cur_u64(s, cur, hdr + 24u64), relay cur_u64(s, cur, hdr + 32u64));
-        for (int64:k in 0i64...(table.len / 24i64)) {
-            int64:at = table.base + (k * 24i64);
+        SymTable:table = relay symtab_at(s, cur, vh, i);
+        for (int64:k in 0i64...(table.entries.len / 24i64)) {
+            int64:at = table.entries.base + (k * 24i64);
             uint32:name = raw load_u32(s.raw_bytes, at);
             bool:is_local = (raw elf64_st_bind(s.raw_bytes[at + 4i64])) == STB_LOCAL;
             bool:is_absent = (raw load_u16(s.raw_bytes, at + 6i64)) == 0u16;
             if (is_local || is_absent || name == 0u32) { continue; }
-            drop list_push(out, relay cur_intern_cstr(s, text, name => uint64));
+            drop list_push(out, relay cur_intern_cstr(s, table.names, name => uint64));
         }
     }
     pass true;

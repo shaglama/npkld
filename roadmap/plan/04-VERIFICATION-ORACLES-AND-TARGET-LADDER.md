@@ -51,7 +51,7 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 | exit 2 | only when the output would be over the limit, or when a damaged linker script names a file that isn't there |
 | exit 3, a signal, no end | failure |
 
-Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, once more by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well. Every third link keeps its relocations.
+Every tenth input is also joined with `-r`, by the same rules. If that gives an object, linking it must end like linking the input itself. Another tenth is linked again between `--start-lib` and `--end-lib`, and with a third one a damaged program gives its names to `--just-symbols`, both by the same rules. In two of five links, and in two of three joined objects, the debug sections are packed as well. Every third link keeps its relocations.
 
 **Compressed sections** (`tests/unpack.py`, `AT-29`). Objects with 60 sections of random contents each, packed as zlib and Zstandard with other levels, strategies and pieces, must come out as they went in. `npkld` then packs the same contents in both ways, and Python's libraries must unpack them to the same bytes. Then the packed data is damaged. `npkld` refuses it (`NPKLD-ELF-007`), or accepts it where no checksum could tell.
 

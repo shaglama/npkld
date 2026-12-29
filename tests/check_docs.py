@@ -166,7 +166,8 @@ class Links:
             (self.folder / name).write_text(text)
         for name, text in ASSEMBLY.items():
             self.assemble(name[:-2] + ".o", text)
-        for command in (["ar", "rcs", "libwork.a", "work.o"], [NPKLD, "-shared", "work.o", "-o", "libshared.so"]):
+        for command in (["ar", "rcs", "libwork.a", "work.o"], [NPKLD, "-shared", "work.o", "-o", "libshared.so"],
+                        [NPKLD, "main.o", "work.o", "-o", "host"]):
             subprocess.run(command, cwd=folder, check=True)
         self.inputs = {"static": ["main.o", "libwork.a"], "dynamic": ["main.o", "libshared.so"],
                        "library": ["-shared", "main.o", "libwork.a"]}
@@ -257,7 +258,7 @@ def spellings(option, value):
     if not option.value or option.optional:
         ways += [[dash + name] for dash in dashes]
     if option.value and len(name) == 1:
-        ways += [["-" + name, value], ["--" + name, value], ["-" + name + value]]
+        ways += [["-" + name, value], ["--" + name, value]] + ([["-" + name + value]] if name != "f" else [])
     elif option.value:
         ways += [[f"{dash}{name}={value}"] for dash in dashes]
         if not option.optional:
@@ -270,18 +271,20 @@ VALUES = {
     "o": "out", "output": "out", "oformat": "elf64-x86-64", "m": "elf_x86_64",
     "I": "/lib/loader", "dynamic-linker": "/lib/loader",
     "l": "work", "library": "work",
-    "T": "place.ld", "script": "place.ld", "defsym": "zero=0", "section-start": ".text=0x500000",
+    "T": "place.ld", "script": "place.ld", "dT": "place.ld", "default-script": "place.ld", "just-symbols": "host", "defsym": "zero=0", "section-start": ".text=0x500000",
     "version-script": "versions.map", "dynamic-list": "names.list", "export-dynamic-symbol-list": "names.list",
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
     "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd", "-z cet-report": "error",
+    "-z start-stop-visibility": "hidden",
     "demangle": "gnu-v3", "sort-section": "name",
     "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),
             "end-group": ("--start-group", None), ")": ("-(", None),
-            "start-lib": (None, "--end-lib"), "end-lib": ("--start-lib", None)}
+            "start-lib": (None, "--end-lib"), "end-lib": ("--start-lib", None),
+            **{name: ("-shared", None) for name in ("F", "filter", "f", "auxiliary")}}
 # With these, a shared library is an error.
 ONLY_STATIC = {"r", "i", "relocatable", "Ur"}
 

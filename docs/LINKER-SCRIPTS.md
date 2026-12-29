@@ -21,6 +21,7 @@ npkld understands the language of GNU ld's linker scripts, including the default
 ## How a script comes in
 
 - **`-T FILE`**. The option may be given several times, for instance once for the memory and once for the sections. All scripts count as one. The [files that a script names](#files-that-a-script-names) are inputs in the place where its `-T` stands, and options like `--whole-archive` count for them if they stand in front of it.
+- **`--default-script=FILE`**, or `-dT FILE`, is for tools that call the linker: a `-T` that doesn't count if there is another one, unless that only adds to it [with `INSERT`](#adding-to-the-usual-layout).
 - **Among the inputs**. A text file there is a script too: `libc.so` of glibc is one, which names the real libraries. Any statement of a `-T` script may stand in it, except `STARTUP`, which would come too late there. But `SECTIONS` only [adds to the layout](#adding-to-the-usual-layout).
 - **`--defsym=NAME=EXPRESSION`** is an assignment at its place on the command line. Behind a `-T` it replaces what the script says about this symbol; in front of it, the script has the last word.
 - **`-Ttext`, `-Tdata`, `-Tbss` and `--section-start`** use a [built-in script](#the-built-in-script) if no other has `SECTIONS`.
@@ -85,7 +86,7 @@ SECTIONS {
 INSERT AFTER .data;
 ```
 
-`gcc main.o -Wl,-T,plugins.ld` links an ordinary program, with `.plugins` behind `.data`. `INSERT AFTER section` and `INSERT BEFORE section` move all statements of the script since the last `INSERT`, assignments included. The other sections come from a second script with `SECTIONS`, if there is one, or else from the [built-in script](#the-built-in-script), which has all the usual names. A name that is in neither is an error (`NPKLD-SCR-019`).
+`gcc main.o -Wl,-T,plugins.ld` links an ordinary program, with `.plugins` behind `.data`. `INSERT AFTER section` and `INSERT BEFORE section` move all statements of the script since the last `INSERT`, assignments included. The other sections come from a second script with `SECTIONS`, if there is one, or that of `--default-script`, or else from the [built-in script](#the-built-in-script), which has all the usual names. A name that is in neither is an error (`NPKLD-SCR-019`).
 
 - The input sections that the script names go where it says, even if the other layout would take them too.
 - `AFTER` leaves the symbols that mark the end of a section with it. `_edata` and `__bss_start` count what stands behind `.data`.

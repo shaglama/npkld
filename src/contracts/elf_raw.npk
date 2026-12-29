@@ -199,7 +199,10 @@ pub fixed uint64:DT_PREINIT_ARRAYSZ = 33u64;
 pub fixed uint64:DT_RELRSZ          = 35u64;
 pub fixed uint64:DT_RELR            = 36u64;
 pub fixed uint64:DT_RELRENT         = 37u64;
+pub fixed uint64:DT_GNU_FLAGS_1     = 06FFFFDF4hexu64;
 pub fixed uint64:DT_GNU_HASH        = 06FFFFEF5hexu64;
+pub fixed uint64:DT_DEPAUDIT        = 06FFFFEFBhexu64;
+pub fixed uint64:DT_AUDIT           = 06FFFFEFChexu64;
 pub fixed uint64:DT_VERSYM          = 06FFFFFF0hexu64;
 pub fixed uint64:DT_RELACOUNT       = 06FFFFFF9hexu64;
 pub fixed uint64:DT_FLAGS_1         = 06FFFFFFBhexu64;
@@ -207,8 +210,10 @@ pub fixed uint64:DT_VERDEF          = 06FFFFFFChexu64;
 pub fixed uint64:DT_VERDEFNUM       = 06FFFFFFDhexu64;
 pub fixed uint64:DT_VERNEED         = 06FFFFFFEhexu64;
 pub fixed uint64:DT_VERNEEDNUM      = 06FFFFFFFhexu64;
+pub fixed uint64:DT_AUXILIARY       = 07FFFFFFDhexu64;
+pub fixed uint64:DT_FILTER          = 07FFFFFFFhexu64;
 
-// DT_FLAGS & DT_FLAGS_1 bits
+// DT_FLAGS, DT_FLAGS_1 & DT_GNU_FLAGS_1 bits
 pub fixed uint64:DF_ORIGIN     = 01hexu64;
 pub fixed uint64:DF_SYMBOLIC   = 02hexu64;
 pub fixed uint64:DF_BIND_NOW   = 08hexu64;
@@ -226,6 +231,8 @@ pub fixed uint64:DF_1_NODEFLIB  = 0800hexu64;
 pub fixed uint64:DF_1_NODUMP    = 01000hexu64;
 pub fixed uint64:DF_1_GLOBAUDIT = 01000000hexu64;
 pub fixed uint64:DF_1_PIE       = 08000000hexu64;
+
+pub fixed uint64:DF_GNU_1_UNIQUE = 01hexu64;
 
 // GNU symbol version flags & special indices
 pub fixed uint16:VER_NDX_LOCAL  = 0u16;

@@ -67,12 +67,13 @@ func:file_place = Place(Session->:s, FileId:file, StrId:section) never fails {
 
 pub func:check_stack_notes = NIL(Session->:s) never fails {
     if (s.opts.execstack || !s.opts.warn_execstack) { pass NIL; }
+    DiagSeverity:how_bad = is (s.opts.error_execstack) : DiagSeverity.Error : DiagSeverity.Warning;
     for (int64:i in 0i64...s.files.count) {
         InputFile->:f = @s.files[i];
         if (f.kind != InputFileKind.ObjFile) { continue; }
         if (f.gnu_stack_exec || (f.has_code && !f.has_gnu_stack)) {
             Place:p = raw file_place(s, f.id, NO_STR);
-            discard(raw diag_record(s, LAY_EXEC_STACK, "", p));
+            discard(raw diag_record_as(s, LAY_EXEC_STACK, how_bad, "", p));
         }
     }
     pass NIL;

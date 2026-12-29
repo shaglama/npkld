@@ -46,35 +46,44 @@ func:add_section = SecId(Session->:s, FileId:file, int64:shndx) never fails {
     pass sec.id;
 };
 
-func:add_symbol = NIL(Session->:s, StrId:name, uint8:bind, uint32:shndx, SecId:sec, uint64:value) never fails {
-    s.input_syms = raw table_push::<InputSym>(@s.isym_map, InputSym{
-        name: name, version: NO_STR, ver_default: true, bind: bind,
-        typ: is (bind == STB_LOCAL) : STT_NOTYPE : STT_OBJECT, vis: STV_DEFAULT,
-        shndx: shndx, sec: sec, value: value, size: 0u64, global_sym: NO_SYM
-    });
+func:add_symbol = NIL(Session->:s, string:name, uint32:shndx, SecId:sec, uint64:value) never fails {
+    InputSym:isym = raw no_input_sym();
+    isym.name = raw intern_str(s, name);
+    isym.bind = STB_GLOBAL;
+    isym.typ = STT_OBJECT;
+    isym.shndx = shndx;
+    isym.sec = sec;
+    isym.value = value;
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, isym);
     pass NIL;
 };
 
 // Enter the bytes at `off` as an object.
 pub func:read_binary_file = FileId(Session->:s, StrId:path, int64:off, int64:len, int64:order) never fails {
     FileId:id = FileId{ i: s.files.count + 1i64 };
-    drop list_push(@s.files, InputFile{
-        id: id, kind: InputFileKind.ObjFile, is_data: true, path: path, given: s.input_given,
-        member: NO_STR, soname: NO_STR,
-        data_off: off, data_len: len, order: order, pos: s.input_pos,
-        first_sec: s.input_secs.len, sec_count: 2i64,
-        first_sym: s.input_syms.len, sym_count: 4i64, local_sym_end: 1i64,
-        as_needed: false, needed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
-        split_stack: false, no_split_stack: false, archive: 0i64 - 1i64,
-        relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count, need_count: 0i64
-    });
+    InputFile:file = raw no_input_file();
+    file.id = id;
+    file.is_data = true;
+    file.path = path;
+    file.given = s.input_given;
+    file.data_off = off;
+    file.data_len = len;
+    file.order = order;
+    file.pos = s.input_pos;
+    file.first_sec = s.input_secs.len;
+    file.sec_count = 2i64;
+    file.first_sym = s.input_syms.len;
+    file.sym_count = 4i64;
+    file.local_sym_end = 1i64;
+    file.first_need = s.lib_needs.count;
+    drop list_push(@s.files, file);
     discard(raw add_section(s, id, 0i64)); // the first entry of each table stands for nothing
     SecId:data = raw add_section(s, id, 1i64);
     string:stem = raw symbol_stem(raw str_text(s, path));
     uint64:size = len =>! uint64;
-    drop add_symbol(s, NO_STR, STB_LOCAL, SHN_UNDEF, NO_SEC, 0u64);
-    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_start")), STB_GLOBAL, 1u32, data, 0u64);
-    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_end")), STB_GLOBAL, 1u32, data, size);
-    drop add_symbol(s, raw intern_str(s, string_concat(stem, "_size")), STB_GLOBAL, SEC_ABS, NO_SEC, size);
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, raw no_input_sym());
+    drop add_symbol(s, string_concat(stem, "_start"), 1u32, data, 0u64);
+    drop add_symbol(s, string_concat(stem, "_end"), 1u32, data, size);
+    drop add_symbol(s, string_concat(stem, "_size"), SEC_ABS, NO_SEC, size);
     pass id;
 };

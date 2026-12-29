@@ -62,6 +62,14 @@ What `-b binary` precedes is an object with one section, `.data`, writable and a
 
 Such a file has no code, so it says nothing about stacks and processor features, and a missing note of it takes nothing away from the others (doc 03 §1, §7).
 
+### 1.7 The names of another program (`src/input/names_file.npk`)
+
+`--just-symbols=FILE`, and `-R FILE` if there is a file with this name, gives an object without sections. Its symbols are those of the file's `.symtab` that are defined, not thread-local, and global. An entry that is `STB_LOCAL` but hidden or internal counts too: `ld.lld` and `npkld` write global symbols of these kinds that way. Each is absolute, with the value, size, type and visibility that it has there. `foo@@V` is `foo`, and `foo@V` isn't taken.
+
+The file has to be `ET_EXEC`, since only then the values are addresses (`NPKLD-ELF-002`), and have a `.symtab` (`NPKLD-ELF-008`).
+
+Such a definition is weaker than any other in an object, a script or an option, in every order, and stronger than those of shared libraries. The first of several files counts. The names of doc 02 §1.6 are never taken from there, as `npkld` defines them itself. With `-r`, only the names that something refers to are written.
+
 ## 2. Archives (`src/input/archive.npk`)
 
 ### 2.1 Reading
@@ -168,6 +176,8 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 **Checks.** Two sections with one address or load address are `NPKLD-SCR-014`, unless `--no-check-sections` is given or an `OVERLAY` gives them that address. A region that's too small is `NPKLD-SCR-008`, with the number of bytes. `/DISCARD/` may drop the loader's tables, but not what code needs, such as the GOT (`NPKLD-SCR-017`).
 
 **What else is different with `SECTIONS`:** `.ctors` and `.dtors` stay as they are unless they go to `.init_array` or `.fini_array` (doc 03 §1), there's no warning about the stack unless the script is the built-in one for `INSERT`, and `.eh_frame_hdr` needs an `.eh_frame`. Doc 02 §2.3 says when loads from the GOT are shortened.
+
+**`--default-script`** names a script that's read behind those of `-T`, if there are none, or if they have `INSERT` but no `SECTIONS` without one. It's a `-T` like the others then.
 
 ### 3.3 The files that scripts name (`src/input/script_inputs.npk`)
 

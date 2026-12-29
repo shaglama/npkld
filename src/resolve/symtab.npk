@@ -274,7 +274,20 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     pass NIL;
 };
 
+// Whether all that is known of a symbol is its address in another program (--just-symbols).
+pub func:is_borrowed = bool(Session->:s, SymId:sid) never fails {
+    int64:from = s.symbols[sid.i - 1i64].def_file.i;
+    pass from > 0i64 && s.files[from - 1i64].names_only;
+};
+
 func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
+    // Whatever this link defines itself takes the place of a borrowed name, without a word. Of
+    // two borrowed ones the first counts.
+    if (s.files[fid.i - 1i64].names_only) {
+        DefKind:known = s.symbols[sid.i - 1i64].def;
+        if (known != DefKind.None && known != DefKind.SharedDef) { pass NIL; }
+    }
+    else if (raw is_borrowed(s, sid)) { drop forget_definition(@s.symbols[sid.i - 1i64]); }
     DefKind:kind = DefKind.StrongDef;
     if (isym.shndx == SEC_COMMON || isym.shndx == SEC_LARGE_COMMON) { kind = DefKind.CommonDef; }
     else if (isym.bind == STB_WEAK) { kind = DefKind.WeakDef; }

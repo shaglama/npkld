@@ -8,6 +8,8 @@ from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_
 
 PT_DYNAMIC, PT_INTERP, PT_NOTE, PT_GNU_STACK, PT_GNU_EH_FRAME = 2, 3, 4, 0x6474E551, 0x6474E550
 DT_INIT, DT_FINI, DT_FLAGS, DT_FLAGS_1, DT_GNU_HASH = 12, 13, 30, 0x6FFFFFFB, 0x6FFFFEF5
+DT_FILTER, DT_AUXILIARY, DT_AUDIT, DT_DEPAUDIT = 0x7FFFFFFF, 0x7FFFFFFD, 0x6FFFFEFC, 0x6FFFFEFB
+DT_GNU_FLAGS_1, DF_GNU_1_UNIQUE = 0x6FFFFDF4, 1
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 HELLO = '#include <stdio.h>\nint main(void){ puts("hello"); return 0; }'
 FOUR_KINDS = ("-no-pie", "-static", "-pie", "-static-pie")
@@ -687,6 +689,20 @@ def libraries_can_bind_to_themselves(t):
     expect(names("-Bsymbolic-functions"), {"data"}, "-Bsymbolic-functions")
 
 
+@case(differs={"bfd": "has no such options"})
+def libraries_can_bind_what_is_not_weak(t):
+    """-Bsymbolic-non-weak and -Bsymbolic-non-weak-functions leave weak definitions to the loader."""
+    t.obj("a.c", """
+        int strong(void) { return 1; }  __attribute__((weak)) int weak(void) { return 2; }
+        int data = 3;  __attribute__((weak)) int weak_data = 4;
+        int all(void) { return strong() + weak() + data + weak_data; }""", "-O0", "-fPIC")
+    for option, left in (("-Bsymbolic-non-weak", ["weak", "weak_data"]),
+                         ("-Bsymbolic-non-weak-functions", ["data", "weak", "weak_data"]),
+                         ("-Bsymbolic-functions", ["data", "weak_data"])):
+        elf = t.elf(t.ld("p.so", "-shared", "a.o", option))
+        expect(sorted({r[2] for r in elf.relocs(".rela.dyn") + elf.relocs(".rela.plt")}), left, f"looked up with {option}")
+
+
 @case
 def archives_can_stay_private(t):
     """--exclude-libs hides what comes from archives."""
@@ -702,6 +718,55 @@ def archives_can_stay_private(t):
 
 
 # --- inputs ------------------------------------------------------------------
+
+@case(differs={"lld": "has no --audit and no --depaudit"})
+def texts_for_the_loader(t):
+    """--filter, --auxiliary, --audit and --depaudit name libraries in .dynamic. The last two make lists."""
+    a = t.obj("a.c", "int g;", "-fPIC")
+    elf = t.elf(t.ld("p.so", "-shared", a, "-F", "real.so", "-f", "one.so", "--auxiliary=two.so", "--audit=x.so",
+                     "--depaudit=y.so", "--audit", "z.so", "--audit=x.so", "-soname", "p"))
+    for tag, texts in ((DT_FILTER, ["real.so"]), (DT_AUXILIARY, ["one.so", "two.so"]), (DT_AUDIT, ["x.so:z.so"]),
+                       (DT_DEPAUDIT, ["y.so"]), (DT_SONAME, ["p"])):
+        expect(elf.dynamic_strings(tag), texts, f"entries with the tag {tag:#x}")
+    t.link("p", t.obj("m.c", HELLO), "-Wl,--depaudit=y.so")
+    expect(t.elf("p").dynamic_strings(DT_DEPAUDIT), ["y.so"], "the entry of a program")
+    for option in ("--filter=real.so", "--auxiliary=one.so"):  # which stand for a library
+        t.refused(t.cc_link("p", "m.o", "-Wl," + option), "NPKLD-CLI-007", option.split("=")[0])
+
+
+@case(differs={"lld": "has no such options"})
+def libraries_pass_on_their_auditors(t):
+    """What a library names with --audit audits a program too, if it needs the library."""
+    t.ld("one.so", "-shared", t.obj("one.c", "int f(void) { return 1; }", "-fPIC"), "--audit=x.so:y.so", "-soname", "one.so")
+    t.ld("two.so", "-shared", t.obj("two.c", "int g(void) { return 1; }", "-fPIC"), "--audit=z.so", "-soname", "two.so")
+    main = t.obj("m.c", "int f(void); int main(void) { return f(); }")
+    named = lambda *args: t.elf(t.ld("p", main, "-e", "main", *args)).dynamic_strings(DT_DEPAUDIT)
+    expect(named("one.so", "two.so"), ["x.so:y.so:z.so"], "with both libraries")
+    if t.npkld:  # GNU ld also takes them from libraries that --as-needed leaves out
+        expect(named("--as-needed", "one.so", "two.so"), ["x.so:y.so"], "with the one that is needed")
+    expect(named("one.so", "--depaudit=y.so"), ["y.so:x.so"], "with --depaudit")
+
+
+@case
+def a_filter_stands_for_another_library(t):
+    """The loader takes from the library of --auxiliary what is there, and the rest from this one."""
+    t.obj("real.c", "int f(void) { return 1; }", "-fPIC")
+    t.link("real.so", "-shared", "real.o", "-Wl,-soname,real.so")
+    t.obj("own.c", "int f(void) { return 2; } int g(void) { return 3; }", "-fPIC")
+    t.link("own.so", "-shared", "own.o", "-Wl,-soname,own.so", "-Wl,-f,real.so")
+    t.obj("m.c", '#include <stdio.h>\nint f(void), g(void); int main(void){ printf("%d %d\\n", f(), g()); return 0; }')
+    t.link("p", "m.o", "own.so")
+    t.prints("p", "1 3")
+
+
+@case(differs={"lld": "has no such option"})
+def library_loaded_only_once(t):
+    """-z unique asks the loader to have a library once, whatever the namespaces."""
+    a = t.obj("a.c", "int g;", "-fPIC")
+    flags = lambda *args: t.elf(t.ld("p.so", "-shared", a, *args)).dynamic(DT_GNU_FLAGS_1)
+    expect(flags("-z", "unique"), [DF_GNU_1_UNIQUE], "DT_GNU_FLAGS_1")
+    expect(flags("-z", "unique", "-z", "nounique"), [], "DT_GNU_FLAGS_1 after -z nounique")
+
 
 @case
 def where_libraries_are_found(t):

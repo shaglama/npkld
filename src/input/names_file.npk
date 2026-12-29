@@ -1,0 +1,100 @@
+// The names of a program that is linked already, for -R FILE and --just-symbols (plan doc 01
+// section 1.7): an object of nothing but absolute symbols, with the addresses they have there.
+// Nothing else of the file gets into the output.
+
+mod:names_file;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/cursor.npk".*;
+use "../io/region.npk".*;
+use "../io/diag_json.npk".*;
+use "./elf_validate.npk".*;
+use "./elf_reader.npk".*;
+
+func:add_name = NIL(Session->:s, InputSym:isym) never fails {
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, isym);
+    pass NIL;
+};
+
+// True for an entry that was a local symbol before that program was linked. A linker may turn a
+// hidden global one into a local one, but that stays hidden.
+func:was_local = bool(uint8:bind, uint8:vis) pure never fails {
+    pass bind == STB_LOCAL && vis != STV_HIDDEN && vis != STV_INTERNAL;
+};
+
+// Enter the symbols that all of the other program could use, if they are defined and have the
+// same address in every thread. foo@@V is what foo means there, and foo@V is for older programs.
+func:add_names = NIL(Session->:s, SymTable:table) {
+    drop add_name(s, raw no_input_sym());
+    for (int64:k in 0i64...(table.entries.len / 24i64)) {
+        int64:at = table.entries.base + (k * 24i64);
+        uint8:info = s.raw_bytes[at + 4i64];
+        uint8:bind = raw elf64_st_bind(info);
+        uint8:typ = raw elf64_st_type(info);
+        uint8:vis = raw elf64_st_vis(s.raw_bytes[at + 5i64]);
+        uint32:name = raw load_u32(s.raw_bytes, at);
+        bool:is_absent = (raw load_u16(s.raw_bytes, at + 6i64)) == 0u16;
+        if ((raw was_local(bind, vis)) || typ == STT_TLS || is_absent || name == 0u32) { continue; }
+        StrId:version = NO_STR;
+        bool:is_default = true;
+        StrId:id = relay cur_intern_cstr(s, table.names, name => uint64);
+        id = raw split_symver(s, id, @version, @is_default);
+        if (!is_default) { continue; }
+        InputSym:isym = raw no_input_sym();
+        isym.name = id;
+        isym.bind = is (bind == STB_WEAK) : STB_WEAK : STB_GLOBAL;
+        isym.typ = typ;
+        isym.vis = vis;
+        isym.shndx = SEC_ABS;
+        isym.value = raw load_u64(s.raw_bytes, at + 8i64);
+        isym.size = raw load_u64(s.raw_bytes, at + 16i64);
+        drop add_name(s, isym);
+    }
+    pass NIL;
+};
+
+func:read_names = bool(Session->:s, BinCursor:cur, Place:place) {
+    ValidatedElfHdr:header = raw validate_elf64_header(s, cur, place, true);
+    if (!header.ok) { pass false; }
+    for (int64:i in 1i64...(header.shnum =>! int64)) {
+        SymTable:table = relay symtab_at(s, cur, header, i);
+        if (!table.found) { continue; }
+        relay add_names(s, table);
+        pass true;
+    }
+    discard(raw diag_record(s, ELF_BAD_SYMBOL, "only its names are asked for, but it's stripped and has none", place));
+    pass false;
+};
+
+// Enter the names of the file whose bytes are at `off`. NO_FILE after an error.
+pub func:read_names_file = FileId(Session->:s, StrId:path, int64:off, int64:len, int64:order) never fails {
+    Place:place = raw file_place(path, NO_STR);
+    int64:first_sym = s.input_syms.len;
+    Result<bool>:r = read_names(s, raw cursor_of(off, len), place);
+    if (r.is_error) { discard(raw diag_record(s, ELF_TRUNCATED, "truncated or out-of-bounds ELF64 structure", place)); pass NO_FILE; }
+    if (!r.value) { pass NO_FILE; }
+    FileId:id = FileId{ i: s.files.count + 1i64 };
+    InputFile:file = raw no_input_file();
+    file.id = id;
+    file.is_data = true;
+    file.names_only = true;
+    file.path = path;
+    file.given = s.input_given;
+    file.data_off = off;
+    file.data_len = len;
+    file.order = order;
+    file.pos = s.input_pos;
+    file.first_sec = s.input_secs.len;
+    file.first_sym = first_sym;
+    file.sym_count = s.input_syms.len - first_sym;
+    file.local_sym_end = 1i64;
+    file.first_need = s.lib_needs.count;
+    drop list_push(@s.files, file);
+    pass id;
+};

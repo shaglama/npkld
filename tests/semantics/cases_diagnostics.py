@@ -546,6 +546,19 @@ def back_reference(t):
         expect(r.err.count("backward reference"), 1, f"warnings with {before}")
 
 
+@case(differs={"bfd": "has no such option"})
+def back_references_that_are_known(t):
+    """--warn-backrefs-exclude: patterns for archives and members that may be needed from behind."""
+    archive(t)
+    link = ["libm1.a", "b.o", "-e", "main", "--warn-backrefs", "--warn-backrefs-exclude"]
+    for pattern in ("*libm1.a(*)", "*(m.o)", "*") + (("libm1.a", "*.a") if t.npkld else ()):
+        warns_not(t, *link, pattern)
+    for pattern in ("m.o", "libm2.a*", ""):
+        warns(t, "NPKLD-SYM-007", *link, pattern)
+    warns_not(t, *link, "nothing", "--warn-backrefs-exclude=*(m.o)")
+    warns_not(t, "--start-lib", "m.o", "--end-lib", "b.o", "-e", "main", "--warn-backrefs", "--warn-backrefs-exclude=m.*")
+
+
 @case
 def symbol_with_unknown_version(t):
     """.symver names a version that the version script doesn't have."""
@@ -716,6 +729,24 @@ def executable_stack_note(t):
     t.file("a.s", ".globl _start\n_start: ret\n")
     t.must(["as", "a.s", "-o", "a.o"])
     warns(t, "NPKLD-LAY-020", "a.o", also="a.o")
+
+
+@case(differs={"lld": "has no such options"})
+def warnings_about_memory_can_be_errors(t):
+    """--error-execstack and --error-rwx-segments make errors of two warnings, if they aren't turned off."""
+    t.file("a.s", ".globl _start\n_start: ret\n" + ".section .note.GNU-stack,\"x\",@progbits\n")
+    t.must(["as", "a.s", "-o", "a.o"])
+    t.obj("b.s", '.globl _start\n.section .both,"awx"\n_start: ret\n')
+    t.file("s.ld", "PHDRS { a PT_LOAD FLAGS(7); } SECTIONS { . = 0x400000; .t : { *(.both) } :a }")
+    for name, code, args, say in (("execstack", "NPKLD-LAY-020", ["a.o"], "executable stack"),
+                                  ("rwx-segments", "NPKLD-LAY-004", ["b.o", "-T", "s.ld"], "RWX")):
+        warns(t, code, *args, say=say)
+        warns(t, code, *args, f"--error-{name}", f"--no-error-{name}", say=say)
+        warns_not(t, *args, f"--error-{name}", f"--no-warn-{name}")
+        warns_not(t, *args, f"--no-warn-{name}", f"--error-{name}")
+        (t.dir / "out").unlink()
+        refuses(t, code, *args, f"--error-{name}", also="[Error]")
+    warns_not(t, "a.o", "-z", "execstack", "--error-execstack")  # this asks for one
 
 
 # --- unwind tables ------------------------------------------------------------

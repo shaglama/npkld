@@ -20,6 +20,14 @@ pub struct:ValidatedElfHdr = {
     BinCursor:shstr_cur;
 };
 
+// A symbol table of a file, with the names that belong to it.
+#[derive(Copy)]
+pub struct:SymTable = {
+    bool:found;
+    BinCursor:entries;
+    BinCursor:names;
+};
+
 func:bad_hdr = ValidatedElfHdr() pure never fails {
     pass ValidatedElfHdr{
         ok: false, e_type: 0u16, shoff: 0u64, shnum: 0u64,
@@ -32,7 +40,18 @@ pub func:is_bitcode = bool(Session->:s, int64:off, int64:len) never fails {
     pass len >= 4i64 && (raw load_u32(s.raw_bytes, off)) == 0DEC04342hexu32;
 };
 
-func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
+// Why a file of this type isn't an input, or can't be one that only gives its names.
+func:wrong_type = string(uint16:e_type, bool:for_names) pure never fails {
+    if (!for_names) {
+        if (e_type == ET_EXEC) { pass "it's a program that is linked already, and only its names can be taken: -R FILE"; }
+        pass is (e_type == ET_REL || e_type == ET_DYN) : "" : "e_type must be ET_REL or ET_DYN";
+    }
+    if (e_type == ET_REL) { pass "only its names are asked for, but it isn't linked, and so they have no addresses yet"; }
+    if (e_type == ET_DYN) { pass "only its names are asked for, but it may be loaded anywhere, and so they have no fixed addresses"; }
+    pass is (e_type == ET_EXEC) : "" : "e_type must be ET_EXEC";
+};
+
+func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp, bool:for_names) {
     relay cur_check(cur, 0u64, 64u64);
     uint8:m0 = relay cur_u8(s, cur, 0u64);
     uint8:m1 = relay cur_u8(s, cur, 1u64);
@@ -78,8 +97,9 @@ func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
         discard(raw diag_record(s, ELF_BAD_HEADER, "e_machine must be EM_X86_64 (62)", fp));
         pass raw bad_hdr();
     }
-    if (e_type != ET_REL && e_type != ET_DYN) {
-        discard(raw diag_record(s, ELF_BAD_HEADER, "e_type must be ET_REL or ET_DYN", fp));
+    string:wrong = raw wrong_type(e_type, for_names);
+    if (wrong.len > 0i64) {
+        discard(raw diag_record(s, ELF_BAD_HEADER, wrong, fp));
         pass raw bad_hdr();
     }
     if (e_ehsz != ELF64_EHDR_SIZE) {
@@ -130,11 +150,28 @@ func:validate_inner = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) {
     };
 };
 
-pub func:validate_elf64_header = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp) never fails {
-    Result<ValidatedElfHdr>:r = validate_inner(s, cur, fp);
+// Check the header of an input, or with `for_names` that of a program that only gives its names.
+pub func:validate_elf64_header = ValidatedElfHdr(Session->:s, BinCursor:cur, Place:fp, bool:for_names) never fails {
+    Result<ValidatedElfHdr>:r = validate_inner(s, cur, fp, for_names);
     if (r.is_error) {
         discard(raw diag_record(s, ELF_TRUNCATED, "ELF64 header or section header table out of bounds", fp));
         pass raw bad_hdr();
     }
     pass r.value;
+};
+
+// Section `i` of a file, if it's a symbol table.
+pub func:symtab_at = SymTable(Session->:s, BinCursor:cur, ValidatedElfHdr:vh, int64:i) {
+    SymTable:table = SymTable{
+        found: false, entries: BinCursor{ base: 0i64, len: 0i64 }, names: BinCursor{ base: 0i64, len: 0i64 }
+    };
+    uint64:hdr = vh.shoff + ((i =>! uint64) * 64u64);
+    if ((relay cur_u32(s, cur, hdr + 4u64)) != SHT_SYMTAB) { pass table; }
+    uint64:text_sec = (relay cur_u32(s, cur, hdr + 40u64)) => uint64;
+    if (text_sec >= vh.shnum) { fail ECursorBounds; }
+    uint64:text_hdr = vh.shoff + (text_sec * 64u64);
+    table.names = relay cur_sub(cur, relay cur_u64(s, cur, text_hdr + 24u64), relay cur_u64(s, cur, text_hdr + 32u64));
+    table.entries = relay cur_sub(cur, relay cur_u64(s, cur, hdr + 24u64), relay cur_u64(s, cur, hdr + 32u64));
+    table.found = true;
+    pass table;
 };

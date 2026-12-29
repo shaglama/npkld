@@ -23,6 +23,7 @@ use "../io/diag_json.npk".*;
 use "../io/paths.npk".*;
 use "../io/region.npk".*;
 use "./binary_file.npk".*;
+use "./names_file.npk".*;
 use "./elf_reader.npk".*;
 use "./elf_validate.npk".*;
 use "./linker_script.npk".*;
@@ -406,6 +407,19 @@ pub func:load_data = bool(Session->:s, string:path) never fails {
     if (!(raw load_file_bytes(s, path, @off, @len))) { pass false; }
     s.next_file_order = s.next_file_order + 1i64;
     FileId:fid = raw read_binary_file(s, raw intern_str(s, path), off, len, s.next_file_order);
+    drop trace_file(s, fid);
+    drop resolve_object_symbols(s, fid);
+    pass raw take_wanted_members(s);
+};
+
+// Take the names of a program that is linked already, and nothing else of it (--just-symbols).
+pub func:load_names = bool(Session->:s, string:path) never fails {
+    int64:off = 0i64;
+    int64:len = 0i64;
+    if (!(raw load_file_bytes(s, path, @off, @len))) { pass false; }
+    s.next_file_order = s.next_file_order + 1i64;
+    FileId:fid = raw read_names_file(s, raw intern_str(s, path), off, len, s.next_file_order);
+    if (fid.i <= 0i64) { pass false; }
     drop trace_file(s, fid);
     drop resolve_object_symbols(s, fid);
     pass raw take_wanted_members(s);

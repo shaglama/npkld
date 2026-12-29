@@ -84,7 +84,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. With the line of a script, it's a file that [only a pattern names](LINKER-SCRIPTS.md#files-that-a-script-names). If you mean a member of an archive, write `archive.a:member.o`, or `*member.o`. |
 | `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
-| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep. |
+| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` without `-shared`. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
@@ -94,13 +94,13 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | Code | Severity | Text | What it means |
 |---|---|---|---|
 | `NPKLD-ELF-001` | Error | invalid ELF magic | An archive member that the index names isn't an ELF file. |
-| `NPKLD-ELF-002` | Error | unsupported or invalid ELF header field | Most often an object for another machine, or a 32-bit one. |
+| `NPKLD-ELF-002` | Error | unsupported or invalid ELF header field | Most often an object for another machine, or a 32-bit one. Or a program that is linked already: `-R FILE` takes [its names](OPTIONS.md#names-of-another-program). |
 | `NPKLD-ELF-003` | Error | truncated ELF structure | The file ends too early, or a table points behind its end. |
 | `NPKLD-ELF-004` | Error | invalid section index or SHT_SYMTAB_SHNDX | A symbol is in a section that doesn't exist. |
 | `NPKLD-ELF-005` | Error | ELF file has no section headers | They were removed, for instance by `sstrip`. |
 | `NPKLD-ELF-006` | Error | invalid SHT_GROUP section | A group of sections lists one that doesn't exist, or that is in another group. |
 | `NPKLD-ELF-007` | Error | a compressed section cannot be unpacked | Its method is unknown, its data is damaged, or it is one that a program loads, which may not be compressed. |
-| `NPKLD-ELF-008` | Error | invalid symbol table entry | A symbol table is damaged, or there are several. |
+| `NPKLD-ELF-008` | Error | invalid symbol table entry | A symbol table is damaged, or there are several. Or a program that `-R` names has none, as it's stripped. |
 | `NPKLD-ELF-009` | Error | invalid relocation section | Its entries have the wrong size, or it is for a section that doesn't exist. |
 | `NPKLD-ELF-010` | Error | invalid GNU symbol version table | The versions of a shared library's symbols can't be read. |
 | `NPKLD-ELF-011` | Error | the file holds code for link-time optimization only, which is not supported | Compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. |
@@ -191,9 +191,9 @@ The details begin with the number of the line.
 | `NPKLD-LAY-001` | Error | .ctors or .dtors is no list of addresses | GCC before 4.7 made these sections, and each has 8 bytes for every function. This one is damaged, or it's something else with that name. |
 | `NPKLD-LAY-002` | Error | flat binary output exceeds 1 GiB limit | Sections are far apart. `AT` gives them load addresses that aren't. |
 | `NPKLD-LAY-003` | Warning | entry symbol not found; the program starts at its first code | |
-| `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off. With `-N` it's neither. |
+| `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off and `--error-rwx-segments` makes an error. With `-N` it's neither. |
 | `NPKLD-LAY-005` | Error | output is too big | Its addresses reach beyond 2^47, or it has more than 65,000 sections. |
-| `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. |
+| `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. `--error-execstack` makes this an error. |
 | `NPKLD-LAY-021` | Warning | object doesn't have the properties that -z cet-report looks for | IBT, SHSTK or both. Compile it with `-fcf-protection`, or let assembly code say it. With `-z cet-report=error` this is an error. |
 
 ### Unwind tables

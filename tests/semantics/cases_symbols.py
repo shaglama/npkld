@@ -2,8 +2,9 @@
 
 import os
 
-from harness import (DT_NEEDED, LLVM_BIN, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FUNC, STT_GNU_IFUNC,
-                     STV_HIDDEN, STV_PROTECTED, case, expect, expect_in, expect_not_in)
+from harness import (DT_NEEDED, DT_RUNPATH, LLVM_BIN, PT_LOAD, SHN_ABS, SHN_UNDEF, SHT_DYNSYM, STB_GLOBAL, STB_LOCAL,
+                     STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_DEFAULT, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
+                     expect_not_in)
 
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
@@ -525,6 +526,150 @@ def library_symbol_without_a_type(t):
     t.refused(t.cc_link("p", main, "libnt.so"), "NPKLD-REL-005", "nt")
 
 
+# --- names of another program ---------------------------------------------------
+
+OTHER = """
+    int d = 5; __thread int tls = 3;
+    int f(int x) { return x + d; }
+    __attribute__((weak)) int w(int x) { return 2 * x; }
+    __attribute__((visibility("hidden"))) int h(int x) { return 3 * x; }
+    static __attribute__((used)) int l(int x) { return 5 * x; }
+    extern char _end[], __bss_start[]; char room[100];
+    void begin(void) { f(1); w(2); h(3); d = _end - __bss_start; }"""
+USER = """
+    extern int d; int f(int), w(int);
+    int start(void) { return f(1) + w(2) + d; }"""
+FAR_CODE = ("-O1", "-fno-pie", "-fno-asynchronous-unwind-tables")
+
+
+def other_program(t):
+    """A program at an address where no other one is, and an object that refers to what is in it."""
+    t.obj("other.c", OTHER, *FAR_CODE)
+    t.obj("user.c", USER, *FAR_CODE)
+    return t.ld("other", "other.o", "-Ttext=0x10000000", "-e", "begin")
+
+
+@case
+def add_on_calls_the_program_that_loads_it(t):
+    """--just-symbols: a flat image that a program maps into itself has the addresses of the program's names."""
+    t.obj("host.c", """
+        #include <fcntl.h>
+        #include <stdio.h>
+        #include <sys/mman.h>
+        int level = 5;
+        int twice(int x) { return 2 * x; }
+        int main(void) {
+            int fd = open("add_on", O_RDONLY);
+            int (*start)(int) = mmap((void *)0x20000000, 4096, PROT_READ | PROT_EXEC,
+                                     MAP_PRIVATE | MAP_FIXED_NOREPLACE, fd, 0);
+            printf("%d\\n", start(20)); return 0; }""", "-O1", "-fno-pie")
+    t.link("host", "host.o", "-no-pie")
+    t.obj("add_on.c", "extern int level; int twice(int); int start(int x) { return twice(x) + level; }", *FAR_CODE,
+          "-fcf-protection=none")
+    t.ld("add_on", "add_on.o", "--just-symbols=host", "--oformat=binary", "-Ttext=0x20000000", "-e", "start")
+    t.prints("host", "45")
+
+
+@case
+def borrowed_names_are_absolute(t):
+    """The names have their addresses in the other program, and nothing else of it is in the output."""
+    other = t.elf(other_program(t))
+    for args in (["user.o", "--just-symbols=other"], ["--just-symbols", "other", "user.o"]):
+        elf = t.elf(t.ld("p", *args, "-e", "start"))
+        for name in "dfw":
+            got = elf.sym(name)
+            expect((got["value"], got["shndx"]), (other.sym(name)["value"], SHN_ABS), f"{name} with {args}")
+        expect([ph for ph in elf.segments(PT_LOAD) if ph["p_vaddr"] >= 0x8000000], [], "loads of the other program")
+        expect_not_in(".dynamic", elf.section_names(), "sections")
+        if t.linker != "lld":  # which lists these as well
+            expect_not_in("l", elf.sym_names(), "names")
+            expect_not_in("tls", elf.sym_names(), "names")
+
+
+@case(differs={"lld": "doesn't find them in a program that it has linked itself"})
+def hidden_names_can_be_borrowed(t):
+    """A name that is hidden is one for all of the other program, though some linkers make a local symbol of it."""
+    other = t.elf(other_program(t))
+    t.obj("user.c", "int h(int); int start(void) { return h(1); }", *FAR_CODE)
+    expect(t.elf(t.ld("p", "user.o", "--just-symbols=other", "-e", "start")).sym("h")["value"],
+           other.sym("h")["value"], "the address of h")
+
+
+@case(differs={"lld": "takes every -R for a run path"})
+def two_meanings_of_one_option(t):
+    """-R names a program whose names count if it is a file, and otherwise a directory for the loader."""
+    other = t.elf(other_program(t))
+    elf = t.elf(t.ld("p", "user.o", "-R", "other", "-e", "start"))
+    expect(elf.sym("f")["value"], other.sym("f")["value"], "the address of f")
+    t.obj("lib.c", "int g;")
+    (t.dir / "libs").mkdir()
+    for path in ("libs", "/nowhere"):
+        elf = t.elf(t.ld("lib.so", "-shared", "lib.o", "-R", path))
+        expect(elf.dynamic_strings(DT_RUNPATH), [path], "the run path")
+
+
+@case(differs={"lld": "calls these duplicate definitions", "bfd": "prefers the other program's if it stands in front"})
+def own_definition_beats_a_borrowed_name(t):
+    """What the link defines itself counts, wherever it stands. Of two other programs the first one counts."""
+    other = t.elf(other_program(t))
+    t.obj("mine.c", "int f(int x) { return x; }", *FAR_CODE)
+    borrow = "--just-symbols=other"
+    for args in (["user.o", "mine.o", borrow], [borrow, "user.o", "mine.o"], ["user.o", borrow, "mine.o"]):
+        elf = t.elf(t.ld("p", *args, "-e", "start"))
+        expect((elf.home("f"), elf.sym("w")["value"]), (".text", other.sym("w")["value"]), f"f and w with {args}")
+    t.ld("third", "other.o", "-Ttext=0x30000000", "-e", "begin")
+    elf = t.elf(t.ld("p", "user.o", borrow, "--just-symbols=third", "-e", "start"))
+    expect(elf.sym("f")["value"], other.sym("f")["value"], "the address of f")
+
+
+@case(differs={"lld": "takes the other program's"})
+def linkers_names_are_never_borrowed(t):
+    """_end and its like are those of the output, though the other program has them too."""
+    other = t.elf(other_program(t))
+    t.obj("user.c", "extern char _end[], __bss_start[]; char own[64]; long start(void) { return _end - __bss_start; }",
+          *FAR_CODE)
+    elf = t.elf(t.ld("p", "user.o", "--just-symbols=other", "-e", "start"))
+    expect(elf.sym("_end")["value"] - elf.sym("__bss_start")["value"], 64, "the size of .bss")
+    expect(elf.sym("_end")["value"] < other.sym("_end")["value"], True, "_end is the output's")
+
+
+@case
+def scripts_and_borrowed_names(t):
+    """PROVIDE gives way to a borrowed name. An assignment and --defsym don't."""
+    other = t.elf(other_program(t))
+    layout = "SECTIONS { . = 0x500000; .text : { *(.text*) } .data : { *(.data*) } %s }"
+    t.file("provide.ld", layout % "PROVIDE(f = 0x1234); PROVIDE(nobody = 5);")
+    t.file("assign.ld", layout % "f = 0x5678;")
+    value = lambda *args: t.elf(t.ld("p", "user.o", "--just-symbols=other", "-e", "start", *args)).sym("f")["value"]
+    expect(value("-T", "provide.ld"), other.sym("f")["value"], "f with PROVIDE")
+    expect(value("-T", "assign.ld"), 0x5678, "f with an assignment")
+    expect(value("--defsym=f=0x9abc"), 0x9abc, "f with --defsym")
+
+
+@case(differs={"lld": "lists all names of the other program", "bfd": "crashes"})
+def object_lists_what_it_borrows(t):
+    """With -r, only those names of the other program are in the object that it refers to."""
+    other = t.elf(other_program(t))
+    t.obj("user.c", "int f(int); int start(void) { return f(1); }", *FAR_CODE)
+    elf = t.elf(t.ld("o.o", "-r", "user.o", "--just-symbols=other"))
+    expect(elf.sym("f")["value"], other.sym("f")["value"], "the address of f")
+    expect([n for n in elf.sym_names() if n in ("w", "h", "d", "begin", "_end")], [], "other names")
+    t.ld("p", "o.o", "-e", "start")
+    expect(t.elf("p").sym("f")["value"], other.sym("f")["value"], "the address of f in a program")
+
+
+@case(differs={"lld": "takes the names of any file", "bfd": "finds no names in a stripped program, and says nothing"})
+def only_programs_lend_names(t):
+    """--just-symbols needs a program that is linked, at a fixed address, and that still has its names."""
+    other_program(t)
+    t.ld("lib.so", "-shared", t.obj("lib.c", "int f(int x) { return x; }", "-fPIC"))
+    t.must(["strip", "other", "-o", "bare"])
+    for name, code in (("user.o", "ELF-002"), ("lib.so", "ELF-002"), ("bare", "ELF-008"), ("nowhere", "CLI-004")):
+        t.refused(t.ld_try("user.o", "--just-symbols=" + name, "-e", "start", "-o", "p"), "NPKLD-" + code, name)
+    t.refused(t.ld_try("--just-symbols=other", "-o", "p"), "NPKLD-CLI-006")
+    t.refused(t.ld_try("user.o", "other", "-e", "start", "-o", "p"), "NPKLD-ELF-002", "-R FILE")
+
+
 # --- visibility -----------------------------------------------------------------
 
 @case
@@ -563,6 +708,21 @@ def start_stop_names_mark_a_section(t):
     expect(t.run(t.link("p", a, b)).rc, 7, "exit code")
     keep = ["-Wl,-z,nostart-stop-gc"] if t.linker == "lld" else []  # the default of the others
     expect(t.run(t.link("q", a, b, "-Wl,--gc-sections", *keep)).rc, 7, "exit code")
+
+
+@case(differs={"bfd": "exports hidden ones too, and never lets another definition replace them"})
+def visibility_of_start_and_stop_names(t):
+    """-z start-stop-visibility says whether a library exports __start_NAME, and whether others may replace it."""
+    t.obj("a.c", """
+        __attribute__((section("nums"), used)) static int one = 1;
+        extern int __start_nums[]; int *first(void) { return __start_nums; }""", "-fPIC")
+    for how, vis in (("default", STV_DEFAULT), ("protected", STV_PROTECTED), ("hidden", None), ("internal", None)):
+        elf = t.elf(t.ld("p.so", "-shared", "a.o", "-z", "start-stop-visibility=" + how))
+        got = [s["vis"] for s in elf.symbols(SHT_DYNSYM) if s["name"] == "__start_nums"]
+        expect(got, [] if vis is None else [vis], f"the exported name with {how}")
+        expect(len(elf.relocs(".rela.dyn")), 1 if how == "default" else 0, f"relocations with {how}")
+    t.refused(t.ld_try("-shared", "a.o", "-z", "start-stop-visibility=no", "-o", "p.so"), "NPKLD-CLI-002",
+              "start-stop-visibility=no")
 
 
 @case(differs={"bfd": "keeps the sections for weak references all the same"})

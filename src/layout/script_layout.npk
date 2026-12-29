@@ -879,11 +879,12 @@ func:check_overlaps = bool(Session->:s, bool:load) never fails {
 // have its reasons.
 func:warn_write_and_execute = NIL(Session->:s) never fails {
     uint32:both = PF_W | PF_X;
+    DiagSeverity:how_bad = is (s.opts.error_rwx) : DiagSeverity.Error : DiagSeverity.Warning;
     for (int64:i in 0i64...s.phdrs.count) {
         Phdr:ph = s.phdrs[i];
         if (ph.p_type != PT_LOAD || (ph.p_flags & both) != both) { continue; }
         string:what = string_concat("the load at ", raw hex_text(ph.p_vaddr));
-        discard(raw diag_record_as(s, LAY_RWX, DiagSeverity.Warning, what, raw no_place()));
+        discard(raw diag_record_as(s, LAY_RWX, how_bad, what, raw no_place()));
     }
     pass NIL;
 };

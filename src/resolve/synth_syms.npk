@@ -46,6 +46,13 @@ pub func:is_missing = bool(Session->:s, SymId:sid) never fails {
     pass g.def == DefKind.SharedDef && (g.refs.bits & (REF_STRONG_OBJ | REF_WEAK_OBJ)) != 0u8;
 };
 
+// The same for a name that no linker script has a say in. What another program has under it,
+// for --just-symbols, is about that program.
+func:is_own_missing = bool(Session->:s, SymId:sid) never fails {
+    if (sid.i <= 0i64) { pass false; }
+    pass raw is_missing(s, sid) || raw is_borrowed(s, sid);
+};
+
 func:make_symbol = NIL(Session->:s, SymId:sid, uint8:visibility) never fails {
     Symbol->:g = @s.symbols[sid.i - 1i64];
     drop forget_definition(g);
@@ -60,7 +67,7 @@ func:make_symbol = NIL(Session->:s, SymId:sid, uint8:visibility) never fails {
 
 func:make_named = NIL(Session->:s, string:name, uint8:visibility) never fails {
     SymId:sid = raw sym_find(s, raw intern_str(s, name));
-    if (raw is_missing(s, sid)) { drop make_symbol(s, sid, visibility); }
+    if (raw is_own_missing(s, sid)) { drop make_symbol(s, sid, visibility); }
     pass NIL;
 };
 
@@ -90,12 +97,12 @@ func:make_start_stop = NIL(Session->:s) never fails {
     int64:n = s.symbols.len;
     for (int64:i in 0i64...n) {
         SymId:sid = SymId{ i: i + 1i64 };
-        if (!(raw is_missing(s, sid))) { continue; }
+        if (!(raw is_own_missing(s, sid))) { continue; }
         StrId:section = raw start_stop_section(s, s.symbols[i].name);
         if (section.i <= 0i64) { continue; }
         if (is_section.count == 0i64) { drop note_sections(s, @is_section); }
         if (section.i >= is_section.count) { continue; } // no section's name
-        if (is_section[section.i]) { drop make_symbol(s, sid, STV_PROTECTED); }
+        if (is_section[section.i]) { drop make_symbol(s, sid, s.opts.start_stop_vis); }
     }
     pass NIL;
 };
@@ -113,7 +120,7 @@ pub func:forget_start_stop = NIL(Session->:s) never fails {
         drop forget_definition(g);
         g.is_synth = false;
         g.is_exported = false;
-        if (g.visibility == STV_PROTECTED) { g.visibility = STV_DEFAULT; } // from make_start_stop
+        if (g.visibility == s.opts.start_stop_vis) { g.visibility = STV_DEFAULT; } // from make_start_stop
         g.preemptible = g.visibility == STV_DEFAULT && (raw has_loader(s));
     }
     pass NIL;
@@ -129,7 +136,7 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
         // Every linker names this one, needed or not.
         SymId:sid = raw sym_get_or_create(s, raw intern_str(s, "_DYNAMIC"));
         DefKind:def = s.symbols[sid.i - 1i64].def;
-        if (def == DefKind.None || def == DefKind.SharedDef) { drop make_symbol(s, sid, STV_HIDDEN); }
+        if (def == DefKind.None || def == DefKind.SharedDef || raw is_borrowed(s, sid)) { drop make_symbol(s, sid, STV_HIDDEN); }
     }
     drop make_named(s, "__preinit_array_start", STV_HIDDEN);
     drop make_named(s, "__preinit_array_end", STV_HIDDEN);
@@ -178,6 +185,7 @@ pub func:register_synth_symbols = NIL(Session->:s) never fails {
 func:forgive_reference = NIL(Session->:s, string:name) never fails {
     SymId:sid = raw sym_find(s, raw intern_str(s, name));
     if (sid.i <= 0i64) { pass NIL; }
+    if (raw is_borrowed(s, sid)) { drop forget_definition(@s.symbols[sid.i - 1i64]); }
     if (s.symbols[sid.i - 1i64].def == DefKind.None) {
         s.symbols[sid.i - 1i64].refs = RefFlags{ bits: REF_WEAK_OBJ };
     }

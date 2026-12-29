@@ -41,6 +41,32 @@ pub func:path_join = string(string:dir, string:rel) never fails {
     pass string_concat(dir, string_concat("/", rel));
 };
 
+// --- lists of files, with colons between them, as loaders read them ----------
+
+func:list_has = bool(string:files, string:file) never fails {
+    int64:start = 0i64;
+    for (int64:i in 0i64...(files.len + 1i64)) {
+        if (i < files.len && files.ptr[i] != 58u8) { continue; }
+        if (raw str_eq(raw str_slice_safe(files, start, i), file)) { pass true; }
+        start = i + 1i64;
+    }
+    pass false;
+};
+
+// The list `files`, and behind it what only `more` has.
+pub func:join_file_lists = string(string:files, string:more) never fails {
+    if (files.len == 0i64) { pass raw str_copy(more); }
+    string:all = raw str_copy(files);
+    int64:start = 0i64;
+    for (int64:i in 0i64...(more.len + 1i64)) {
+        if (i < more.len && more.ptr[i] != 58u8) { continue; }
+        string:file = raw str_slice_safe(more, start, i);
+        if (i > start && !(raw list_has(all, file))) { all = string_concat(all, string_concat(":", file)); }
+        start = i + 1i64;
+    }
+    pass all;
+};
+
 // --- what is there -----------------------------------------------------------
 
 fixed int64:MAY_WRITE = 2i64;
@@ -80,6 +106,12 @@ func:path_kind = int64(string:path) never fails {
 pub func:path_is_special = bool(string:path) never fails {
     int64:kind = raw path_kind(path);
     pass kind > 0i64 && kind != A_FILE && kind != A_DIRECTORY;
+};
+
+// True for anything that can be read as a file: it's there and isn't a directory.
+pub func:path_is_file = bool(string:path) never fails {
+    int64:kind = raw path_kind(path);
+    pass kind > 0i64 && kind != A_DIRECTORY;
 };
 
 // Why a file wasn't read, to put behind its name in a message. `no_room` tells that there

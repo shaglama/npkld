@@ -213,14 +213,14 @@ def test_at03(td: Path):
         "NPKLD-CLI-002": [
             ["--unknown-flag", "a.o"], ["-Z", "a.o"], ["-z", "bogus-z", "a.o"], ["-z", "cet-report", "a.o"],
             ["-z", "cet-report=maybe", "a.o"], ["--hash-style=fast", "a.o"], ["--sort-section=size", "a.o"],
-            ["--build-id=bogus", "a.o"],
+            ["--build-id=bogus", "a.o"], ["-shared", "-fPIC", "a.o"], ["-z", "start-stop-visibility=no", "a.o"],
         ],
         "NPKLD-CLI-003": [
             ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["-z", "notext", "a.o"], ["--oformat=srec", "a.o"],
             ["--pack-dyn-relocs=android", "a.o"], ["--build-id=uuid", "a.o"],
         ],
         "NPKLD-CLI-006": [[], ["-static"]],
-        "NPKLD-CLI-007": [["-shared", "-pie", "a.o"], ["-r", "-shared", "a.o"]],
+        "NPKLD-CLI-007": [["-shared", "-pie", "a.o"], ["-r", "-shared", "a.o"], ["-F", "libx.so", "a.o"]],
     }
     source = td / "a.s"
     source.write_text(".globl _start\n_start: ret\n.section .note.GNU-stack,\"\",@progbits\n")

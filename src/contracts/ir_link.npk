@@ -20,11 +20,13 @@ pub enum:InputFileKind = {
 pub struct:InputFile = {
     FileId:id;
     InputFileKind:kind;
-    bool:is_data;        // of the kind ObjFile, but it's just any file, for -b binary
+    bool:is_data;        // of the kind ObjFile, but no compiler made it: -b binary, or names_only
+    bool:names_only;     // the names of another program, for --just-symbols
     StrId:path;          // path as written or resolved
     StrId:given;         // how a linker script names it or its archive, if one does, or NO_STR
     StrId:member;        // archive member name, or NO_STR
     StrId:soname;        // DT_SONAME or derived needed name for SharedFile
+    StrId:audit;         // DT_AUDIT of a SharedFile, or NO_STR
     int64:data_off;      // byte offset into Session.raw_bytes
     int64:data_len;
     int64:order;         // deterministic file order (doc 01 section 2.3)
@@ -46,6 +48,17 @@ pub struct:InputFile = {
     uint64:relro_hi;
     int64:first_need;    // the libraries that a shared library needs, in Session.lib_needs
     int64:need_count;
+};
+
+pub func:no_input_file = InputFile() pure never fails {
+    pass InputFile{
+        id: NO_FILE, kind: InputFileKind.ObjFile, is_data: false, names_only: false, path: NO_STR, given: NO_STR,
+        member: NO_STR, soname: NO_STR, audit: NO_STR, data_off: 0i64, data_len: 0i64, order: 0i64, pos: 0i64,
+        first_sec: 0i64, sec_count: 0i64, first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64,
+        as_needed: false, needed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
+        split_stack: false, no_split_stack: false, archive: 0i64 - 1i64, relro_lo: 0u64, relro_hi: 0u64,
+        first_need: 0i64, need_count: 0i64
+    };
 };
 
 // Where the bytes of a section come from.
@@ -111,6 +124,14 @@ pub struct:InputSym = {
     uint64:value;
     uint64:size;
     SymId:global_sym;    // resolved global Symbol handle for non-local symbols, or NO_SYM
+};
+
+// What the first entry of every symbol table is.
+pub func:no_input_sym = InputSym() pure never fails {
+    pass InputSym{
+        name: NO_STR, version: NO_STR, ver_default: true, bind: STB_LOCAL, typ: STT_NOTYPE, vis: STV_DEFAULT,
+        shndx: SHN_UNDEF, sec: NO_SEC, value: 0u64, size: 0u64, global_sym: NO_SYM
+    };
 };
 
 // One piece of a mergeable section (doc 01 section 1.3). There may be millions,

@@ -5,6 +5,7 @@ mod:session;
 
 use "./handles.npk".*;
 use "./elf64_spec.npk".*;
+use "./elf_raw.npk".*;
 use "./diag_catalog.npk".*;
 use "./ir_link.npk".*;
 use "../io/region.npk".*;
@@ -73,6 +74,7 @@ pub enum:InputArgKind = {
     ArgPath;             // literal path to .o/.a/.so/script
     ArgLib;              // -l<name>
     ArgLibFile;          // -l:<filename>
+    ArgNames;            // --just-symbols: a linked program, for its names only
 };
 
 // One positional input on the CLI with the stateful flags active at that point.
@@ -137,9 +139,18 @@ pub struct:WrapName = {
     StrId:original;
 };
 
-// Which references of a shared library to itself can't be redirected.
+// Which references of a shared library to itself can't be redirected. The ones in the middle
+// are those to functions, to what isn't weak, and to functions that aren't weak.
 #[derive(Copy)]
-pub enum:Symbolic = { SymbolicNone; SymbolicFunctions; SymbolicAll; };
+pub enum:Symbolic = { SymbolicNone; SymbolicFunctions; SymbolicStrong; SymbolicStrongFunctions; SymbolicAll; };
+
+// A text of .dynamic that an option gives, for the loader: --filter, --audit and the like.
+#[derive(Copy)]
+pub struct:LoaderText = {
+    uint64:tag;
+    StrId:text;
+    uint32:off;          // in .dynstr
+};
 
 // Which loads have pages of the file to themselves. Otherwise a page in which one ends and
 // the next begins is mapped for both.
@@ -187,6 +198,7 @@ pub struct:Options = {
     bool:cref;                  // --cref
     string:dep_file;            // --dependency-file
     List<ScriptArg>:scripts;    // -T <script>; it may be given several times
+    List<ScriptArg>:default_script; // --default-script, of which there is one at most
     List<string>:version_scripts; // --version-script=<file>
     List<string>:dynamic_lists;   // --dynamic-list=<file>
     List<string>:export_lists;    // --export-dynamic-symbol-list=<file>
@@ -207,11 +219,13 @@ pub struct:Options = {
     bool:print_gc;              // --print-gc-sections
     bool:demangle;              // --demangle: show symbols as C++ has them
     bool:start_stop_gc;         // -z start-stop-gc
+    uint8:start_stop_vis;       // -z start-stop-visibility: STV_*, for __start_x and __stop_x
     bool:eh_frame_hdr;          // --eh-frame-hdr
     bool:hash_gnu;              // --hash-style: which tables the loader finds symbols with
     bool:hash_sysv;
     bool:pack_relative;         // -z pack-relative-relocs, --pack-dyn-relocs=relr
     bool:relr_version;          // and glibc has to be one that knows .relr.dyn
+    bool:fill_places;           // --[no-]apply-dynamic-relocs: what the loader overwrites holds a value before
     bool:relro;                 // -z relro (default true) / -z norelro
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
@@ -228,15 +242,18 @@ pub struct:Options = {
     bool:z_nocopyreloc;         // -z nocopyreloc
     uint64:dt_flags;            // -z origin
     uint64:dt_flags_1;          // -z nodelete, initfirst, interpose and others
+    uint64:dt_gnu_flags_1;      // -z unique
+    List<LoaderText>:loader_texts; // --filter, --auxiliary, --audit, --depaudit, in the order of .dynamic
     bool:no_relax;              // --no-relax
     UndefCheck:undefined;       // --unresolved-symbols, --no-undefined, -z defs, -z undefs
     UndefCheck:shlib_undefined; // --unresolved-symbols, --[no-]allow-shlib-undefined
     bool:warn_undefined;        // --warn-unresolved-symbols
     bool:check_version_names;   // --no-undefined-version
-    Symbolic:bsymbolic;         // -Bsymbolic, -Bsymbolic-functions
+    Symbolic:bsymbolic;         // -Bsymbolic, -Bsymbolic-functions and others
     bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
     bool:warn_backrefs;         // --warn-backrefs
+    List<string>:backrefs_known; // --warn-backrefs-exclude=<pattern>
     bool:warn_dup_archive;      // --warn-archive-duplicates
     bool:fatal_warnings;        // --fatal-warnings
     bool:no_warnings;           // -w
@@ -258,7 +275,9 @@ pub struct:Options = {
     bool:omagic;                // -N: and all of them are writable and executable
     bool:check_sections;        // --[no-]check-sections
     bool:warn_rwx;              // --[no-]warn-rwx-segments
+    bool:error_rwx;             // --[no-]error-rwx-segments, if there is a warning at all
     bool:warn_execstack;        // --[no-]warn-execstack
+    bool:error_execstack;       // --[no-]error-execstack, the same
     List<string>:lib_paths;     // -L
     List<string>:rpaths;        // -rpath
     List<StrId>:undef_syms;     // -u / --undefined
@@ -469,6 +488,7 @@ pub func:options_default = Options() never fails {
         cref: false,
         dep_file: "",
         scripts: raw list_init::<ScriptArg>(2i64),
+        default_script: raw list_init::<ScriptArg>(1i64),
         version_scripts: raw list_init::<string>(2i64),
         dynamic_lists: raw list_init::<string>(2i64),
         export_lists: raw list_init::<string>(2i64),
@@ -489,11 +509,13 @@ pub func:options_default = Options() never fails {
         print_gc: false,
         demangle: true,
         start_stop_gc: false,
+        start_stop_vis: STV_PROTECTED,
         eh_frame_hdr: false,
         hash_gnu: true,
         hash_sysv: false,
         pack_relative: false,
         relr_version: false,
+        fill_places: true,
         relro: true,
         bind_now: true,
         execstack: false,
@@ -510,6 +532,8 @@ pub func:options_default = Options() never fails {
         z_nocopyreloc: false,
         dt_flags: 0u64,
         dt_flags_1: 0u64,
+        dt_gnu_flags_1: 0u64,
+        loader_texts: raw list_init::<LoaderText>(0i64),
         no_relax: false,
         undefined: UndefCheck.UndefByMode,
         shlib_undefined: UndefCheck.UndefByMode,
@@ -519,6 +543,7 @@ pub func:options_default = Options() never fails {
         gnu_unique: true,
         disable_new_dtags: false,
         warn_backrefs: false,
+        backrefs_known: raw list_init::<string>(0i64),
         warn_dup_archive: false,
         fatal_warnings: false,
         no_warnings: false,
@@ -540,7 +565,9 @@ pub func:options_default = Options() never fails {
         omagic: false,
         check_sections: true,
         warn_rwx: true,
+        error_rwx: false,
         warn_execstack: true,
+        error_execstack: false,
         lib_paths: raw list_init::<string>(8i64),
         rpaths: raw list_init::<string>(4i64),
         undef_syms: raw list_init::<StrId>(4i64),

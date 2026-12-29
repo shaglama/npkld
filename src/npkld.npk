@@ -79,22 +79,39 @@ func:take_script_format = bool(Session->:s) never fails {
     pass true;
 };
 
-// Read the scripts that -T names, which may be in a -L directory. They count as one.
+// Read one of the scripts that options name, which may be in a -L directory.
+func:read_layout_script = bool(Session->:s, int64:i) never fails {
+    string:name = raw str_copy(raw str_text(s, s.opts.scripts[i].name));
+    string:path = raw resolve_script_file(s, "", name, true);
+    if (path.len == 0i64) { path = move(name); }
+    string:text = "";
+    if (!(raw read_option_file(s, path, @text))) { pass false; }
+    s.script.reading = i;
+    discard(raw is_data_now(s, s.opts.scripts[i].like));
+    bool:ok = raw parse_layout_script(s, path, text);
+    s.script.reading = 0i64 - 1i64;
+    if (ok) { drop pass_on_format(s, i); }
+    pass ok;
+};
+
+// The script of --default-script counts unless one of -T takes its place. One with INSERT
+// doesn't, as it only adds to another.
+func:needs_default_script = bool(Session->:s) never fails {
+    if (s.opts.default_script.count == 0i64) { pass false; }
+    pass s.opts.scripts.count == 0i64 || (s.script.inserts.count > 0i64 && !s.script.has_sections);
+};
+
+// Read all of them. They count as one.
 func:read_layout_scripts = bool(Session->:s) never fails {
     List<int64>:starts = raw list_init::<int64>(4i64);
     for (int64:i in 0i64...s.opts.scripts.count) {
         drop list_push(@starts, s.script.stmts.count);
-        string:name = raw str_copy(raw str_text(s, s.opts.scripts[i].name));
-        string:path = raw resolve_script_file(s, "", name, true);
-        if (path.len == 0i64) { path = move(name); }
-        string:text = "";
-        if (!(raw read_option_file(s, path, @text))) { pass false; }
-        s.script.reading = i;
-        discard(raw is_data_now(s, s.opts.scripts[i].like));
-        bool:ok = raw parse_layout_script(s, path, text);
-        s.script.reading = 0i64 - 1i64;
-        if (!ok) { pass false; }
-        drop pass_on_format(s, i);
+        if (!(raw read_layout_script(s, i))) { pass false; }
+    }
+    if (raw needs_default_script(s)) {
+        drop list_push(@starts, s.script.stmts.count);
+        drop list_push(@s.opts.scripts, s.opts.default_script[0i64]);
+        if (!(raw read_layout_script(s, s.opts.scripts.count - 1i64))) { pass false; }
     }
     drop list_push(@starts, s.script.stmts.count);
     if (!(raw place_defsyms(s, @starts))) { pass false; }
@@ -115,7 +132,7 @@ func:read_name_lists = bool(Session->:s, List<string>->:files) never fails {
     pass true;
 };
 
-// Read the -T scripts, the version scripts, and the lists of names to export.
+// Read the layout scripts, the version scripts, and the lists of names to export.
 func:read_option_files = bool(Session->:s) never fails {
     if (!(raw read_layout_scripts(s))) { pass false; }
     for (int64:i in 0i64...s.opts.version_scripts.count) {
@@ -139,6 +156,7 @@ func:load_input = bool(Session->:s, InputArg:ia) never fails {
     s.input_in_lib = ia.in_lib;
     s.input_given = ia.given;
     bool:is_data = raw is_data_now(s, ia);
+    if (ia.kind == InputArgKind.ArgNames) { pass raw load_names(s, path); }
     bool:is_library = ia.kind != InputArgKind.ArgPath;
     if (is_library) {
         string:found = raw resolve_library(s, path, ia.kind == InputArgKind.ArgLibFile, ia.bstatic);

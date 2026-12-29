@@ -16,6 +16,18 @@ use "../io/paths.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/reloc_view.npk".*;
 
+// Whether --warn-backrefs-exclude names an archive, or an object between --start-lib and
+// --end-lib: by the path, or by "path(member)".
+func:is_known_backref = bool(Session->:s, InputFile:owner) never fails {
+    string:path = raw str_text(s, owner.path);
+    string:member = string_concat(path, string_concat("(", string_concat(raw str_text(s, owner.member), ")")));
+    for (int64:i in 0i64...s.opts.backrefs_known.count) {
+        string:pattern = string_from_bytes(s.opts.backrefs_known[i].ptr, s.opts.backrefs_known[i].len);
+        if (raw glob_match(pattern, path) || raw glob_match(pattern, member)) { pass true; }
+    }
+    pass false;
+};
+
 // --warn-backrefs: name every symbol that came from an archive although no
 // mention of that archive follows the reference. GNU ld wouldn't find it (doc 01
 // section 2.2). It would go through the same archive or group again by itself.
@@ -30,6 +42,7 @@ pub func:check_archive_backrefs = NIL(Session->:s) never fails {
         int64:last_pos = s.archives[owner.archive].last_pos;
         if (last_pos >= user.pos) { continue; }
         if (user.archive >= 0i64) { if (s.archives[user.archive].last_pos == last_pos) { continue; } }
+        if (raw is_known_backref(s, owner)) { continue; }
         DiagId:id = raw diag_record(s, SYM_BACKREF, raw str_text(s, g.name),
                                     raw definition_place(s, g.first_ref_file, NO_SEC, 0u64, g.name));
         drop diag_add_related(s, id, "defined in earlier archive",
@@ -142,6 +155,20 @@ func:check_version_names = NIL(Session->:s, List<RuleName>->:names) never fails 
     pass NIL;
 };
 
+// Whether -Bsymbolic or one like it binds the library's own references to a symbol.
+func:is_bound = bool(Session->:s, Symbol->:g) never fails {
+    bool:is_function = g.def_type == STT_FUNC || g.def_type == STT_GNU_IFUNC;
+    bool:is_strong = g.def != DefKind.WeakDef;
+    pick (s.opts.bsymbolic) {
+        (Symbolic.SymbolicFunctions)       { pass is_function; },
+        (Symbolic.SymbolicStrong)          { pass is_strong; },
+        (Symbolic.SymbolicStrongFunctions) { pass is_function && is_strong; },
+        (Symbolic.SymbolicAll)             { pass true; },
+        (*)                                { }
+    }
+    pass false;
+};
+
 // Decide for every symbol whether the output exports it, in which version, and
 // whether the loader may bind it to another module's definition.
 pub func:compute_symbol_exports = NIL(Session->:s) never fails {
@@ -174,9 +201,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
         s.symbols[i].ver_node = node;
         s.symbols[i].is_exported = true;
         // In a shared library -Bsymbolic and a dynamic list bind what they don't name.
-        bool:bound = s.opts.bsymbolic == Symbolic.SymbolicAll || s.opts.dynamic_lists.count > 0i64 ||
-                     (s.opts.bsymbolic == Symbolic.SymbolicFunctions &&
-                      (g.def_type == STT_FUNC || g.def_type == STT_GNU_IFUNC));
+        bool:bound = s.opts.dynamic_lists.count > 0i64 || raw is_bound(s, @g);
         s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);
         // Libraries are relocated before the program, and can't have its resolvers called
         // yet. They get the stub of such a function (doc 02 section 3).

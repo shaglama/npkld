@@ -220,6 +220,22 @@ def words_at_odd_addresses_cannot_be_packed(t):
     expect(moved_words(elf), ([], [0x5001, 0x5009, 0x5011]), "places")
 
 
+# --- the places themselves ---------------------------------------------------
+
+@case(differs={"bfd": "has no such options"})
+def places_that_the_loader_fills(t):
+    """--no-apply-dynamic-relocs leaves zeros there, except for the words that .relr.dyn only moves."""
+    a = t.obj("a.c", POINTERS, "-fPIC", "-O1")
+    for filled, *args in ((True, "--apply-dynamic-relocs"), (False, "--no-apply-dynamic-relocs"),
+                          (False, "--no-apply-dynamic-relocs", "-z", "pack-relative-relocs")):
+        elf = t.elf(t.link("p", a, "-pie", *("-Wl," + arg for arg in args)))
+        word = lambda place: struct.unpack_from("<Q", elf.data, elf.vaddr_to_foff(place))[0]
+        relr, rela = moved_words(elf)
+        expect({word(place) != 0 for place in relr}, {True} if relr else set(), f"packed words are filled with {args}")
+        expect({word(place) != 0 for place in rela}, {filled}, f"other words are filled with {args}")
+        t.prints("p", "35 5 5 5 1")
+
+
 # --- names -------------------------------------------------------------------
 
 def sysv_hash(name):

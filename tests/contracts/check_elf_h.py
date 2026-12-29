@@ -25,8 +25,8 @@ SKIP = {
     "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SEC_LARGE_COMMON", "SHT_GNU_SFRAME", "FDO_NAME",
     "SHT_LLVM_LINKER_OPTIONS", "SHT_LLVM_ADDRSIG", "SHT_LLVM_DEPENDENT_LIBRARIES", "SHT_LLVM_CALL_GRAPH_PROFILE",
 }
-# Younger than glibc 2.43 (binutils and LLVM have them): compared if the header defines them.
-YOUNG = re.compile(r"R_X86_64_CODE_[456]_\w+")
+# Not in the header of glibc 2.43 (binutils has them): compared if the header defines them.
+YOUNG = re.compile(r"R_X86_64_CODE_[456]_\w+|DT_GNU_FLAGS_1|DF_GNU_1_UNIQUE")
 
 def parse_npk_val(raw: str) -> int:
     raw = raw.strip()

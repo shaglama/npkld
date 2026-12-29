@@ -20,7 +20,7 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 ## How options are written
 
 - One dash or two make no difference: `-soname X` is `--soname X`. The exception is what begins with an `o`, because `-oformat` means `-o format`; write `--oformat`.
-- A value follows a `=` or is the next argument. Behind a single letter it may also follow directly: `-lm`, `-L/opt/lib`.
+- A value follows a `=` or is the next argument. Behind a single letter it may also follow directly: `-lm`, `-L/opt/lib`. Only `-f` needs the blank, as `-fPIC` is an option of compilers.
 - Values in square brackets are optional and must follow a `=`: `--build-id=sha1`, but not `--build-id sha1`.
 - `@FILE` stands for the arguments in that file. Blanks separate them; quotes and backslashes work as in a shell. Files may name further files, up to 8 deep.
 - If an option is given twice, the last one counts. "Repeatable" marks those that add up instead.
@@ -94,6 +94,8 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `--sysroot=DIR` | Where the usual directories, and absolute names in linker scripts from there, are looked up. |
 | `-nostdlib` | Search only the directories given with `-L`. |
 | `-T FILE`, `--script=FILE` | Repeatable. Lay out the output as this [linker script](LINKER-SCRIPTS.md) says. The file may be in a `-L` directory. Several scripts count as one. |
+| `-dT FILE`, `--default-script=FILE` | The same, but only if no `-T` replaces the layout. What a script [adds with `INSERT`](LINKER-SCRIPTS.md#adding-to-the-usual-layout) goes into this one. |
+| `--just-symbols=FILE` | Repeatable. Take only the names of a program, with the addresses that they have there. See [names of another program](#names-of-another-program). `-R FILE` does the same if there is such a file. |
 | `-Bstatic`, `-dn`, `-non_shared` | From here on `-l` finds only archives, and a shared library is an error. |
 | `-Bdynamic`, `-dy`, `-call_shared` | Take that back. |
 | `--as-needed` | From here on a shared library is only recorded as needed if something refers to it. |
@@ -127,6 +129,18 @@ gcc -B$HOME/npkld main.o -Wl,-b,binary images/logo.png -Wl,-b,default
 ```
 
 `npkld -r -b binary -o logo.o images/logo.png` makes an object of the file, which any linker takes.
+
+### Names of another program
+
+Code can refer to functions and variables of a program that is linked already, if that one is always at the same address: the ROM of a board, a kernel, or a program that loads add-ons itself. `--just-symbols` takes the addresses from there, and nothing else. So the other program has to be in memory when they are used.
+
+```bash
+npkld -o add_on.bin add_on.o --just-symbols=host --oformat=binary -Ttext=0x20000000 -e start
+```
+
+- All global names of the program count, hidden ones too, but no local and no thread-local ones. The file needs its symbol table, so it mustn't be stripped. Objects, shared libraries and position-independent programs are refused (`NPKLD-ELF-002`), because their names have no fixed addresses.
+- What the link defines itself counts more, wherever it stands: in an object, in a script or with `--defsym`. So do the [names that npkld defines](#names-that-npkld-defines), such as `_end`. Definitions of shared libraries count less. Of two such programs, the first one counts.
+- In position-independent code, a jump by distance to such an address is an error (`NPKLD-REL-005`), since this output is moved and the other program isn't.
 
 ## Symbols
 
@@ -181,9 +195,13 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | Option | Effect |
 |---|---|
 | `-h NAME`, `--soname=NAME` | The name by which others need this library, `DT_SONAME`. |
-| `-R DIR`, `--rpath=DIR` | Repeatable. A directory in which the loader looks for libraries, `DT_RUNPATH`. |
+| `-R DIR`, `--rpath=DIR` | Repeatable. A directory in which the loader looks for libraries, `DT_RUNPATH`. If `-R` gets the name of a file, it means [`--just-symbols`](#names-of-another-program). |
 | `--disable-new-dtags` | Write `DT_RPATH` instead, which also counts for the libraries' own libraries. |
 | `--enable-new-dtags` | The default. |
+| `-F NAME`, `--filter=NAME` | Repeatable, and only with `-shared`. This library just says which names there are, and the loader takes them from the library `NAME`: `DT_FILTER`. |
+| `-f NAME`, `--auxiliary=NAME` | The same, but what `NAME` doesn't have, or all if it isn't there, comes from this library: `DT_AUXILIARY`. |
+| `--audit=NAME` | Repeatable. A library that watches what the loader does for this output: `DT_AUDIT`. |
+| `-P NAME`, `--depaudit=NAME` | Repeatable. The same for the libraries that this output needs: `DT_DEPAUDIT`. What they have in their own `DT_AUDIT` is added. |
 | `-E`, `--export-dynamic` | Export all symbols of a program, so that libraries it loads can use them. |
 | `--no-export-dynamic` | The default: export only what a library among the inputs refers to or defines as well. |
 | `--export-dynamic-symbol=PATTERN` | Repeatable. Export these symbols of a program. |
@@ -195,11 +213,14 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | `--exclude-libs=LIST` | Repeatable. Don't export what comes from these archives: names separated by `,` or `:`, or `ALL`. |
 | `-Bsymbolic` | A shared library uses its own definitions, even if the program has others. |
 | `-Bsymbolic-functions` | The same, but only for functions. |
+| `-Bsymbolic-non-weak`, `-Bsymbolic-non-weak-functions` | The same as these two, but not for weak definitions. |
 | `-Bno-symbolic` | The default. |
 | `--gnu-unique` | Keep `STB_GNU_UNIQUE` symbols, of which a process has only one. This is the default. |
 | `--no-gnu-unique` | Make them ordinary global symbols, so that the library can be unloaded. |
 | `--hash-style=STYLE` | The table by which the loader finds symbols: `gnu`, the default, `sysv` or `both`. |
 | `--pack-dyn-relocs=HOW` | `relr` packs relative relocations into `.relr.dyn`, usually to a tenth of the size or less. `none` is the default. See `-z pack-relative-relocs`. |
+| `--apply-dynamic-relocs` | Fill in what is known of the words that the loader is going to write, such as addresses before the program is moved. This is the default. |
+| `--no-apply-dynamic-relocs` | Leave them 0, so that the file compresses better. The loader doesn't read them, except for those in `.relr.dyn`, which are filled in all the same. |
 
 ### Version scripts
 
@@ -269,14 +290,19 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-w`, `--no-warnings` | Leave out warnings. |
 | `--warn-backrefs` | Warn if a linker that reads archives in order, such as GNU ld, would need another order or a group. |
 | `--no-warn-backrefs` | The default. |
+| `--warn-backrefs-exclude=PATTERN` | Repeatable. Don't warn about these: a pattern for the path of an archive, such as `*/libc.a`, or for path and member, such as `*/libc.a(*.o)`. |
 | `--warn-archive-duplicates` | Warn if a symbol that an archive member was linked for is also defined by another member. |
 | `--no-warn-archive-duplicates` | The default. |
 | `--check-sections` | The default: it's an error if sections overlap. |
 | `--no-check-sections` | Let a linker script lay sections over each other. |
 | `--warn-rwx-segments` | The default: warn if a linker script leads to a load that is both writable and executable. |
 | `--no-warn-rwx-segments` | Don't. |
-| `--warn-execstack` | The default: warn if an object asks for an executable stack. |
+| `--error-rwx-segments` | Make an error of this warning, if it isn't turned off. |
+| `--no-error-rwx-segments` | The default. |
+| `--warn-execstack`, `--warn-execstack-objects` | The default: warn if an object asks for an executable stack. |
 | `--no-warn-execstack` | Don't. |
+| `--error-execstack` | Make an error of this warning, if it isn't turned off. |
+| `--no-error-execstack` | The default. |
 
 ## Reports
 
@@ -321,6 +347,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z stack-size=SIZE` | The size of the main thread's stack, for loaders that look at it. |
 | `-z start-stop-gc` | Let `--gc-sections` take sections that are only reachable through `__start_NAME` and `__stop_NAME`. |
 | `-z nostart-stop-gc` | The default: a reference to these symbols keeps the sections called `NAME`. |
+| `-z start-stop-visibility=HOW` | What other modules see of the two symbols: with `protected`, the default, they can use those of a library. With `default` they can also replace them. With `hidden` or `internal` they see nothing. |
 | `-z max-page-size=SIZE` | Align loads for pages of this size, a power of two. The default is 4096, which is the least that Linux can load. |
 | `-z common-page-size=SIZE` | What `CONSTANT(COMMONPAGESIZE)` is in linker scripts, a power of two. The default is 4096. npkld itself aligns everything for `max-page-size`. |
 | `-z separate-code` | Start code on a page of the file of its own. Otherwise the page of the file where code ends and data begins is mapped for both, which makes a few constants executable, and the file smaller. |
@@ -337,6 +364,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z initfirst` | Set `DF_1_INITFIRST`: initialize this library before all others. |
 | `-z interpose` | Set `DF_1_INTERPOSE`: search this library right behind the program. |
 | `-z global` | Set `DF_1_GLOBAL`: later libraries see the symbols of this one. |
+| `-z unique` | Set `DF_GNU_1_UNIQUE`: a process has the library once, even if `dlmopen` asks for another copy. |
+| `-z nounique` | The default. |
 | `-z loadfltr` | Set `DF_1_LOADFLTR`. |
 | `-z nodump` | Set `DF_1_NODUMP`. |
 | `-z globalaudit` | Set `DF_1_GLOBAUDIT`. |
@@ -348,20 +377,24 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | Option | Why |
 |---|---|
 | `-O LEVEL` | There are no levels: mergeable sections are always merged. |
-| `-g`, `-EL`, `--no-icf-sections` | This is how npkld works anyway. |
+| `-g`, `-EL`, `-Qy`, `--no-icf-sections` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
 | `--plugin=FILE`, `--plugin-opt=TEXT`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
 | `--threads[=N]`, `--no-threads` | npkld uses one thread. |
 | `--color-diagnostics[=WHEN]`, `--no-color-diagnostics` | Messages have no colors. |
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
+| `--no-fortran-common` | An archive member isn't taken because it has a value for a common symbol. |
 | `--rosegment`, `--no-rosegment` | Constants and code always are in different loads. |
 | `--secure-plt` | The PLT is never writable. |
 | `--ld-generated-unwind-info`, `--no-ld-generated-unwind-info` | The PLT has no unwind information. |
 | `--no-gdb-index` | There is no `.gdb_index`. |
+| `--strip-discarded` | Sections that are left out have no symbols. |
+| `--discard-sframe` | `.sframe` sections are always left out. |
+| `--disable-linker-version` | npkld doesn't write its name into the output. |
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
 | `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-textrel`, `--no-warn-textrel`, `--warn-ifunc-textrel`, `--no-warn-ifunc-textrel` | There are no such warnings. Relocations in read-only sections are errors. |
-| `--stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files` | They are about the insides of other linkers. |
+| `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files` | They are about the insides of other linkers. |
 | `--icf=none` | Identical functions are never folded. |
 | `-z text`, `-z combreloc`, `-z nocombreloc` | Read-only sections are never relocated at run time, and `.rela.dyn` is always sorted. |
 | `-z lrodata-after-bss` | Large constants of the medium code model always stand behind all other data. |
@@ -373,9 +406,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do |
 |---|---|
-| `-dT FILE`, `--default-script=FILE` | Use a linker script unless there's another one. |
-| `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |
-| `--just-symbols=FILE` | Take only the addresses of another file. |
 | `--retain-symbols-file=FILE` | Keep only the symbols in a list. |
 | `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. |
 | `--icf=HOW` | Fold identical functions. |

@@ -97,8 +97,13 @@ func:name_fits = bool(Session->:s, Matcher->:m, int64:pat, StrId:name) never fai
     pass m.rest[pat] || (raw glob_match(pattern, text));
 };
 
-// The patterns that fit a section name, as an index in `fitting`. Those behind one
-// that takes the sections of every file never get any.
+// Whether a pattern takes every section with a name that fits.
+func:takes_all = bool(ScrPat->:p) never fails {
+    pass p.file.text.i <= 0i64 && p.excluded_count == 0i64 && p.needs_set == 0u64 && p.needs_clear == 0u64;
+};
+
+// The patterns that fit a section name, as an index in `fitting`. Those behind one that
+// takes every such section never get any.
 func:patterns_for = int64(Session->:s, Matcher->:m, StrId:name) never fails {
     if (name.i >= m.first.count) { pass 0i64 - 1i64; }
     if (m.first[name.i] >= 0i64) { pass m.first[name.i]; }
@@ -107,7 +112,7 @@ func:patterns_for = int64(Session->:s, Matcher->:m, StrId:name) never fails {
         if (s.script.out_secs[s.script.pats[i].out].off) { continue; }
         if (!(raw name_fits(s, m, i, name))) { continue; }
         drop list_push(@m.fitting, i);
-        if (s.script.pats[i].file.text.i <= 0i64 && s.script.pats[i].excluded_count == 0i64) { break; }
+        if (raw takes_all(@s.script.pats[i])) { break; }
     }
     drop list_push(@m.fitting, 0i64 - 1i64);
     m.first[name.i] = begun;
@@ -151,11 +156,12 @@ func:file_fits = bool(Session->:s, Matcher->:m, ScrGlob:g, FileId:file) never fa
 
 func:home_of = int64(Session->:s, Matcher->:m, int64:si) never fails {
     FileId:file = s.input_secs[si].file;
+    uint64:flags = s.input_secs[si].sh_flags;
     int64:at = raw patterns_for(s, m, s.input_secs[si].name);
     if (at < 0i64) { pass HOME_NONE; }
     while (m.fitting[at] >= 0i64) decreases m.fitting.count - at {
         ScrPat:p = s.script.pats[m.fitting[at]];
-        bool:fits = raw file_fits(s, m, p.file, file);
+        bool:fits = (flags & p.needs_set) == p.needs_set && (flags & p.needs_clear) == 0u64 && raw file_fits(s, m, p.file, file);
         for (int64:k in p.first_excluded...(p.first_excluded + p.excluded_count)) {
             if (fits && raw file_fits(s, m, s.script.excluded[k], file)) { fits = false; }
         }

@@ -402,8 +402,9 @@ func:sort_word = bool(string:t, ScrSort->:kind) never fails {
 };
 
 // Read the patterns up to the closing bracket. `shared` is what all of them have in common:
-// the files, and how an enclosing SORT sorts.
-func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64:sorts) decreases 3i64 - sorts never fails {
+// the files, and how the enclosing commands sort.
+func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NIL; }
     ScrPat:pat = shared;
     while (!lx.bad) unbounded {
         string:t = raw next_name(src, lx);
@@ -415,19 +416,36 @@ func:read_patterns = NIL(Session->:s, string:src, Lex->:lx, ScrPat:shared, int64
         else if (raw str_eq(t, "EXCLUDE_FILE")) { drop read_excluded(s, src, lx, @pat); continue; }
         else if (raw next_is(src, lx, 40u8)) {
             ScrSort:kind = ScrSort.SortNone;
-            if (sorts >= 2i64 || !(raw sort_word(t, @kind))) {
+            if (!pat.reversed && raw str_eq(t, "REVERSE")) {
+                pat.reversed = true;
+            } else if (pat.sorts < 2i64 && raw sort_word(t, @kind)) {
+                if (pat.sorts == 0i64) { pat.sort = kind; } else { pat.tie_sort = kind; }
+                pat.sorts = pat.sorts + 1i64;
+            } else {
                 drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, t);
                 break;
             }
             discard(raw accept(src, lx, 40u8));
-            if (sorts == 0i64) { pat.sort = kind; } else { pat.tie_sort = kind; }
-            drop read_patterns(s, src, lx, pat, sorts + 1i64);
+            drop read_patterns(s, src, lx, pat, depth - 1i64);
             pat = shared;
             continue;
         }
         pat.name = raw glob_of(s, t, lx.quoted);
+        if (pat.reversed) { drop settle_reverse(s, lx, @pat); }
         drop list_push(@s.script.pats, pat);
         pat = shared;
+    }
+    pass NIL;
+};
+
+// REVERSE by itself sorts by name. How sections are aligned has no other way round, as in GNU ld.
+func:settle_reverse = NIL(Session->:s, Lex->:lx, ScrPat->:pat) never fails {
+    if (pat.sorts == 0i64) {
+        pat.sort = ScrSort.SortName;
+        pat.sorts = 1i64;
+    }
+    if (pat.sort == ScrSort.SortAlignment || pat.tie_sort == ScrSort.SortAlignment) {
+        drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, "REVERSE with SORT_BY_ALIGNMENT");
     }
     pass NIL;
 };
@@ -436,40 +454,114 @@ func:is_brace = bool(string:t) pure never fails {
     pass t.len == 1i64 && (t.ptr[0i64] == 123u8 || t.ptr[0i64] == 125u8 || t.ptr[0i64] == 59u8 || t.ptr[0i64] == 40u8);
 };
 
+func:sorts_alike = bool(ScrPat->:p, ScrPat->:q) never fails {
+    pass p.sort == q.sort && p.tie_sort == q.tie_sort && p.reversed == q.reversed;
+};
+
 // Say what the patterns of one statement, which begin with number `first`, put in order
 // together. What is sorted comes first, no matter which of several patterns with the same
 // SORT takes it. The rest stands behind that, in the order of the inputs. GNU ld does so too.
+// If the files are sorted, this is so for each of them.
 func:make_blocks = NIL(Session->:s, int64:first) never fails {
     int64:stop = s.script.pats.count;
+    int64:last = (stop * 2i64) - 1i64;
     for (int64:i in first...stop) {
         ScrPat:p = s.script.pats[i];
-        s.script.pats[i].block = (stop * 2i64) - 1i64;
-        if (p.sort == ScrSort.SortNone) { continue; }
-        int64:k = first;
-        while (s.script.pats[k].sort != p.sort || s.script.pats[k].tie_sort != p.tie_sort) decreases stop - k { k = k + 1i64; }
-        s.script.pats[i].block = k * 2i64;
+        int64:part = last;
+        if (p.sort != ScrSort.SortNone) {
+            int64:k = first;
+            while (!(raw sorts_alike(@s.script.pats[k], @p))) decreases stop - k { k = k + 1i64; }
+            part = k * 2i64;
+        }
+        s.script.pats[i].part = part;
+        s.script.pats[i].block = is (p.by_file) : last : part;
     }
     pass NIL;
 };
 
-// file(pattern ...), possibly with EXCLUDE_FILE in front. `word` has been read.
+// SHF_WRITE and its like, or 0.
+func:flag_named = uint64(string:name) pure never fails {
+    if (raw str_eq(name, "SHF_WRITE"))      { pass SHF_WRITE; }
+    if (raw str_eq(name, "SHF_ALLOC"))      { pass SHF_ALLOC; }
+    if (raw str_eq(name, "SHF_EXECINSTR"))  { pass SHF_EXECINSTR; }
+    if (raw str_eq(name, "SHF_MERGE"))      { pass SHF_MERGE; }
+    if (raw str_eq(name, "SHF_STRINGS"))    { pass SHF_STRINGS; }
+    if (raw str_eq(name, "SHF_INFO_LINK"))  { pass SHF_INFO_LINK; }
+    if (raw str_eq(name, "SHF_LINK_ORDER")) { pass SHF_LINK_ORDER; }
+    if (raw str_eq(name, "SHF_GROUP"))      { pass SHF_GROUP; }
+    if (raw str_eq(name, "SHF_TLS"))        { pass SHF_TLS; }
+    if (raw str_eq(name, "SHF_COMPRESSED")) { pass SHF_COMPRESSED; }
+    if (raw str_eq(name, "SHF_EXCLUDE"))    { pass SHF_EXCLUDE; }
+    if (raw str_eq(name, "SHF_GNU_RETAIN")) { pass SHF_GNU_RETAIN; }
+    if (raw str_eq(name, "SHF_X86_64_LARGE")) { pass SHF_X86_64_LARGE; }
+    pass 0u64;
+};
+
+// INPUT_SECTION_FLAGS(flag & !flag ...), whose first word has been read. A number stands for
+// all of its bits.
+func:read_flags = NIL(Session->:s, string:src, Lex->:lx, ScrPat->:pat) never fails {
+    discard(raw expect(s, src, lx, 40u8, "behind INPUT_SECTION_FLAGS"));
+    while (!lx.bad) unbounded { // every round takes a flag from the text
+        bool:clear = raw accept(src, lx, 33u8);
+        string:t = raw next_term(src, lx);
+        uint64:flag = raw flag_named(t);
+        if (flag == 0u64 && !(raw script_number(t, @flag))) {
+            drop syntax(s, lx, string_concat("unknown flag in INPUT_SECTION_FLAGS: ", t));
+        }
+        if (clear) { pat.needs_clear = pat.needs_clear | flag; } else { pat.needs_set = pat.needs_set | flag; }
+        if (raw accept(src, lx, 41u8)) { break; }
+        discard(raw expect(s, src, lx, 38u8, "between two flags"));
+    }
+    pass NIL;
+};
+
+// The pattern for files in front of the brackets, possibly with EXCLUDE_FILE before it, and both
+// in the brackets of SORT or REVERSE. `word` has been read.
+func:read_files = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted, ScrPat->:pat, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop syntax(s, lx, "too many brackets"); pass NIL; }
+    ScrSort:kind = ScrSort.SortNone;
+    bool:turns = !quoted && raw str_eq(word, "REVERSE");
+    if (turns || (!quoted && raw sort_word(word, @kind))) {
+        discard(raw expect(s, src, lx, 40u8, string_concat("behind ", word)));
+        string:inner = raw next_word(src, lx, true);
+        drop read_files(s, src, lx, inner, lx.quoted, pat, depth - 1i64);
+        discard(raw expect(s, src, lx, 41u8, "behind a pattern for files"));
+        if (turns) { pat.files_reversed = true; }
+        else if (kind != ScrSort.SortName && kind != ScrSort.SortNone) {
+            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, string_concat(word, " for files"));
+        }
+        pat.by_file = turns || kind == ScrSort.SortName;
+        pass NIL;
+    }
+    if (quoted || !(raw str_eq(word, "EXCLUDE_FILE"))) {
+        pat.file = raw glob_of(s, word, quoted);
+        pass NIL;
+    }
+    drop read_excluded(s, src, lx, pat);
+    string:file = raw next_word(src, lx, true);
+    pat.file = raw glob_of(s, file, lx.quoted);
+    pass NIL;
+};
+
+// [INPUT_SECTION_FLAGS(...)] file(pattern ...). `word` has been read.
 func:read_input = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted, bool:keep, int64:out) never fails {
     ScrGlob:every = ScrGlob{ text: NO_STR, exact: false };
     ScrPat:pat = ScrPat{
-        name: every, file: every, first_excluded: 0i64, excluded_count: 0i64, sort: ScrSort.SortNone,
-        tie_sort: ScrSort.SortNone, block: 0i64, keep: keep, item: s.script.items.count, out: out
+        name: every, file: every, first_excluded: 0i64, excluded_count: 0i64, needs_set: 0u64, needs_clear: 0u64,
+        sorts: 0i64, sort: ScrSort.SortNone, tie_sort: ScrSort.SortNone, reversed: false, by_file: false,
+        files_reversed: false, block: 0i64, part: 0i64, keep: keep, item: s.script.items.count, out: out
     };
     ScrItem:it = raw new_item(lx, ScrItemKind.ItemInput);
     int64:first = s.script.pats.count;
-    if (!quoted && raw str_eq(word, "EXCLUDE_FILE")) {
-        drop read_excluded(s, src, lx, @pat);
-        string:file = raw next_word(src, lx, true);
-        pat.file = raw glob_of(s, file, lx.quoted);
+    if (!quoted && raw str_eq(word, "INPUT_SECTION_FLAGS")) {
+        drop read_flags(s, src, lx, @pat);
+        string:files = raw next_word(src, lx, true);
+        drop read_files(s, src, lx, files, lx.quoted, @pat, 4i64);
     } else {
-        pat.file = raw glob_of(s, word, quoted);
+        drop read_files(s, src, lx, word, quoted, @pat, 4i64);
     }
     if (raw accept(src, lx, 40u8)) {
-        drop read_patterns(s, src, lx, pat, 0i64);
+        drop read_patterns(s, src, lx, pat, 5i64);
     } else {
         drop list_push(@s.script.pats, pat); // all sections of the file
     }
@@ -486,6 +578,58 @@ func:data_width = int64(string:word) pure never fails {
     if (raw str_eq(word, "LONG")) { pass 4i64; }
     if (raw str_eq(word, "QUAD") || raw str_eq(word, "SQUAD")) { pass 8i64; }
     pass 0i64;
+};
+
+func:is_octal = bool(string:t, int64:i) pure never fails {
+    pass i < t.len && t.ptr[i] >= 48u8 && t.ptr[i] <= 55u8;
+};
+
+// The bytes that a text of ASCIZ stands for, with the zero at their end. A backslash makes line
+// ends and tabs out of n, r and t, and a byte out of up to three octal digits.
+func:bytes_of_text = List<uint8>(string:t) never fails {
+    List<uint8>:out = raw list_init::<uint8>(t.len + 1i64);
+    int64:i = 0i64;
+    while (i < t.len) decreases t.len - i {
+        uint8:c = t.ptr[i];
+        i = i + 1i64;
+        if (c != 92u8) { drop list_push(@out, c); continue; }
+        if (raw is_octal(t, i)) {
+            uint32:v = 0u32;
+            int64:stop = i + 3i64;
+            while (i < stop && (raw is_octal(t, i)) && v < 32u32) decreases stop - i {
+                v = (v * 8u32) + ((t.ptr[i] - 48u8) => uint32);
+                i = i + 1i64;
+            }
+            drop list_push(@out, v =>! uint8);
+            continue;
+        }
+        if (i >= t.len) { break; }
+        c = t.ptr[i];
+        i = i + 1i64;
+        if (c == 110u8) { c = 10u8; }
+        else if (c == 114u8) { c = 13u8; }
+        else if (c == 116u8) { c = 9u8; }
+        drop list_push(@out, c);
+    }
+    drop list_push(@out, 0u8);
+    pass move(out);
+};
+
+// ASCIZ "text", as if its bytes had been given with QUAD and BYTE.
+func:add_text = NIL(Session->:s, Lex->:lx, string:text) never fails {
+    List<uint8>:bytes = raw bytes_of_text(text);
+    int64:i = 0i64;
+    while (i < bytes.count) decreases bytes.count - i {
+        int64:width = is ((bytes.count - i) >= 8i64) : 8i64 : 1i64;
+        uint64:value = 0u64;
+        for (int64:k in 0i64...width) { value = value | ((bytes[i + k] => uint64) << ((k * 8i64) =>! uint64)); }
+        ScrItem:it = raw new_item(lx, ScrItemKind.ItemData);
+        it.width = width;
+        it.expr = raw add_number(s, value);
+        discard(raw add_item(s, it));
+        i = i + width;
+    }
+    pass NIL;
 };
 
 // One statement in the braces of output section `out`.
@@ -520,15 +664,18 @@ func:read_item = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted
             discard(raw expect(s, src, lx, 41u8, "behind KEEP"));
             pass NIL;
         }
-        ScrSort:kind = ScrSort.SortNone;
-        if (raw sort_word(word, @kind)) {
-            string:what = raw bracketed_name(s, src, lx, word);
-            if (raw str_eq(what, "CONSTRUCTORS")) { pass NIL; }
-            drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, string_concat(word, " for files"));
+        if (raw str_eq(word, "SORT")) {
+            Lex:before = <-lx;
+            if ((raw accept(src, lx, 40u8)) && (raw accept_word(src, lx, "CONSTRUCTORS")) && raw accept(src, lx, 41u8)) { pass NIL; }
+            (<-lx) = before;
+        }
+        if (raw str_eq(word, "ASCIZ")) {
+            string:text = raw next_name(src, lx);
+            if (!lx.quoted && (text.len == 0i64 || raw is_brace(text))) { drop syntax(s, lx, "expected a text behind ASCIZ"); }
+            drop add_text(s, lx, text);
             pass NIL;
         }
-        if (raw str_eq(word, "INPUT_SECTION_FLAGS") || raw str_eq(word, "ASCIZ") || raw str_eq(word, "ASCII") ||
-            raw str_eq(word, "REVERSE") || raw str_eq(word, "OVERLAY")) {
+        if (raw str_eq(word, "ASCII") || raw str_eq(word, "OVERLAY")) {
             drop lex_fail(s, lx, SCR_UNSUPPORTED_CMD, word);
             pass NIL;
         }

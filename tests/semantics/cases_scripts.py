@@ -532,6 +532,83 @@ def patterns_of_a_statement_sort_together(t):
         expect([b for b in elf.content(".all") if b], order, patterns)
 
 
+@case(differs={"lld": "turns the order of the inputs around, and leaves what has no number in it"})
+def reverse_sorts_from_the_end(t):
+    """REVERSE turns a sorted pattern around, and sorts by name if nothing else is said."""
+    a = t.obj("a.s", RET + "".join(bytes_in(name, [v]) for name, v in (
+        (".m.b", 0xb), (".m.2", 2), (".m.a", 0xa), (".m.10", 0x10), (".m.a", 0xaa))))
+    for pattern, order in (("REVERSE(.m.*)", [0xb, 0xa, 0xaa, 2, 0x10]),
+                           ("REVERSE(SORT_BY_NAME(.m.*))", [0xb, 0xa, 0xaa, 2, 0x10]),
+                           ("SORT(REVERSE(EXCLUDE_FILE(b.o) .m.*))", [0xb, 0xa, 0xaa, 2, 0x10]),
+                           ("SORT_BY_INIT_PRIORITY(.m.*)", [2, 0x10, 0xa, 0xaa, 0xb]),
+                           ("REVERSE(SORT_BY_INIT_PRIORITY(.m.*))", [0xb, 0xa, 0xaa, 0x10, 2])):
+        elf = t.elf(t.ld("p", a, script(t, "SECTIONS { .text : { *(.text) } .all : { *(%s) } }" % pattern)))
+        expect(list(elf.content(".all")), order, pattern)
+    text = "SECTIONS { .text : { *(.text) } .all : { *(REVERSE(SORT_BY_ALIGNMENT(.m.*))) } }"
+    t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", "REVERSE")
+
+
+@case(differs={"lld": "can't sort files"})
+def files_are_sorted_by_name(t):
+    """SORT and REVERSE around the file sort by its path, and by the names of members in an archive."""
+    inputs = [t.obj("z.s", RET + bytes_in(".m.1", [0x21]) + bytes_in(".m.0", [0x20]))]
+    for name, v in (("c", 3), ("y", 0x19), ("a", 1), ("b", 2)):
+        inputs.append(t.obj(name + ".s", bytes_in(".m.1", [v << 4 & 0xff | 1]) + bytes_in(".m.0", [v << 4 & 0xff])))
+    t.ar("m.a", inputs[1], inputs[3])  # c and a
+    order = [inputs[0], inputs[2], "--whole-archive", "m.a", "--no-whole-archive", inputs[4]]
+    for files, patterns, values in (
+            ("SORT(*)", ".m.*", [0x21, 0x20, 0x11, 0x10, 0x31, 0x30, 0x91, 0x90, 0x21, 0x20]),
+            ("SORT_BY_NAME(*)", "SORT(.m.*)", [0x20, 0x21, 0x10, 0x11, 0x30, 0x31, 0x90, 0x91, 0x20, 0x21]),
+            ("REVERSE(*)", ".m.0", [0x20, 0x90, 0x30, 0x10, 0x20]),
+            ("REVERSE(SORT(*))", "REVERSE(.m.*)", [0x21, 0x20, 0x91, 0x90, 0x31, 0x30, 0x11, 0x10, 0x21, 0x20]),
+            ("SORT(EXCLUDE_FILE(z.o *y.o) *)", ".m.0", [0x20, 0x10, 0x30]),
+            ("SORT_NONE(*)", ".m.0", [0x20, 0x90, 0x30, 0x10, 0x20])):
+        text = "SECTIONS { .text : { *(.text) } .all : { KEEP(%s(%s)) } }" % (files, patterns)
+        elf = t.elf(t.ld("p", *order, script(t, text)))
+        expect(list(elf.content(".all")), values, files + patterns)
+    t.refused(t.ld_try("-o", "p", *order, script(t, "SECTIONS { .all : { SORT_BY_ALIGNMENT(*)(.m.*) } }")), "NPKLD-SCR-003",
+              "SORT_BY_ALIGNMENT")
+
+
+@case
+def flags_choose_sections(t):
+    """INPUT_SECTION_FLAGS takes only sections that have some flags, and don't have others."""
+    a = t.obj("a.s", RET + bytes_in(".m.ro", [1]) + bytes_in(".m.rw", [2], RW) + bytes_in(".m.code", [3], RX) +
+              section(".m.text", '.asciz "t"', '"aMS",@progbits,1'))
+    b = t.obj("b.s", bytes_in(".m.ro", [4]) + bytes_in(".m.rw", [5], RW))
+    for flags, files, values in (("SHF_WRITE", "*", [2, 5]), ("SHF_ALLOC & !SHF_WRITE", "*", [1, 3, ord("t"), 0, 4]),
+                                 ("!SHF_WRITE & !SHF_MERGE & !SHF_EXECINSTR", "*", [1, 4]),
+                                 ("SHF_MERGE&SHF_STRINGS", "a.o", [ord("t"), 0])):
+        text = "SECTIONS { .text : { *(.text) } .all : { INPUT_SECTION_FLAGS(%s) %s(.m.*) } .rest : { *(.m.*) } }"
+        elf = t.elf(t.ld("p", a, b, script(t, text % (flags, files))))
+        expect(list(elf.content(".all")), values, flags)
+        expect(len(elf.content(".all")) + len(elf.content(".rest")), 7, "bytes of both")
+    text = "SECTIONS { .text : { *(.text) } .all : { KEEP(INPUT_SECTION_FLAGS(SHF_WRITE) *(.m.*)) } .rest : { *(.m.*) } }"
+    elf = t.elf(t.ld("p", a, b, "--gc-sections", script(t, text)))
+    expect(list(elf.content(".all")), [2, 5], "with --gc-sections")
+    if t.npkld:
+        text = "SECTIONS { .text : { *(.text) } .all : { INPUT_SECTION_FLAGS(SHF_WRITE) EXCLUDE_FILE(a.o) *(.m.*) } }"
+        expect(list(t.elf(t.ld("p", a, b, script(t, text))).content(".all")), [5], "with EXCLUDE_FILE")
+        for flags in ("SHF_WRITABLE", "", "SHF_ALLOC && SHF_WRITE", "SHF_ALLOC | SHF_WRITE"):
+            t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS { .all : { INPUT_SECTION_FLAGS(%s) *(*) } }" % flags)),
+                      "NPKLD-SCR-002", "line 1")
+
+
+@case(differs={"lld": "takes ASCIZ for the name of a file"})
+def texts_in_a_section(t):
+    """ASCIZ puts a text with a zero at its end into a section, with a few signs behind backslashes."""
+    a = t.obj("a.s", RET)
+    text = r"""SECTIONS { .text : { *(.text) } .t : {
+        first = .; ASCIZ "This is 16 bytes" second = .; ASCIZ "" ASCIZ word ; BYTE(9)
+        ASCIZ "a\tb\r\n\\ \q \101\1012\400\7" last = .; } }"""
+    elf = t.elf(t.ld("p", a, script(t, text)))
+    expect(elf.content(".t"), b"This is 16 bytes\0\0word\0\x09a\tb\r\n\\ q AA2 0\x07\0", ".t")
+    start = elf.section(".t")["sh_addr"]
+    expect([elf.sym(n)["value"] - start for n in ("first", "second", "last")], [0, 17, elf.section(".t")["sh_size"]], "symbols")
+    if t.npkld:
+        t.refused(t.ld_try("-o", "p", a, script(t, "SECTIONS { .t : { ASCIZ ; } }")), "NPKLD-SCR-002", "ASCIZ")
+
+
 @case
 def keep_protects_from_gc(t):
     """KEEP makes a section a root, and what it refers to stays as well."""
@@ -970,8 +1047,8 @@ def unsupported_commands_are_named(t):
                        ("VERSION { V1 { global: x; }; }", "VERSION"),
                        ("NOCROSSREFS(.a .b)", "NOCROSSREFS"), ("TARGET(elf32-i386)", "TARGET"),
                        ("STARTUP(a.o)", "STARTUP"),
-                       ("SECTIONS { .text : { INPUT_SECTION_FLAGS(SHF_ALLOC) *(.text) } }", "INPUT_SECTION_FLAGS"),
-                       ("SECTIONS { .text : { *(.text) ASCIZ \"x\" } }", "ASCIZ")):
+                       ("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
+                       ("SECTIONS { .text : SPECIAL { *(.text) } }", "SPECIAL")):
         t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", what)
     t.refused(t.ld_try("-o", "p", a, script(t, "OUTPUT_FORMAT(elf32-i386)")), "NPKLD-SCR-006", "elf32-i386")
 

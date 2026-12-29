@@ -655,13 +655,13 @@ pub struct:ScrItem = {
     int64:member_count;
 };
 
-// How the sections of a pattern are sorted.
+// How the sections of a pattern are sorted, each in the order of the inputs if that says nothing.
 #[derive(Copy)]
 pub enum:ScrSort = {
     SortNone;
     SortName;
     SortAlignment;       // the greatest first
-    SortPriority;        // by the number at the end of the name
+    SortPriority;        // by the number at the end of the name, and by the name where that's the same
 };
 
 #[derive(Copy)]
@@ -677,9 +677,16 @@ pub struct:ScrPat = {
     ScrGlob:file;
     int64:first_excluded; // range in Script.excluded: EXCLUDE_FILE
     int64:excluded_count;
+    uint64:needs_set;    // INPUT_SECTION_FLAGS: the flags that a section has to have
+    uint64:needs_clear;  // and those that it must not have
+    int64:sorts;         // how many SORT commands the pattern stands in
     ScrSort:sort;
     ScrSort:tie_sort;    // among those that `sort` finds equal
+    bool:reversed;       // REVERSE: the last name first
+    bool:by_file;        // SORT(file): by the names of the files, and only then by the rest
+    bool:files_reversed;
     int64:block;         // what patterns with the same number take is put in order together
+    int64:part;          // the same, among the sections of one file
     bool:keep;
     int64:item;
     int64:out;           // in Script.out_secs

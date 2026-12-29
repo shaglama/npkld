@@ -41,21 +41,51 @@ func:priority_of = uint64(string:name) pure never fails {
     pass n;
 };
 
-// Whether section `a` has to stand before section `b`.
+// Whether `how` puts section `a` before section `b`.
 func:sorts_before = bool(Session->:s, ScrSort:how, int64:a, int64:b) never fails {
     if (how == ScrSort.SortAlignment) { pass s.input_secs[a].sh_addralign > s.input_secs[b].sh_addralign; }
     if (s.input_secs[a].name.i == s.input_secs[b].name.i) { pass false; }
     string:x = raw str_text(s, s.input_secs[a].name);
     string:y = raw str_text(s, s.input_secs[b].name);
-    if (how == ScrSort.SortName) { pass raw text_before(x, y); }
-    if (how == ScrSort.SortPriority) { pass (raw priority_of(x)) < (raw priority_of(y)); }
-    pass false;
+    if (how == ScrSort.SortNone) { pass false; }
+    if (how == ScrSort.SortPriority) {
+        uint64:p = raw priority_of(x);
+        uint64:q = raw priority_of(y);
+        if (p != q) { pass p < q; }
+    }
+    pass raw text_before(x, y);
 };
 
 func:pattern_before = bool(Session->:s, ScrPat->:p, int64:a, int64:b) never fails {
-    if (raw sorts_before(s, p.sort, a, b)) { pass true; }
-    if (raw sorts_before(s, p.sort, b, a)) { pass false; }
-    pass raw sorts_before(s, p.tie_sort, a, b);
+    if (raw sorts_before(s, p.sort, a, b)) { pass !p.reversed; }
+    if (raw sorts_before(s, p.sort, b, a)) { pass p.reversed; }
+    pass is (p.reversed) : (raw sorts_before(s, p.tie_sort, b, a)) : (raw sorts_before(s, p.tie_sort, a, b));
+};
+
+// By the path of the file or of its archive, and in an archive by the name of the member. What
+// the linker makes itself has no file and comes first.
+func:file_before = bool(Session->:s, FileId:a, FileId:b) never fails {
+    if (a.i <= 0i64 || b.i <= 0i64) { pass a.i <= 0i64 && b.i > 0i64; }
+    StrId:x = s.files[a.i - 1i64].path;
+    StrId:y = s.files[b.i - 1i64].path;
+    if (x.i != y.i) { pass raw text_before(raw str_text(s, x), raw str_text(s, y)); }
+    pass raw text_before(raw str_text(s, s.files[a.i - 1i64].member), raw str_text(s, s.files[b.i - 1i64].member));
+};
+
+// Whether section `a` stands before section `b` in the block that they share, which begins with
+// a section that `p` takes.
+func:stands_before = bool(Session->:s, ScrPat->:p, int64:a, int64:b) never fails {
+    if (!p.by_file) { pass raw pattern_before(s, p, a, b); }
+    FileId:x = s.input_secs[a].file;
+    FileId:y = s.input_secs[b].file;
+    if (x.i != y.i) {
+        if (raw file_before(s, x, y)) { pass !p.files_reversed; }
+        if (raw file_before(s, y, x)) { pass p.files_reversed; }
+    }
+    ScrPat->:q = @s.script.pats[s.script.homes[a]];
+    int64:part = s.script.pats[s.script.homes[b]].part;
+    if (q.part != part) { pass q.part < part; }
+    pass raw pattern_before(s, q, a, b);
 };
 
 // Merge the sorted runs [lo, mid) and [mid, hi).
@@ -66,7 +96,7 @@ func:merge_runs = NIL(Session->:s, List<SortItem>->:items, List<SortItem>->:spar
     int64:b = mid;
     for (int64:i in lo...hi) {
         bool:from_b = a >= mid;
-        if (a < mid && b < hi) { from_b = raw pattern_before(s, p, (<-spare)[b].val, (<-spare)[a].val); }
+        if (a < mid && b < hi) { from_b = raw stands_before(s, p, (<-spare)[b].val, (<-spare)[a].val); }
         if (from_b) { (<-items)[i] = (<-spare)[b]; b = b + 1i64; }
         else { (<-items)[i] = (<-spare)[a]; a = a + 1i64; }
     }
@@ -106,7 +136,7 @@ func:placed_sections = List<SortItem>(Session->:s) never fails {
         int64:stop = first + 1i64;
         while (stop < items.count && items[stop].key == items[first].key) decreases items.count - stop { stop = stop + 1i64; }
         ScrPat:p = s.script.pats[s.script.homes[items[first].val]];
-        if (p.sort != ScrSort.SortNone && (stop - first) > 1i64) {
+        if ((p.by_file || p.sort != ScrSort.SortNone) && (stop - first) > 1i64) {
             while (spare.count < items.count) decreases items.count - spare.count { drop list_push(@spare, items[0i64]); }
             drop sort_block(s, @items, @spare, p, first, stop);
         }

@@ -428,10 +428,7 @@ UNSUPPORTED = {
     "OVERLAY": "SECTIONS { OVERLAY 0x1000 : { .a { *(.a) } } }",
     "VERSION": "VERSION { V1 { global: work; }; }", "NOCROSSREFS": "NOCROSSREFS(.text .data)",
     "NOCROSSREFS_TO": "NOCROSSREFS_TO(.text .data)", "TARGET": "TARGET(elf64-x86-64)", "STARTUP": "STARTUP(main.o)",
-    "INPUT_SECTION_FLAGS": "SECTIONS { .a : { INPUT_SECTION_FLAGS(SHF_WRITE) *(.a) } }",
-    "ASCIZ": 'SECTIONS { .a : { ASCIZ "text" } }', "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }',
-    "REVERSE": "SECTIONS { .a : { *(REVERSE(.a.*)) } }", "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
-    "SORT": "SECTIONS { .a : { SORT(*)(.a) } }",
+    "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
 }
 
 

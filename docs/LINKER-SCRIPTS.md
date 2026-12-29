@@ -149,6 +149,7 @@ In the braces may stand:
 | `file(section ...)` | [Input sections](#which-input-sections-go-where). |
 | `KEEP(file(section ...))` | The same, and `--gc-sections` doesn't take them. |
 | `BYTE(x)`, `SHORT(x)`, `LONG(x)`, `QUAD(x)`, `SQUAD(x)` | A number of 1, 2, 4 or 8 bytes. |
+| `ASCIZ "text"` | The text, and a zero byte behind it. `\n`, `\r` and `\t` work as in C, and so do up to three octal digits behind a backslash. |
 | `FILL(fill)` | What stands in gaps from here on. |
 | assignments, `ASSERT`, `INCLUDE` | As above. |
 
@@ -166,7 +167,10 @@ A section without contents is left out, unless the script gives it data or moves
 - `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. A lone file name takes all its sections.
 - `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
 - `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets.
+- `INPUT_SECTION_FLAGS(flags)` in front of the file takes only sections with these flags. `INPUT_SECTION_FLAGS(SHF_ALLOC & !SHF_WRITE) *(*)` stands for all that is loaded and can't be written. The flags are `SHF_WRITE`, `SHF_ALLOC`, `SHF_EXECINSTR`, `SHF_MERGE`, `SHF_STRINGS`, `SHF_INFO_LINK`, `SHF_LINK_ORDER`, `SHF_GROUP`, `SHF_TLS`, `SHF_COMPRESSED`, `SHF_EXCLUDE`, `SHF_GNU_RETAIN`, `SHF_X86_64_LARGE`, and numbers.
 - `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT` and `SORT_BY_INIT_PRIORITY` sort what a pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal. If several patterns in the brackets have the same `SORT`, all that they take is sorted together. What has no `SORT`, or `SORT_NONE`, stands behind that.
+- `REVERSE` around a `SORT`, or in its brackets, turns the order around, as in `*(REVERSE(SORT_BY_INIT_PRIORITY(.stop.*)))`. By itself it sorts by name, beginning with the last one. There is none for alignments.
+- `SORT(file)(section ...)` goes through the files by their names, and `REVERSE(file)(section ...)` begins with the last one. The members of an archive stand where the archive does, by their own names. In each file the brackets say what comes first.
 - `.ctors` and `.dtors` are the older forms of `.init_array` and `.fini_array`. If the script puts them into those, they are turned around, so that all runs in the right order. Anywhere else they stay as they are.
 
 Sections that nothing takes are *orphans*. They are placed behind the last section of their kind (code, constants, thread-local data, data, or data without contents) under their own name. Large data of the medium code model, such as `.ldata`, goes behind everything else. `--orphan-handling` can warn about them, refuse them or throw them away.
@@ -268,4 +272,4 @@ If the options leave no room for the headers in front of the sections, or put a 
 
 ## Not supported
 
-These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `INPUT_SECTION_FLAGS`, `ASCIZ`, `ASCII`, `REVERSE`, `SPECIAL`, and `SORT` for names of files. Version scripts are given with `--version-script`.
+These are refused by name (`NPKLD-SCR-003`): `OVERLAY` as a command, `VERSION`, `NOCROSSREFS`, `NOCROSSREFS_TO`, `TARGET`, `STARTUP`, `ASCII` and `SPECIAL`. Version scripts are given with `--version-script`.

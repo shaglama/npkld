@@ -218,7 +218,7 @@ pub func:accept = bool(string:src, Lex->:lx, uint8:c) never fails {
 // Skip the character `c`, which has to be there. `spot` ends the message if not.
 pub func:expect = bool(Session->:s, string:src, Lex->:lx, uint8:c, string:spot) never fails {
     if (raw accept(src, lx, c)) { pass true; }
-    string:marks = "(){};:=,>";
+    string:marks = "(){};:=,>&";
     string:mark = "";
     for (int64:i in 0i64...marks.len) {
         if (marks.ptr[i] == c) { mark = raw str_slice_safe(marks, i, i + 1i64); }

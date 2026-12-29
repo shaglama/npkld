@@ -227,7 +227,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_RESERVED)        { pass "reserved relocation type"; }
     if (code == REL_TEXTREL)         { pass "dynamic relocation in non-writable section (-z text)"; }
     if (code == REL_OVERFLOW)        { pass "relocation value out of range"; }
-    if (code == REL_NEEDS_PIC)       { pass "relocation cannot be used in position-independent output"; }
+    if (code == REL_NEEDS_PIC)       { pass "relocation needs a value that only the loader knows"; }
     if (code == REL_BAD_OFFSET)      { pass "relocation offset out of section bounds"; }
     if (code == REL_BAD_SYM)         { pass "relocation references invalid symbol index"; }
     if (code == REL_RELAX_DEFECT)    { pass "relaxed instruction target out of range"; }

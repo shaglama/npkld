@@ -102,6 +102,18 @@ def linker_made_names_have_a_section(t):
     expect(elf.home("_DYNAMIC"), ".dynamic", "section of _DYNAMIC")
 
 
+@case(differs={"lld": "doesn't define them"})
+def names_from_the_script_of_gnu_ld(t):
+    """GNU ld's own script defines two names more than ld.lld, however it lays out the image."""
+    a = t.obj("a.c", """
+        extern char __tdata_start[] __attribute__((visibility("hidden"))), __etext[], etext[];
+        __thread int v = 5;
+        int main(void){ return !(__etext == etext && *(int*)__tdata_start == 5 && v == 5); }""")
+    for kind in (["-pie"], ["-no-pie"], ["-static"], ["-no-pie", "-Wl,-Ttext-segment=0x600000"]):
+        expect(t.run(t.link("p", a, *kind)).rc, 0, " ".join(kind))
+        expect(t.elf("p").home("__tdata_start"), ".tdata", "its section")
+
+
 @case(differs={"lld": "leaves EI_OSABI alone, so that readelf can't name these symbols"})
 def gnu_symbols_need_the_gnu_abi(t):
     """Unique symbols and IFUNCs mean something only with ELFOSABI_GNU."""

@@ -336,6 +336,18 @@ def absent_weak_symbol_by_distance(t):
     t.refused(t.cc_link("r", o, "-pie"), "NPKLD-REL-005", "wk")
 
 
+@case(differs={"bfd": "gives the variable an offset without a meaning"})
+def absent_weak_thread_local(t):
+    """An absent weak thread-local variable is at offset 0 where the program's address is fixed."""
+    o = t.obj("a.c", """
+        extern __thread int nowhere __attribute__((weak, tls_model("local-exec")));
+        __thread int here = 7;
+        int main(void){ return (char*)&nowhere != (char*)__builtin_thread_pointer() || here != 7; }""", "-fno-pie")
+    expect(t.run(t.link("p", o, "-no-pie")).rc, 0, "exit code")
+    expect(t.run(t.link("q", o, "-static")).rc, 0, "exit code")
+    t.refused(t.cc_link("r", o, "-pie"), "NPKLD-REL-005", "nowhere")
+
+
 @case
 def absolute_symbol_by_distance(t):
     """An absolute symbol can't be reached by its distance from code that moves."""

@@ -185,8 +185,9 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
         pass true;
     }
     if (rt == R_X86_64_TLSDESC_CALL) { pass true; }
-    // An offset that has to be known now: the variable must be in this module.
-    if (t.dynamic) {
+    // An offset that has to be known now: the variable must be in this module. One that is
+    // nowhere has the offset 0, as an absent symbol has the address 0.
+    if (t.dynamic && !(t.undefined && !m.pic)) {
         pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against a thread-local symbol of another module");
     }
     pass true;

@@ -55,7 +55,7 @@ pub func:default_script = string(Session->:s) never fails {
     if (page.len > 0i64) {
         t = string_concat(t, "  . = DATA_SEGMENT_ALIGN(CONSTANT(MAXPAGESIZE), CONSTANT(COMMONPAGESIZE));\n");
     }
-    t = string_concat(t, "  .tdata : { *(.tdata .tdata.*) } .tbss : { *(.tbss .tbss.*) }\n");
+    t = string_concat(t, "  .tdata : { PROVIDE_HIDDEN(__tdata_start = .); *(.tdata .tdata.*) } .tbss : { *(.tbss .tbss.*) }\n");
     t = string_concat(t, raw array_of("preinit_array", "KEEP(*(.preinit_array))"));
     t = string_concat(t, raw array_of("init_array", "KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))"));
     t = string_concat(t, raw array_of("fini_array", "KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*))) KEEP(*(.fini_array))"));

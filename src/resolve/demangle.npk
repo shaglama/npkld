@@ -189,7 +189,7 @@ func:class_text = string(int64:word) never fails {
     pick (word - WORD_S) {
         (97i64)  { pass "allocator"; },      // a
         (105i64) { pass "basic_istream"; },  // i
-        (111i64) { pass "basic_ostream"; },  // o
+        (111i64) { pass "basic_istream"; },  // o
         (100i64) { pass "basic_iostream"; }, // d
         (*)      { }
     }

@@ -132,7 +132,7 @@ pub func:find_piece = int64(Session->:s, InputSec->:sec, uint64:off) never fails
 
 func:same_piece = bool(Session->:s, int64:a, int64:b) never fails {
     int64:size = s.pieces[a + 1i64].pos - s.pieces[a].pos;
-    if ((s.pieces[b + 1i64].pos - s.pieces[b].pos) != size) { pass false; }
+    if (size > 4i64 || (s.pieces[b + 1i64].pos - s.pieces[b].pos) != size) { pass false; }
     pass raw bytes_equal(s.raw_bytes, s.pieces[a].pos, s.raw_bytes, s.pieces[b].pos, size);
 };
 

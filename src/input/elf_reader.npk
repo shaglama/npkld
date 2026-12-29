@@ -456,9 +456,6 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
     if (st.sh_entsize != ELF64_SYM_SIZE || (st.sh_size % ELF64_SYM_SIZE) != 0u64) {
         pass raw refuse(s, fs, ELF_BAD_SYMBOL, "bad .symtab entsize or size");
     }
-    if ((st.sh_link => int64) >= fs.sec_count) {
-        pass raw refuse(s, fs, ELF_BAD_SYMBOL, ".symtab sh_link out of range");
-    }
     InputSec:strs = raw section_at(s, fs, st.sh_link => int64);
     BinCursor:names = relay cur_sub(fs.cur, strs.sh_offset, strs.sh_size);
     int64:n = (st.sh_size / ELF64_SYM_SIZE) =>! int64;

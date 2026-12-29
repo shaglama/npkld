@@ -188,7 +188,7 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {
         pass Applied.Yes;
     }
-    if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
+    if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
     if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
     if (raw one_of("notext textoff", a)) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
@@ -370,7 +370,8 @@ func:apply_compression = Applied(Session->:s, string:v) never fails {
 
 func:apply_packing = Applied(Session->:s, string:v) never fails {
     // Android's own packing is for its loader only.
-    if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
+    if (raw str_eq(v, "android")) { pass Applied.Yes; }
+    if (raw str_eq(v, "android+relr")) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--pack-dyn-relocs=", v));
     }
     s.opts.pack_relative = raw str_eq(v, "relr");

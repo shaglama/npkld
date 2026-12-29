@@ -275,8 +275,7 @@ pub func:version_rule = int64(Session->:s, ExactRules->:x, RuleName:name) never 
         VerRule:r = s.ver_rules[i];
         if (r.is_star) { if (star < 0i64) { star = i; } continue; }
         if (r.is_exact || (r.is_local && hides >= 0i64) || !(raw rule_matches(s, r, name))) { continue; }
-        if (!r.is_local) { pass i; }
-        hides = i;
+        pass i;
     }
     pass is (hides >= 0i64) : hides : star;
 };

@@ -253,7 +253,6 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
     uint64:hdr_va = raw made_vaddr(s, Made.EhFrameHdr);
 
     // One entry for an address, that of the first FDE (doc 03 §5.1).
-    drop sort_items(@table);
     List<SortItem>:uniq = raw list_init::<SortItem>(table.count + 1i64);
     for (int64:i in 0i64...table.count) {
         if (uniq.count > 0i64 && uniq[uniq.count - 1i64].key == table[i].key) {

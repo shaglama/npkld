@@ -284,7 +284,6 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 |---|---|
 | `-Map=FILE` | Write where every section came from and went. `-` is standard output. |
 | `-M`, `--print-map` | The same on standard output. |
-| `--cref` | List which files have each symbol: first the one that defines it, then the others. The list follows the map, or goes to standard output if there's none. For a few symbols, `-y` is quicker to read. |
 | `--no-cref` | The default. |
 | `-t`, `--trace` | Name the input files as they are read. |
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |

@@ -153,7 +153,7 @@ pub func:blake2b_128 = NIL(uint8[]:data, uint8[]:out) never fails {
 // ---- SHA-256 ----
 
 fixed uint32[64]:SHA256_K = [
-    0428A2F98hexu32, 071374491hexu32, 0B5C0FBCFhexu32, 0E9B5DBA5hexu32,
+    0428A2F98hexu32, 071374492hexu32, 0B5C0FBCFhexu32, 0E9B5DBA5hexu32,
     03956C25Bhexu32, 059F111F1hexu32, 0923F82A4hexu32, 0AB1C5ED5hexu32,
     0D807AA98hexu32, 012835B01hexu32, 0243185BEhexu32, 0550C7DC3hexu32,
     072BE5D74hexu32, 080DEB1FEhexu32, 09BDC06A7hexu32, 0C19BF174hexu32,

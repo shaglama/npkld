@@ -799,7 +799,7 @@ pub func:place_flat = bool(Session->:s) never fails {
     uint64:stop = 0u64;
     for (int64:i in 0i64...s.out_secs.count) {
         OutSec->:os = @s.out_secs[i];
-        if (os.sh_type == SHT_NOBITS || os.size == 0u64 || (os.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        if (os.size == 0u64 || (os.sh_flags & SHF_ALLOC) == 0u64) { continue; }
         if (os.lma < lowest) { lowest = os.lma; }
         if ((os.lma +% os.size) > stop) { stop = os.lma +% os.size; }
     }

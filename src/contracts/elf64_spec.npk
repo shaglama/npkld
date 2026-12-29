@@ -102,7 +102,7 @@ pub func:def_combine = DefOutcome(DefKind:cur, DefKind:inc) pure never fails {
             pass DefOutcome.Take;
         },
         (DefKind.WeakDef) {
-            if (inc == DefKind.CommonDef || inc == DefKind.StrongDef) { pass DefOutcome.Take; }
+            if (inc != DefKind.SharedDef) { pass DefOutcome.Take; }
             pass DefOutcome.Keep;
         },
         (DefKind.CommonDef) {

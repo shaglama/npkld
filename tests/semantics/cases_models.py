@@ -134,7 +134,7 @@ def large_model_relocations(t):
         t.prints(t.link(f"p{kind}", main, far, "libtheirs.so", kind), "7 7 7 0 10 10 20 20" + " 30 30" * t.npkld)
 
 
-@case(differs={"lld": "changes only the shorter forms"})
+@case()
 def large_model_tls_in_programs(t):
     """A program doesn't call for thread-local variables, whichever register holds the GOT."""
     def function(name, model, register):

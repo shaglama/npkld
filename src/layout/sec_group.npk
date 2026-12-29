@@ -129,7 +129,7 @@ pub func:array_priority = uint64(string:name) pure never fails {
         if (n > 65535u64) { pass 65536u64; }
         i = i + 1i64;
     }
-    pass n;
+    pass 65535u64 - n;
 };
 
 // --- what goes out -----------------------------------------------------------

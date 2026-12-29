@@ -135,7 +135,7 @@ def no_inputs(t):
     refuses(t, "NPKLD-CLI-006")
 
 
-@case(differs={"bfd": "takes the last of the two"})
+@case()
 def shared_and_pie(t):
     """-shared and -pie contradict each other."""
     refuses(t, "NPKLD-CLI-007", "-shared", "-pie", t.obj("a.c", MAIN, "-fPIC"))

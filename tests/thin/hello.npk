@@ -8,7 +8,7 @@ error:E9;
 
 func:main = int32(cstring[]:_~argv) {
     NioW:out = raw nio_stdout();
-    nio_line(@out, "npkld thin path: Nitpick + npkrt.o ok") ?! E9;
+    nio_line(@out, "npkld thin path: Nitpick + npkrt.o OK") ?! E9;
     nio_end(@out) ?! E9;
     exit 0i32;
 };

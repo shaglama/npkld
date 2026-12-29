@@ -29,7 +29,7 @@ func:value_fits = bool(uint32:rt, uint64:val) pure never fails {
     }
     if (width == 8i64) { pass true; }
     if (rt == R_X86_64_16) { pass raw fits_i16_or_u16(val); }
-    if (rt == R_X86_64_PC16) { pass raw fits_i16(val); }
+    if (rt == R_X86_64_PC16) { pass raw fits_i16_or_u16(val); }
     if (rt == R_X86_64_8) { pass raw fits_i8_or_u8(val); }
     pass raw fits_i8(val);
 };

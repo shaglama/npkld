@@ -441,7 +441,7 @@ pub func:distance = int64(Backs->:m, uint64:number, bool:no_literals) never fail
     if (number > 3u64) {
         m.back3 = m.back2;
         m.back2 = m.back1;
-        m.back1 = (number - 3u64) =>! int64;
+        m.back1 = (number - 2u64) =>! int64;
         pass m.back1;
     }
     uint64:which = number - (is (no_literals) : 0u64 : 1u64);

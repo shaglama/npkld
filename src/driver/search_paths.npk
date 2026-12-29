@@ -58,81 +58,82 @@ pub func:path_join = string(string:dir, string:rel) never fails {
     pass string_concat(dir, string_concat("/", rel));
 };
 
-// Expand a leading '=' in a -L directory using --sysroot.
-func:expand_lib_dir = string(Session->:s, string:dir) never fails {
-    if (dir.len > 0i64 && dir.ptr[0i64] == 61u8) {
-        string:rest = raw str_slice_safe(dir, 1i64, dir.len);
-        if (s.opts.sysroot.len > 0i64) {
-            pass raw path_join(s.opts.sysroot, rest);
-        }
-        pass rest;
-    }
-    pass raw str_copy(dir);
+// A path in which `=` or $SYSROOT in front stands for the --sysroot.
+func:expand_sysroot = string(Session->:s, string:dir) never fails {
+    int64:skip = 0i64;
+    if (raw str_starts(dir, "=")) { skip = 1i64; }
+    if (raw str_starts(dir, "$SYSROOT")) { skip = 8i64; }
+    string:rest = raw str_slice_safe(dir, skip, dir.len);
+    if (skip == 0i64 || s.opts.sysroot.len == 0i64) { pass rest; }
+    pass string_concat(s.opts.sysroot, rest);
 };
 
-// Resolve `-l<name>` or `-l:<filename>` across -L directories (and standard
-// system fallback dirs when none found in explicit -L). Returns "" if not found.
+// Where distributions keep their libraries: those that GNU ld searches on Debian,
+// which include the ones of Fedora and Arch.
+fixed int64:STD_DIR_COUNT = 9i64;
+
+func:std_dir = string(int64:i) pure never fails {
+    pick (i) {
+        (0i64) { pass "/usr/local/lib/x86_64-linux-gnu"; },
+        (1i64) { pass "/lib/x86_64-linux-gnu"; },
+        (2i64) { pass "/usr/lib/x86_64-linux-gnu"; },
+        (3i64) { pass "/usr/local/lib64"; },
+        (4i64) { pass "/lib64"; },
+        (5i64) { pass "/usr/lib64"; },
+        (6i64) { pass "/usr/local/lib"; },
+        (7i64) { pass "/lib"; },
+        (*)    { pass "/usr/lib"; }
+    }
+};
+
+// Look for a library in one directory. Returns "" if it isn't there.
+func:library_in = string(string:dir, string:name, bool:is_exact_file, bool:static_only) never fails {
+    if (is_exact_file) {
+        string:file = raw path_join(dir, name);
+        if (raw path_readable(file)) { pass file; }
+        pass "";
+    }
+    string:stem = raw path_join(dir, string_concat("lib", name));
+    if (!static_only) {
+        string:shared = string_concat(stem, ".so");
+        if (raw path_readable(shared)) { pass shared; }
+    }
+    string:archive = string_concat(stem, ".a");
+    if (raw path_readable(archive)) { pass archive; }
+    pass "";
+};
+
+// The path of -lNAME, or of -l:FILE: in the -L directories first, in their order, then in
+// the usual ones unless -nostdlib is given. Returns "" if there is none.
 pub func:resolve_library = string(Session->:s, string:name, bool:is_exact_file, bool:bstatic) never fails {
     bool:static_only = bstatic || s.opts.mode == LinkMode.StaticExec || s.opts.mode == LinkMode.StaticPie;
-    string:so_name = string_concat("lib", string_concat(name, ".so"));
-    string:a_name  = string_concat("lib", string_concat(name, ".a"));
-
-    // Search -L directories in command-line order.
     for (int64:i in 0i64...s.opts.lib_paths.count) {
-        string:raw_dir = string_from_bytes(s.opts.lib_paths[i].ptr, s.opts.lib_paths[i].len);
-        string:dir = raw expand_lib_dir(s, raw_dir);
-        if (is_exact_file) {
-            string:cand = raw path_join(dir, name);
-            if (raw path_readable(cand)) { pass cand; }
-        } else {
-            if (!static_only) {
-                string:cso = raw path_join(dir, so_name);
-                if (raw path_readable(cso)) { pass cso; }
-            }
-            string:ca = raw path_join(dir, a_name);
-            if (raw path_readable(ca)) { pass ca; }
-        }
+        string:dir = raw expand_sysroot(s, s.opts.lib_paths[i]);
+        string:path = raw library_in(dir, name, is_exact_file, static_only);
+        if (path.len > 0i64) { pass path; }
     }
-
-    // Standard Linux x86-64 fallback library directories.
-    List<string>:std_dirs = raw list_init::<string>(4i64);
-    if (s.opts.sysroot.len > 0i64) {
-        drop list_push(@std_dirs, raw path_join(s.opts.sysroot, "usr/lib/x86_64-linux-gnu"));
-        drop list_push(@std_dirs, raw path_join(s.opts.sysroot, "lib/x86_64-linux-gnu"));
-        drop list_push(@std_dirs, raw path_join(s.opts.sysroot, "usr/lib"));
-        drop list_push(@std_dirs, raw path_join(s.opts.sysroot, "lib"));
-    } else {
-        drop list_push(@std_dirs, raw str_copy("/usr/lib/x86_64-linux-gnu"));
-        drop list_push(@std_dirs, raw str_copy("/lib/x86_64-linux-gnu"));
-        drop list_push(@std_dirs, raw str_copy("/usr/lib"));
-        drop list_push(@std_dirs, raw str_copy("/lib"));
-    }
-    for (int64:i in 0i64...std_dirs.count) {
-        string:dir = string_from_bytes(std_dirs[i].ptr, std_dirs[i].len);
-        if (is_exact_file) {
-            string:cand = raw path_join(dir, name);
-            if (raw path_readable(cand)) { pass cand; }
-        } else {
-            if (!static_only) {
-                string:cso = raw path_join(dir, so_name);
-                if (raw path_readable(cso)) { pass cso; }
-            }
-            string:ca = raw path_join(dir, a_name);
-            if (raw path_readable(ca)) { pass ca; }
-        }
+    if (s.opts.nostdlib) { pass ""; }
+    for (int64:i in 0i64...STD_DIR_COUNT) {
+        string:dir = string_concat(s.opts.sysroot, raw std_dir(i));
+        string:path = raw library_in(dir, name, is_exact_file, static_only);
+        if (path.len > 0i64) { pass path; }
     }
     pass "";
 };
 
-// Resolve a file path referenced inside an implicit linker script (doc 01 section 3.1).
-// - Absolute path: tried under --sysroot first if the script itself is under --sysroot,
-//   then as it stands.
-// - Relative path: tried beside the script first, then in -L search directories.
+// The path of a file that a script names: beside the script, then in the -L
+// directories, then from here. Absolute names are those of the --sysroot if the
+// script is from there, and those with a `=` in front always are. Returns "" if
+// there's no such file.
 pub func:resolve_script_file = string(Session->:s, string:script_path, string:target) never fails {
-    if (target.len == 0i64) { pass ""; }
-    if (target.ptr[0i64] == 47u8) {
+    if (raw str_starts(target, "=") || raw str_starts(target, "$SYSROOT")) {
+        string:under = raw expand_sysroot(s, target);
+        if (raw path_readable(under)) { pass under; }
+        pass "";
+    }
+    if (raw str_starts(target, "/")) {
         if (s.opts.sysroot.len > 0i64 && raw str_starts(script_path, s.opts.sysroot)) {
-            string:under = raw path_join(s.opts.sysroot, raw str_slice_safe(target, 1i64, target.len));
+            string:under = string_concat(s.opts.sysroot, target);
             if (raw path_readable(under)) { pass under; }
         }
         if (raw path_readable(target)) { pass raw str_copy(target); }
@@ -141,10 +142,8 @@ pub func:resolve_script_file = string(Session->:s, string:script_path, string:ta
     string:beside = raw path_join(raw path_dirname(script_path), target);
     if (raw path_readable(beside)) { pass beside; }
     for (int64:i in 0i64...s.opts.lib_paths.count) {
-        string:raw_dir = string_from_bytes(s.opts.lib_paths[i].ptr, s.opts.lib_paths[i].len);
-        string:dir = raw expand_lib_dir(s, raw_dir);
-        string:cand = raw path_join(dir, target);
-        if (raw path_readable(cand)) { pass cand; }
+        string:path = raw path_join(raw expand_sysroot(s, s.opts.lib_paths[i]), target);
+        if (raw path_readable(path)) { pass path; }
     }
     if (raw path_readable(target)) { pass raw str_copy(target); }
     pass "";

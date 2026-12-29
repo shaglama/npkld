@@ -24,12 +24,14 @@ use "./driver/cli.npk".*;
 use "./driver/search_paths.npk".*;
 use "./input/elf_reader.npk".*;
 use "./input/eh_split.npk".*;
+use "./input/default_script.npk".*;
 use "./input/layout_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
 use "./resolve/symtab.npk".*;
 use "./resolve/exports.npk".*;
 use "./resolve/synth_syms.npk".*;
+use "./resolve/undefined.npk".*;
 use "./resolve/cli_syms.npk".*;
 use "./resolve/script_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
@@ -63,6 +65,10 @@ func:read_layout_script = bool(Session->:s) never fails {
 // Read the -T script, the version script, and the lists of names to export.
 func:read_option_files = bool(Session->:s) never fails {
     if (s.opts.script_file.len > 0i64 && !(raw read_layout_script(s))) { pass false; }
+    for (int64:i in 0i64...s.opts.defsym_texts.count) {
+        string:text = raw str_copy(s.opts.defsym_texts[i]);
+        if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
+    }
     if (s.opts.version_script.len > 0i64) {
         string:text = "";
         if (!(raw read_option_file(s, s.opts.version_script, @text))) { pass false; }
@@ -108,6 +114,13 @@ func:has_shared_library = bool(Session->:s) never fails {
 
 // What all scripts together say about the image.
 func:check_script = bool(Session->:s) never fails {
+    if (s.opts.section_starts.count > 0i64) {
+        if (!s.script.has_sections) {
+            string:text = raw default_script(s);
+            if (!(raw parse_layout_script(s, "<built-in script>", text))) { pass false; }
+        }
+        drop apply_section_starts(s);
+    }
     if (s.script.entry.i > 0i64 && !s.opts.entry_given) {
         s.opts.entry = raw str_copy(raw str_text(s, s.script.entry));
         s.opts.entry_given = true;
@@ -172,6 +185,7 @@ func:link = bool(Session->:s) never fails {
     drop combine_property_notes(s);
     drop run_gc_and_merge(s);
     drop finalize_as_needed(s);
+    drop check_shared_libraries(s);
     drop add_made_sections(s);
     drop match_made_sections(s);
     if (!(raw scan_x86_64_relocs(s))) { pass false; }

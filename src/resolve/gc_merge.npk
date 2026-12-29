@@ -19,6 +19,9 @@ use "../resolve/synth_syms.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../input/reloc_view.npk".*;
 use "../input/eh_split.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/text_buf.npk".*;
 use "../layout/script_match.npk".*;
 
 fixed int64:NONE = -1i64;
@@ -229,6 +232,26 @@ func:forget_pieces = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// Drop what nothing has reached.
+func:sweep = NIL(Session->:s) never fails {
+    TextBuf:t = raw text_new();
+    for (int64:i in 0i64...s.input_secs.count) {
+        InputSec:sec = s.input_secs[i];
+        if (sec.live || sec.discarded || (sec.sh_flags & SHF_ALLOC) == 0u64) { continue; }
+        s.input_secs[i].discarded = true;
+        if (!s.opts.print_gc) { continue; }
+        drop text_put(@t, "removing unused section ");
+        drop text_put(@t, raw file_name_text(s, sec.file));
+        drop text_put(@t, ":(");
+        drop text_put(@t, raw str_text(s, sec.name));
+        drop text_put(@t, ")\n");
+    }
+    if (!s.opts.print_gc) { pass NIL; }
+    Result<NIL>:shown = bytes_write_fd(raw text_view(@t), 1i64);
+    if (shown.is_error) { }
+    pass NIL;
+};
+
 // Cut up the mergeable sections, drop what --gc-sections can't reach, and find
 // the live unwind records.
 pub func:run_gc_and_merge = NIL(Session->:s) never fails {
@@ -242,10 +265,7 @@ pub func:run_gc_and_merge = NIL(Session->:s) never fails {
             drop follow(s, @g, g.queue[head]);
             head = head + 1i64;
         }
-        for (int64:i in 0i64...s.input_secs.count) {
-            InputSec->:sec = @s.input_secs[i];
-            if (!sec.live && (sec.sh_flags & SHF_ALLOC) != 0u64) { sec.discarded = true; }
-        }
+        drop sweep(s);
     } else {
         for (int64:i in 0i64...s.input_secs.count) {
             InputSec->:sec = @s.input_secs[i];

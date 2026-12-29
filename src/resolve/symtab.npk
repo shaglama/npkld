@@ -285,7 +285,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     g.def_align = align;
     g.def_type = is (isym.typ == STT_COMMON) : STT_OBJECT : isym.typ;
     g.version = isym.version;
-    g.is_unique = isym.bind == STB_GNU_UNIQUE;
+    g.is_unique = isym.bind == STB_GNU_UNIQUE && s.opts.gnu_unique;
     pass NIL;
 };
 

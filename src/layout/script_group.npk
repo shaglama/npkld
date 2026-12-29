@@ -380,7 +380,8 @@ func:insert_orphans = NIL(Session->:s) never fails {
         ScrOutSec:o = s.script.out_secs[k];
         if (!o.orphan || o.out.i <= 0i64) { continue; }
         OutSec:os = s.out_secs[o.out.i - 1i64];
-        int64:at = raw orphan_position(s, @a, raw class_of(@os));
+        // One with an address of its own must not move the others.
+        int64:at = is (o.addr_expr != NONE) : s.script.stmts.count : (raw orphan_position(s, @a, raw class_of(@os)));
         int64:rank = raw rank_of(s, @os);
         drop list_push(@order, SortItem{ key: ((at * 1024i64) + rank) =>! uint64, val: k });
     }

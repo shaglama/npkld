@@ -1,0 +1,69 @@
+// The layout for -Ttext, --section-start and the like, as a linker script. Sections
+// stand where the command line says and the others behind the one before them, so the
+// usual layout, which has read-only data in front of the code, is no use. This is the
+// order of GNU ld's script (plan doc 01 section 3.4).
+
+mod:default_script;
+
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/session.npk".*;
+
+// A new page for sections with other permissions. Flat images have no pages.
+func:next_page = string(Session->:s) never fails {
+    if (s.opts.mode == LinkMode.FlatBinary) { pass ""; }
+    pass "  . = ALIGN(CONSTANT(MAXPAGESIZE));\n";
+};
+
+// The start of the image: 4 MiB for a program at fixed addresses.
+func:image_start = string(Session->:s) never fails {
+    if (s.opts.mode == LinkMode.StaticExec || s.opts.mode == LinkMode.DynamicExec) {
+        pass "  . = SEGMENT_START(\"text-segment\", 0x400000) + SIZEOF_HEADERS;\n";
+    }
+    pass "  . = SEGMENT_START(\"text-segment\", 0) + SIZEOF_HEADERS;\n";
+};
+
+func:array_of = string(string:name, string:sorted) never fails {
+    string:t = string_concat("  .", string_concat(name, string_concat(" : { PROVIDE_HIDDEN(__", string_concat(name, "_start = .); "))));
+    t = string_concat(t, sorted);
+    t = string_concat(t, string_concat(" PROVIDE_HIDDEN(__", string_concat(name, "_end = .); }\n")));
+    pass t;
+};
+
+pub func:default_script = string(Session->:s) never fails {
+    string:page = raw next_page(s);
+    string:t = string_concat("SECTIONS {\n", raw image_start(s));
+    t = string_concat(t, "  .interp : { *(.interp) }\n");
+    t = string_concat(t, "  .note.gnu.property : { *(.note.gnu.property) }\n");
+    t = string_concat(t, "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n");
+    t = string_concat(t, "  .gnu.hash : { *(.gnu.hash) } .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) }\n");
+    t = string_concat(t, "  .gnu.version : { *(.gnu.version) } .gnu.version_d : { *(.gnu.version_d) }\n");
+    t = string_concat(t, "  .gnu.version_r : { *(.gnu.version_r) } .rela.dyn : { *(.rela.dyn) }\n");
+    t = string_concat(t, "  .rela.plt : { *(.rela.plt) PROVIDE_HIDDEN(__rela_iplt_start = .);\n");
+    t = string_concat(t, "    *(.rela.iplt) PROVIDE_HIDDEN(__rela_iplt_end = .); }\n");
+    t = string_concat(t, page);
+    t = string_concat(t, "  .init : { KEEP(*(.init)) } .plt : { *(.plt) } .plt.got : { *(.plt.got) } .iplt : { *(.iplt) }\n");
+    t = string_concat(t, "  .text : { *(.text.unlikely .text.unlikely.*) *(.text.exit .text.exit.*)\n");
+    t = string_concat(t, "    *(.text.startup .text.startup.*) *(.text.hot .text.hot.*) *(.text .text.*) }\n");
+    t = string_concat(t, "  .fini : { KEEP(*(.fini)) }\n");
+    t = string_concat(t, "  PROVIDE(__etext = .); PROVIDE(_etext = .); PROVIDE(etext = .);\n");
+    t = string_concat(t, page);
+    t = string_concat(t, "  .rodata : { *(.rodata .rodata.*) } .eh_frame_hdr : { *(.eh_frame_hdr) }\n");
+    t = string_concat(t, "  .eh_frame : { KEEP(*(.eh_frame)) } .gcc_except_table : { *(.gcc_except_table .gcc_except_table.*) }\n");
+    if (page.len > 0i64) {
+        t = string_concat(t, "  . = DATA_SEGMENT_ALIGN(CONSTANT(MAXPAGESIZE), CONSTANT(COMMONPAGESIZE));\n");
+    }
+    t = string_concat(t, "  .tdata : { *(.tdata .tdata.*) } .tbss : { *(.tbss .tbss.*) }\n");
+    t = string_concat(t, raw array_of("preinit_array", "KEEP(*(.preinit_array))"));
+    t = string_concat(t, raw array_of("init_array", "KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))"));
+    t = string_concat(t, raw array_of("fini_array", "KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*))) KEEP(*(.fini_array))"));
+    t = string_concat(t, "  .data.rel.ro : { *(.data.rel.ro .data.rel.ro.*) }\n");
+    t = string_concat(t, "  .dynamic : { *(.dynamic) } .got : { *(.got) }\n");
+    if (s.opts.bind_now) { t = string_concat(t, "  .got.plt : { *(.got.plt) }\n"); }
+    if (page.len > 0i64) { t = string_concat(t, "  . = DATA_SEGMENT_RELRO_END(0, .);\n"); }
+    if (!s.opts.bind_now) { t = string_concat(t, "  .got.plt : { *(.got.plt) }\n"); }
+    t = string_concat(t, "  .data : { *(.data .data.*) }\n");
+    t = string_concat(t, "  PROVIDE(_edata = .); PROVIDE(edata = .); PROVIDE(__bss_start = .);\n");
+    t = string_concat(t, "  .bss : { *(.bss .bss.*) *(COMMON) }\n");
+    t = string_concat(t, "  PROVIDE(_end = .); PROVIDE(end = .);\n}\n");
+    pass t;
+};

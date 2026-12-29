@@ -124,6 +124,7 @@ struct:FileScan = {
     bool:has_code;
     uint64:relro_lo;
     uint64:relro_hi;
+    int64:first_need;
 };
 
 func:refuse = bool(Session->:s, FileScan->:fs, int64:code, string:why) never fails {
@@ -227,6 +228,10 @@ func:read_dynamic = NIL(Session->:s, FileScan->:fs, BinCursor:names) {
         uint64:val = relay cur_u64(s, fs.cur, at + 8u64);
         if (tag == DT_NULL) { break; }
         if (tag == DT_SONAME) { fs.soname = relay cur_intern_cstr(s, names, val); }
+        if (tag == DT_NEEDED) {
+            StrId:need = relay cur_intern_cstr(s, names, val);
+            drop list_push(@s.lib_needs, need);
+        }
     }
     pass NIL;
 };
@@ -562,12 +567,13 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         symtab: 0i64 - 1i64, symtab_shndx: 0i64 - 1i64, dynsym: 0i64 - 1i64,
         dynamic: 0i64 - 1i64, versym: 0i64 - 1i64, verdef: 0i64 - 1i64,
         has_groups: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
-        relro_lo: 0u64, relro_hi: 0u64
+        relro_lo: 0u64, relro_hi: 0u64, first_need: s.lib_needs.count
     };
     if (!(relay read_sections(s, @fs, vh))) { pass NO_FILE; }
     if (fs.is_dso) {
         if (relay read_soname(s, @fs, path_id, from_dash_l)) {
             drop list_truncate(@s.input_secs, fs.first_sec);
+            drop list_truncate(@s.lib_needs, fs.first_need);
             pass fs.fid;
         }
         if (!(relay read_dynsyms(s, @fs))) { pass NO_FILE; }
@@ -587,7 +593,8 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
         first_sym: fs.first_sym, sym_count: fs.sym_count, local_sym_end: fs.local_sym_end,
         as_needed: fs.is_dso && as_needed, needed: fs.is_dso && !as_needed,
         has_gnu_stack: fs.is_dso || fs.has_gnu_stack, gnu_stack_exec: fs.gnu_stack_exec,
-        has_code: fs.has_code, archive: 0i64 - 1i64, relro_lo: fs.relro_lo, relro_hi: fs.relro_hi
+        has_code: fs.has_code, archive: 0i64 - 1i64, relro_lo: fs.relro_lo, relro_hi: fs.relro_hi,
+        first_need: fs.first_need, need_count: s.lib_needs.count - fs.first_need
     });
     pass fs.fid;
 };

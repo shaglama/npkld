@@ -40,6 +40,8 @@ pub struct:InputFile = {
     int64:archive;       // the archive it was taken from (index in Session.archives), or -1
     uint64:relro_lo;     // PT_GNU_RELRO of a shared library, as [relro_lo, relro_hi)
     uint64:relro_hi;
+    int64:first_need;    // the libraries that a shared library needs, in Session.lib_needs
+    int64:need_count;
 };
 
 // Where the bytes of a section come from.

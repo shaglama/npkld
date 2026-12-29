@@ -1,17 +1,20 @@
 // Undefined symbols: one diagnostic for each, with the places that refer to it
 // (plan doc 02 section 1.3).
 //
-// Only a relocation of a kept section makes a missing definition an error, so
-// the relocation scan reports what it meets and the messages are made at its end.
+// In objects, only a relocation of a kept section makes a missing definition an
+// error, so the relocation scan reports what it meets and the messages are made at
+// its end. In shared libraries everything counts that isn't weak.
 
 mod:undefined;
 
 use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
 use "../input/reloc_view.npk".*;
 use "../io/diag_json.npk".*;
 
@@ -63,6 +66,61 @@ pub func:report_undefined = NIL(Session->:s) never fails {
         if (more > MAX_PLACES) {
             string:rest = string_concat("and ", string_concat(int_to_string(more - MAX_PLACES), " more"));
             drop diag_add_related(s, id, rest, raw no_place());
+        }
+    }
+    pass NIL;
+};
+
+// --- shared libraries --------------------------------------------------------
+
+func:flags_by_name = List<bool>(Session->:s) never fails {
+    List<bool>:flags = raw list_init::<bool>(s.strings.count + 1i64);
+    for (int64:i in 0i64...s.strings.count) { drop list_push(@flags, false); }
+    pass move(flags);
+};
+
+// Whether the libraries that `f` needs are all in the link. Otherwise nobody can tell
+// what they define.
+func:has_its_needs = bool(Session->:s, InputFile:f, List<bool>->:loaded) never fails {
+    for (int64:i in f.first_need...(f.first_need + f.need_count)) {
+        if (!(<-loaded)[s.lib_needs[i].i]) { pass false; }
+    }
+    pass true;
+};
+
+// A program doesn't start if one of its libraries can't be given what it needs, or
+// stops when that is used. Whoever makes a library doesn't know yet what will be
+// there, so by default only programs are checked.
+pub func:check_shared_libraries = NIL(Session->:s) never fails {
+    ShlibCheck:check = s.opts.shlib_undefined;
+    if (check == ShlibCheck.ShlibCheckDefault) {
+        check = is (s.opts.mode == LinkMode.SharedDso) : ShlibCheck.ShlibCheckOff : ShlibCheck.ShlibCheckOn;
+    }
+    if (check == ShlibCheck.ShlibCheckOff) { pass NIL; }
+    List<bool>:loaded = raw flags_by_name(s);
+    List<bool>:defined = raw flags_by_name(s); // by any library, in any version
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:f = s.files[i];
+        if (f.kind != InputFileKind.SharedFile) { continue; }
+        loaded[f.soname.i] = true;
+        for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+            InputSym->:y = @s.input_syms[k];
+            if (y.shndx != SHN_UNDEF && y.bind != STB_LOCAL) { defined[y.name.i] = true; }
+        }
+    }
+    DiagSeverity:severity = is (s.opts.warn_undefined) : DiagSeverity.Warning : DiagSeverity.Error;
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:f = s.files[i];
+        if (f.kind != InputFileKind.SharedFile || !f.needed || !(raw has_its_needs(s, f, @loaded))) { continue; }
+        for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+            InputSym:y = s.input_syms[k];
+            if (y.shndx != SHN_UNDEF || y.bind == STB_LOCAL || y.bind == STB_WEAK) { continue; }
+            if (y.global_sym.i <= 0i64 || defined[y.name.i]) { continue; }
+            Symbol:g = s.symbols[y.global_sym.i - 1i64];
+            if (g.is_exported) { continue; }
+            string:what = raw str_copy(raw str_text(s, y.name));
+            if (g.def != DefKind.None) { what = string_concat(what, " (the program defines it, but doesn't export it)"); }
+            discard(raw diag_record_as(s, SYM_SHLIB_UNDEFINED, severity, what, raw definition_place(s, f.id, NO_SEC, NO_STR)));
         }
     }
     pass NIL;

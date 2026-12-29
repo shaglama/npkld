@@ -110,9 +110,17 @@ func:pair_function = ScrExprKind(string:f) pure never fails {
 };
 
 // SEGMENT_START("name", default): an option can move a segment.
+// SEGMENT_START(name, otherwise): what -Ttext-segment, -Ttext, -Tdata or -Tbss says.
 func:segment_start = int64(Session->:s, string:name, int64:otherwise) never fails {
     int64:from = otherwise;
     if (s.opts.has_image_base && raw str_eq(name, "text-segment")) { from = raw add_number(s, s.opts.image_base); }
+    StrId:section = raw intern_str(s, string_concat(".", name));
+    for (int64:i in 0i64...s.opts.section_starts.count) {
+        SectionStart:start = s.opts.section_starts[i];
+        if (start.name.i != section.i) { continue; }
+        from = raw add_number(s, start.addr);
+        s.opts.section_starts[i].used = true;
+    }
     pass raw add_expr(s, ScrExprKind.ExprSegment, from, NONE);
 };
 
@@ -539,6 +547,10 @@ func:new_out_sec = ScrOutSec(StrId:name, StrId:file, int64:line) never fails {
 pub func:add_orphan = int64(Session->:s, StrId:name) never fails {
     ScrOutSec:o = raw new_out_sec(name, NO_STR, 0i64);
     o.orphan = true;
+    for (int64:i in 0i64...s.opts.section_starts.count) {
+        SectionStart:start = s.opts.section_starts[i];
+        if (start.name.i == name.i && !start.used) { o.addr_expr = raw add_number(s, start.addr); }
+    }
     o.first_item = s.script.items.count;
     drop list_push(@s.script.out_secs, o);
     pass s.script.out_secs.count - 1i64;
@@ -847,7 +859,7 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
     }
     if (raw str_eq(word, "SEARCH_DIR")) {
         string:dir = raw str_copy(raw bracketed_name(s, src, lx, word));
-        drop list_push(@s.opts.lib_paths, move(dir));
+        if (!s.opts.nostdlib) { drop list_push(@s.opts.lib_paths, move(dir)); }
         pass true;
     }
     if (raw str_eq(word, "INPUT") || raw str_eq(word, "GROUP")) {
@@ -961,4 +973,21 @@ pub func:parse_layout_script = bool(Session->:s, string:path, string:text) never
     discard(raw list_pop(@s.script_stack));
     s.script.given = true;
     pass !lx.bad;
+};
+
+// Put the sections of --section-start and the like at their addresses, unless the
+// script has done so with SEGMENT_START. For those that it doesn't mention, add_orphan
+// does this.
+pub func:apply_section_starts = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.opts.section_starts.count) {
+        SectionStart:start = s.opts.section_starts[i];
+        if (start.used) { continue; }
+        int64:address = raw add_number(s, start.addr);
+        for (int64:k in 0i64...s.script.out_secs.count) {
+            if (s.script.out_secs[k].name.i != start.name.i) { continue; }
+            s.script.out_secs[k].addr_expr = address;
+            s.opts.section_starts[i].used = true;
+        }
+    }
+    pass NIL;
 };

@@ -64,13 +64,13 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("dynamic-linker I hash-style h soname R rpath rpath-link sysroot T script", name) ||
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
-         raw one_of("Ttext-segment unresolved-symbols O plugin plugin-opt", name);
+         raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols O plugin plugin-opt", name);
 };
 
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("d dc dp g relax demangle no-demangle no-ld-generated-unwind-info", name) ||
+    pass raw one_of("d dc dp g EL relax demangle no-demangle no-ld-generated-unwind-info", name) ||
          raw one_of("ld-generated-unwind-info sort-common no-icf-sections no-omagic", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads no-mmap-output-file no-map-whole-files", name) ||
@@ -84,10 +84,10 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("r i relocatable q emit-relocs Ttext Tdata Tbss section-start N omagic", name) ||
+    pass raw one_of("r i relocatable q emit-relocs N omagic", name) ||
          raw one_of("b format f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
          raw one_of("compress-debug-sections icf pack-dyn-relocs section-ordering-file symbol-ordering-file", name) ||
-         raw one_of("Ur EB EL add-needed copy-dt-needed-entries gdb-index", name);
+         raw one_of("Ur EB add-needed copy-dt-needed-entries gdb-index", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -200,7 +200,27 @@ func:apply_build_id = Applied(Session->:s, string:v) never fails {
     pass Applied.Yes;
 };
 
-// --defsym=NAME=VALUE, where VALUE is a number, a symbol, or a symbol and an offset.
+// An address, which other linkers read as a hexadecimal number even without 0x.
+func:parse_address = bool(string:v, uint64->:out) never fails {
+    if (raw str_starts(v, "0x") || raw str_starts(v, "0X")) { pass raw parse_number(v, out); }
+    pass raw parse_number(string_concat("0x", v), out);
+};
+
+func:add_section_start = Applied(Session->:s, string:name, string:v) never fails {
+    uint64:addr = 0u64;
+    if (name.len == 0i64 || !(raw parse_address(v, @addr))) {
+        pass raw refuse(s, CLI_USAGE, string_concat("not a hexadecimal address for a section: ", v));
+    }
+    SectionStart:start = SectionStart{ name: raw intern_str(s, name), addr: addr, used: false };
+    for (int64:i in 0i64...s.opts.section_starts.count) {
+        if (s.opts.section_starts[i].name.i == start.name.i) { s.opts.section_starts[i] = start; pass Applied.Yes; }
+    }
+    drop list_push(@s.opts.section_starts, start);
+    pass Applied.Yes;
+};
+
+// --defsym=NAME=VALUE, where VALUE is a number, a symbol, a symbol and an offset, or
+// another expression of the linker script language.
 func:apply_defsym = Applied(Session->:s, string:v) never fails {
     int64:eq = raw index_of(v, 61u8);
     if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--defsym needs NAME=VALUE: ", v)); }
@@ -227,7 +247,9 @@ func:apply_defsym = Applied(Session->:s, string:v) never fails {
         if (!letter && (i == 0i64 || c < 48u8 || c > 57u8)) { is_name = false; }
     }
     if (!is_name) {
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--defsym with an expression: ", v));
+        string:text = string_concat(v, ";");
+        drop list_push(@s.opts.defsym_texts, move(text));
+        pass Applied.Yes;
     }
     drop list_push(@s.opts.defsyms, DefSym{
         name: raw intern_str(s, name), target: raw intern_str(s, target), offset: n
@@ -309,6 +331,9 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "h") || raw str_eq(name, "soname")) { s.opts.soname = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "R") || raw str_eq(name, "rpath")) {
+        for (int64:i in 0i64...s.opts.rpaths.count) {
+            if (raw str_eq(s.opts.rpaths[i], v)) { pass Applied.Yes; } // the first place counts
+        }
         string:dir = raw str_copy(v);
         drop list_push(@s.opts.rpaths, move(dir));
         pass Applied.Yes;
@@ -349,9 +374,18 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         if (s.opts.oformat_binary || raw str_eq(v, "elf64-x86-64")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--oformat=", v));
     }
+    if (raw str_eq(name, "section-start")) {
+        int64:eq = raw index_of(v, 61u8);
+        if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--section-start needs NAME=ADDRESS: ", v)); }
+        pass raw add_section_start(s, raw str_slice_safe(v, 0i64, eq), raw str_slice_safe(v, eq + 1i64, v.len));
+    }
+    if (raw str_eq(name, "Ttext")) { pass raw add_section_start(s, ".text", v); }
+    if (raw str_eq(name, "Tdata")) { pass raw add_section_start(s, ".data", v); }
+    if (raw str_eq(name, "Tbss")) { pass raw add_section_start(s, ".bss", v); }
     if (raw str_eq(name, "image-base") || raw str_eq(name, "Ttext-segment")) {
         uint64:base = 0u64;
-        if (!(raw parse_number(v, @base)) || (base % 4096u64) != 0u64) {
+        bool:ok = is (raw str_eq(name, "image-base")) : (raw parse_number(v, @base)) : (raw parse_address(v, @base));
+        if (!ok || (base % 4096u64) != 0u64) {
             pass raw refuse(s, CLI_USAGE, string_concat("not the address of a page: ", v));
         }
         s.opts.image_base = base;
@@ -528,8 +562,9 @@ func:expand_responses = NIL(List<string>->:args, List<string>->:out, int64:depth
 func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool:has_next, bool->:used) never fails {
     int64:dashes = is (a.len > 1i64 && a.ptr[1i64] == 45u8) : 2i64 : 1i64;
     string:body = raw str_slice_safe(a, dashes, a.len);
-    // With one dash, everything that starts with an o is -o.
-    bool:is_long = body.len > 1i64 && !(dashes == 1i64 && body.ptr[0i64] == 111u8);
+    // With one dash, everything that starts with an o is -o, and the value of a letter
+    // may begin with a '=', as in -L=/lib.
+    bool:is_long = body.len > 1i64 && !(dashes == 1i64 && (body.ptr[0i64] == 111u8 || body.ptr[1i64] == 61u8));
     if (is_long || body.len == 1i64) {
         int64:eq = is (is_long) : (raw index_of(body, 61u8)) : (0i64 - 1i64);
         string:name = is (eq > 0i64) : (raw str_slice_safe(body, 0i64, eq)) : (raw str_copy(body));

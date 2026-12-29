@@ -83,6 +83,14 @@ pub struct:DefSym = {
     uint64:offset;
 };
 
+// The address of an output section: --section-start=NAME=ADDRESS, -Ttext and the like.
+#[derive(Copy)]
+pub struct:SectionStart = {
+    StrId:name;
+    uint64:addr;
+    bool:used;           // the linker script has done so
+};
+
 // --wrap=foo, with the names foo, __wrap_foo and __real_foo.
 #[derive(Copy)]
 pub struct:WrapName = {
@@ -179,6 +187,8 @@ pub struct:Options = {
     List<StrId>:export_syms;    // --export-dynamic-symbol
     List<StrId>:exclude_libs;   // --exclude-libs
     List<DefSym>:defsyms;       // --defsym
+    List<string>:defsym_texts;  // those with an expression, which count as a linker script
+    List<SectionStart>:section_starts;
     List<WrapName>:wraps;       // --wrap
     List<InputArg>:inputs;
 };
@@ -287,6 +297,7 @@ pub struct:Session = {
     List<VerRule>:ver_rules;
     List<VerRule>:export_rules; // names of --dynamic-list and --export-dynamic-symbol
     Script:script;
+    List<StrId>:lib_needs;      // DT_NEEDED of the shared libraries, file by file
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
@@ -382,6 +393,8 @@ pub func:options_default = Options() never fails {
         export_syms: raw list_init::<StrId>(4i64),
         exclude_libs: raw list_init::<StrId>(4i64),
         defsyms: raw list_init::<DefSym>(4i64),
+        defsym_texts: raw list_init::<string>(0i64),
+        section_starts: raw list_init::<SectionStart>(0i64),
         wraps: raw list_init::<WrapName>(4i64),
         inputs: raw list_init::<InputArg>(16i64)
     };
@@ -466,6 +479,7 @@ pub func:session_init = Session() never fails {
         ver_rules: raw list_init::<VerRule>(16i64),
         export_rules: raw list_init::<VerRule>(8i64),
         script: raw script_empty(),
+        lib_needs: raw list_init::<StrId>(16i64),
         script_stack: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         input_pos: 0i64,

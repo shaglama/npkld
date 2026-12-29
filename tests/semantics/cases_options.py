@@ -256,6 +256,54 @@ def omagic_with_large_data(t):
     expect(elf.section(".ldata")["sh_addr"] > elf.section(".bss")["sh_addr"], True, ".ldata behind .bss")
 
 
+# --- the order of sections ---------------------------------------------------
+
+def letters(t, *sections, kind='"ax",@progbits'):
+    """Assembler for sections that hold a letter each."""
+    return "".join(section(name, f' .ascii "{letter}"', kind) for name, letter in sections)
+
+
+@case(differs={"lld": "keeps the order of the inputs"})
+def code_is_grouped_by_how_often_it_runs(t):
+    """Compilers tell in the name of a section whether its code runs seldom, once or often. What belongs together stands together."""
+    a = t.obj("a.s", ".text\n.globl _start\n_start: .ascii \"m\"\n" + letters(
+        t, (".text.first", "f"), (".text.unlikely.one", "u"), (".text.hot.one", "h"), (".text.startup.main", "s")))
+    b = t.obj("b.s", letters(
+        t, (".text.sorted.3", "3"), (".text.exit", "e"), (".text.hot", "H"), (".text.sorted.2", "2"), (".text.unlikely", "U"),
+        (".text.hotter", "x"), (".text", "n")))
+    expect(t.elf(t.ld("p", a, b)).content(".text").replace(b"\xcc", b""), b"uUeshH23mfnx", "code")
+    elf = t.elf(t.ld("p", a, b, "-Ttext=0x10000"))
+    expect(sorted(elf.content(".text")[:8]), sorted(b"uUeshH23"), "what stands in front with -Ttext")
+
+
+@case(differs={"bfd": "doesn't know the option"})
+def kinds_of_code_can_stay_apart(t):
+    """-z keep-text-section-prefix has a section for each kind of code."""
+    names = (".text.unlikely", ".text.split", ".text.exit", ".text.startup", ".text.hot", ".text.unknown")
+    a = t.obj("a.s", RET + letters(t, *((name + ".f", "f") for name in names), (".text.other", "o"), (".text.hot", "h")))
+    elf = t.elf(t.ld("p", a, "-z", "keep-text-section-prefix"))
+    expect(sorted(n for n in elf.section_names() if n.startswith(".text")), sorted((".text", *names)), "sections")
+    expect((elf.content(".text.hot"), elf.content(".text")[-1:]), (b"fh", b"o"), "contents")
+    elf = t.elf(t.ld("p", a, "-z", "keep-text-section-prefix", "-z", "nokeep-text-section-prefix"))
+    expect([n for n in elf.section_names() if n.startswith(".text")], [".text"], "sections with the option taken back")
+
+
+@case(differs={"lld": "only sorts what a script places"})
+def sections_can_be_sorted_without_script(t):
+    """--sort-section also sorts what compilers number or name after functions, but no tables."""
+    rw = '"aw",@progbits'
+    a, b = (t.obj(name, code + "".join(section(sec, f' .p2align {p}\n .ascii "{letter}"', rw) for sec, p, letter in secs))
+            for name, code, secs in (
+                ("a.s", RET, ((".data.z", 1, "z"), (".data", 0, "d"), (".table", 0, "1"), (".data.a", 2, "a"))),
+                ("b.s", "", ((".data.b", 3, "b"), (".table", 2, "2"), (".data", 1, "D")))))
+    for how, order in (("name", b"dDabz"), ("alignment", b"bazDd")):
+        elf = t.elf(t.ld("p", a, b, "--sort-section", how))
+        expect(elf.content(".data").replace(b"\0", b""), order, "data by " + how)
+        expect(elf.content(".table").replace(b"\0", b""), b"12", "table")
+    elf = t.elf(t.ld("p", a, b, "--sort-section=alignment", "-Tdata=0x500000"))
+    expect(elf.content(".data").replace(b"\0", b""), b"bazDd", "data by alignment, with -Tdata")
+
+
 # --- kinds of output ---------------------------------------------------------
 
 @case

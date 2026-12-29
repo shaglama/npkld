@@ -234,6 +234,7 @@ A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this ve
 | `-Tbss=ADDRESS` | Put `.bss` here. |
 | `--section-start=NAME=ADDRESS` | Repeatable. Put this output section here. |
 | `--orphan-handling=HOW` | What to do with sections that the linker script doesn't mention: `place` them behind similar ones, which is the default, `warn`, `error` or `discard`. |
+| `--sort-section=HOW` | Sort what else has the order of the inputs: by `name`, or by `alignment`, the greatest first. With a linker script, that's what its patterns [don't sort themselves](LINKER-SCRIPTS.md#which-input-sections-go-where). Without one, it's what goes into `.text`, `.rodata`, `.data`, `.bss` and others that are joined from sections like `.text.main`. |
 | `--split-stack-adjust-size=SIZE` | How much more stack a function compiled with `-fsplit-stack` asks for if it calls code that wasn't. Default: 16384. |
 | `--eh-frame-hdr` | Add a table to the unwind information by which the record of a function is found: `.eh_frame_hdr`, with a `PT_GNU_EH_FRAME` header. Without it, exceptions only work in static programs at a fixed address. GCC and Clang pass this option. |
 | `--no-eh-frame-hdr` | The default. |
@@ -325,6 +326,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z separate-code` | Start code on a page of the file of its own. Otherwise the page of the file where code ends and data begins is mapped for both, which makes a few constants executable, and the file smaller. |
 | `-z separate-loadable-segments` | The same for all loads. |
 | `-z noseparate-code` | The default. |
+| `-z keep-text-section-prefix` | Make sections of their own of code that compilers call `.text.unlikely`, `.text.split`, `.text.exit`, `.text.startup`, `.text.hot` and `.text.unknown`, so that tools can tell how often it runs. A linker script decides this itself. |
+| `-z nokeep-text-section-prefix` | The default: all of it goes into `.text`, but in this order, with `.text.sorted.*` behind the hot code, sorted by name, and the rest of the code at the end. So what runs often shares fewer pages with what doesn't. |
 | `-z pack-relative-relocs` | Pack relative relocations into `.relr.dyn`, and let the program need glibc 2.36, which is the first that can read it. |
 | `-z nopack-relative-relocs` | The default. |
 | `-z origin` | Set `DF_ORIGIN`: paths contain `$ORIGIN`. |
@@ -374,13 +377,11 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `-f NAME`, `--auxiliary=NAME`, `-F NAME`, `--filter=NAME` | Make a filter for another library. |
 | `--just-symbols=FILE` | Take only the addresses of another file. |
 | `--retain-symbols-file=FILE` | Keep only the symbols in a list. |
-| `--sort-section=HOW` | Sort what linker scripts place. Use `SORT` in the script. |
 | `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. |
 | `--icf=HOW` | Fold identical functions. |
 | `--gdb-index` | Make an index for GDB. |
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. |
 | `-EB` | Make a big-endian file. |
 | `-z notext`, `-z textoff` | Allow relocations in read-only sections. |
-| `-z keep-text-section-prefix` | Keep `.text.hot` and the like as sections of the output. |
 
 `--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: the same inputs always give the same output, MD5 has no use here, only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.

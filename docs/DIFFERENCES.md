@@ -45,7 +45,7 @@ The others have these, and npkld refuses to do without them silently:
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--icf`, `--gdb-index`, `--sort-section`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| `--icf`, `--gdb-index`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |
 
 Other machines than x86-64 and other systems than Linux aren't supported.
@@ -90,7 +90,7 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - `/` and `%` count with signs. ld.lld divides without.
 - `ASSERT` is checked when all addresses are final. ld.lld checks it in its first pass too, when sizes aren't known yet.
 - `EXCLUDE_FILE` in front of one pattern counts for this one only. ld.lld applies it to all behind it.
-- What the patterns of one statement take with the same `SORT` is sorted together, and stands in front of what they take without. ld.lld sorts for each pattern and keeps their order. In `*(.a SORT(.b*) SORT(.c*))`, `.a` is the last one with GNU ld and npkld, and the first with ld.lld.
+- What the patterns of one statement take with the same `SORT` is sorted together, as with GNU ld, and stands in front of what they take without. ld.lld sorts for each pattern and keeps their order. In `*(.a SORT(.b*) SORT(.c*))`, `.a` is the last one with npkld, and the first with ld.lld.
 - What `SORT_BY_INIT_PRIORITY` finds equal is sorted by name, and so is what has no number. ld.lld leaves both in the order of the inputs.
 - `REVERSE` by itself sorts by name, from the last one to the first. ld.lld turns the order of the inputs around.
 - Files can be sorted, and `ASCIZ` puts texts into sections. ld.lld takes `SORT` and `ASCIZ` for names of files, or stops.
@@ -108,6 +108,7 @@ Where the two disagree, npkld follows the manual of GNU ld:
 
 Where npkld isn't like GNU ld:
 
+- If one statement has patterns with and without `SORT`, GNU ld mixes what they take. A section that isn't sorted then stands somewhere among the others, depending on its name and on the order of the inputs.
 - The attributes of memory regions, `(rx)` and `(rw)`, mean what they say. GNU ld counts read-only data as writable.
 - A region that doesn't exist is an error. GNU ld warns.
 - If there is no room for the headers in front of the first section, they aren't in memory. GNU ld adds a page for them. ld.lld never moves them away from the start of the image, even if `-Ttext` puts a section there.
@@ -182,6 +183,7 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 None of these changes what a program does. They matter if you compare files byte by byte.
 
 - The order of sections, and the padding between them, is npkld's own. Padding in code is `INT3`, as in ld.lld; only `.init` and `.fini` have NOPs, because control runs through them.
+- Code that a compiler marks as hot, cold, or for the start or the end of the program is grouped [in the order of GNU ld](OPTIONS.md#keywords-of--z). ld.lld keeps the order of the inputs. It also knows `--sort-section` only for linker scripts.
 - The stubs of the PLT are the same as in GNU ld and ld.lld, also those with `ENDBR64`, but an IFUNC of the program always has its stub in `.iplt`. There's no unwind information for them, as in ld.lld.
 - The property note says what all objects say about IBT and shadow stacks, and which level of the instruction set they need. ld.lld leaves out the latter, and GNU ld adds a few more properties.
 - Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.

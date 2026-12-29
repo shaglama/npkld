@@ -252,6 +252,8 @@ pub struct:Options = {
     string:build_id_hex;
     List<uint8>:package_metadata; // --package-metadata
     OrphanMode:orphan_handling;
+    ScrSort:sort_sections;      // --sort-section, for what a script doesn't sort itself
+    bool:text_prefixes;         // -z keep-text-section-prefix
     bool:nmagic;                // -n, -N: loads aren't aligned to pages
     bool:omagic;                // -N: and all of them are writable and executable
     bool:check_sections;        // --[no-]check-sections
@@ -532,6 +534,8 @@ pub func:options_default = Options() never fails {
         build_id_hex: "",
         package_metadata: raw list_init::<uint8>(0i64),
         orphan_handling: OrphanMode.OrphanPlace,
+        sort_sections: ScrSort.SortNone,
+        text_prefixes: false,
         nmagic: false,
         omagic: false,
         check_sections: true,

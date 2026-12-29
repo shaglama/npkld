@@ -11,6 +11,7 @@ use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
@@ -67,7 +68,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("dynamic-linker I hash-style h soname R rpath rpath-link sysroot T script", name) ||
          raw one_of("version-script dynamic-list export-dynamic-symbol export-dynamic-symbol-list", name) ||
          raw one_of("Map oformat orphan-handling init fini defsym wrap exclude-libs image-base", name) ||
-         raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols", name) ||
+         raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols sort-section", name) ||
          raw one_of("pack-dyn-relocs icf compress-debug-sections split-stack-adjust-size", name) ||
          raw one_of("O plugin plugin-opt error-limit", name);
 };
@@ -91,7 +92,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("f auxiliary F filter just-symbols retain-symbols-file sort-section", name) ||
+    pass raw one_of("f auxiliary F filter just-symbols retain-symbols-file", name) ||
          raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name) ||
          raw one_of("default-script dT", name);
@@ -187,7 +188,9 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {
         pass Applied.Yes;
     }
-    if (raw one_of("notext textoff keep-text-section-prefix", a)) {
+    if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
+    if (raw one_of("notext textoff", a)) {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
     }
     int64:eq = raw index_of(a, 61u8);
@@ -204,6 +207,12 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     else if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
     else { s.opts.common_page_size = n; }
     pass Applied.Yes;
+};
+
+func:apply_sort_section = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "name")) { s.opts.sort_sections = ScrSort.SortName; pass Applied.Yes; }
+    if (raw str_eq(v, "alignment")) { s.opts.sort_sections = ScrSort.SortAlignment; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("--sort-section=", v));
 };
 
 func:apply_build_id = Applied(Session->:s, string:v) never fails {
@@ -492,6 +501,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     }
     if (raw str_eq(name, "sysroot")) { s.opts.sysroot = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "sort-section")) { pass raw apply_sort_section(s, v); }
     if (raw str_eq(name, "dependency-file")) { s.opts.dep_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "init")) { s.opts.init_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "fini")) { s.opts.fini_sym = raw str_copy(v); pass Applied.Yes; }

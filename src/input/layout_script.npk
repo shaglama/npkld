@@ -458,6 +458,16 @@ func:sorts_alike = bool(ScrPat->:p, ScrPat->:q) never fails {
     pass p.sort == q.sort && p.tie_sort == q.tie_sort && p.reversed == q.reversed;
 };
 
+// --sort-section sorts what a pattern without SORT takes, and what a single SORT finds equal.
+// SORT_NONE and constructors stay as they are.
+func:sort_as_asked = NIL(Session->:s, ScrPat->:p) never fails {
+    ScrSort:how = s.opts.sort_sections;
+    if (how == ScrSort.SortNone || p.sorts > 1i64) { pass NIL; }
+    if (p.sorts == 0i64) { p.sort = how; pass NIL; }
+    if (p.sort != how && (p.sort == ScrSort.SortName || p.sort == ScrSort.SortAlignment)) { p.tie_sort = how; }
+    pass NIL;
+};
+
 // Say what the patterns of one statement, which begin with number `first`, put in order
 // together. What is sorted comes first, no matter which of several patterns with the same
 // SORT takes it. The rest stands behind that, in the order of the inputs. GNU ld does so too.
@@ -465,6 +475,7 @@ func:sorts_alike = bool(ScrPat->:p, ScrPat->:q) never fails {
 func:make_blocks = NIL(Session->:s, int64:first) never fails {
     int64:stop = s.script.pats.count;
     int64:last = (stop * 2i64) - 1i64;
+    for (int64:i in first...stop) { drop sort_as_asked(s, @s.script.pats[i]); }
     for (int64:i in first...stop) {
         ScrPat:p = s.script.pats[i];
         int64:part = last;

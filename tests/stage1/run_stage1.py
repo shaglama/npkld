@@ -221,7 +221,7 @@ def test_at03(td: Path):
         ["-z", "notext", "a.o"],
         ["-z", "cet-report", "a.o"],
         ["-z", "cet-report=maybe", "a.o"],
-        ["-z", "keep-text-section-prefix", "a.o"],
+        ["--sort-section=size", "a.o"],
         ["-z", "bogus-z", "a.o"],
         ["-z", "max-page-size=3000", "a.o"],
         ["-soname"],

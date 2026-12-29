@@ -571,6 +571,28 @@ def reverse_sorts_from_the_end(t):
     t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", "REVERSE")
 
 
+@case
+def option_sorts_what_the_script_does_not(t):
+    """--sort-section sorts what patterns without SORT take, and what a single SORT finds equal."""
+    a, b = (t.obj(name, code + "".join(section(sec, f" .p2align {p}\n .byte {v}", RW) for sec, p, v in secs))
+            for name, code, secs in (
+                ("a.s", RET, ((".m.d", 0, 0xd), (".m.c", 0, 0xc), (".m.a", 1, 0xa), (".m", 2, 1))),
+                ("b.s", "", ((".m.b", 2, 0xb), (".m.a", 3, 0xaa), (".m", 0, 2)))))
+    for patterns, how, wanted in (
+            ("*(.m .m.*)", "name", [1, 2, 0xa, 0xaa, 0xb, 0xc, 0xd]),
+            ("*(.m .m.*)", "alignment", [0xaa, 1, 0xb, 0xa, 0xd, 0xc, 2]),
+            ("*(.m) *(.m.*)", "alignment", [1, 2, 0xaa, 0xb, 0xa, 0xd, 0xc]),
+            ("*(SORT_NONE(.m.*))", "name", [0xd, 0xc, 0xa, 0xb, 0xaa]),
+            ("*(SORT(.m.*))", "alignment", [0xaa, 0xa, 0xb, 0xc, 0xd]),
+            ("*(SORT_BY_ALIGNMENT(.m.*))", "name", [0xaa, 0xb, 0xa, 0xc, 0xd]),
+            ("*(SORT(SORT_BY_ALIGNMENT(.m.*)))", "name", [0xaa, 0xa, 0xb, 0xc, 0xd]),
+            ("*(SORT_BY_INIT_PRIORITY(.m.*))", "alignment", [0xa, 0xaa, 0xb, 0xc, 0xd])):
+        if t.linker == "lld" and "PRIORITY" in patterns:  # sorts constructors by alignment then
+            continue
+        elf = t.elf(t.ld("p", a, b, script(t, "SECTIONS { .text : { *(.text) } .all : { %s } }" % patterns), "--sort-section=" + how))
+        expect([v for v in elf.content(".all") if v], wanted, f"{patterns} by {how}")
+
+
 @case(differs={"lld": "can't sort files"})
 def files_are_sorted_by_name(t):
     """SORT and REVERSE around the file sort by its path, and by the names of members in an archive."""

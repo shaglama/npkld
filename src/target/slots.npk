@@ -220,6 +220,7 @@ func:give_tls = NIL(Session->:s, SymId:sid, uint8:needs) never fails {
     if ((needs & NEED_TLSDESC) != 0u8) {
         GotSlotId:id = raw add_got_slot(s, GotKind.GotTlsDesc, sid, 2i64);
         s.symbols[sid.i - 1i64].tls_desc_slot = id;
+        s.slot_plan.has_descriptors = true;
         drop add_table_reloc(s, Made.Got, s.got_slots[id.i - 1i64].offset, R_X86_64_TLSDESC, sid);
     }
     pass NIL;

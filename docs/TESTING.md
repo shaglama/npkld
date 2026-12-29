@@ -55,7 +55,7 @@ The numbers `AT-01` to `AT-31` are those of [the plan](../roadmap/plan/05-MASTER
 
 | Gate | What it checks |
 | --- | --- |
-| `semantics` | About 400 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
+| `semantics` | More than 400 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. |
 | `semantics-O0` | The same with npkld built without optimization, which would show a fault of the compiler. |
 | `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
 | `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, and every fifth keeps its relocations. |

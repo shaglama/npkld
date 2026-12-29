@@ -339,6 +339,7 @@ pub struct:SlotPlan = {
     GotSlotId:tls_ld_slot; // the module's own TLS pair, or NO_GOT_SLOT
     SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM
     bool:has_static_tls;
+    bool:has_descriptors;  // TLS descriptors are left for the loader
     int64:got_count;
     int64:plt_count;
     int64:plt_got_count;

@@ -289,23 +289,46 @@ func:add_verneed = int64(Session->:s, VerNeedLib->:lib, StrId:version) never fai
     pass a;
 };
 
-// A glibc that doesn't know .relr.dyn would run the program all the same, with words
-// that were never moved. One that does has a version for the program to ask for.
-func:need_relr_version = NIL(Session->:s) never fails {
-    if (!s.opts.relr_version || !(raw has_made(s, Made.RelrDyn))) { pass NIL; }
+// Whether a library that this module needs versions of is glibc.
+func:is_glibc = bool(Session->:s, VerNeedLib:lib) never fails {
+    if (!(raw str_starts_lit(s, lib.soname, "libc.so."))) { pass false; }
+    int64:a = lib.first_aux;
+    while (a >= 0i64) decreases s.verneed_auxs.count - a {
+        if (raw str_starts_lit(s, s.verneed_auxs[a].ver_name, "GLIBC_2.")) { pass true; }
+        a = s.verneed_auxs[a].next;
+    }
+    pass false;
+};
+
+func:defines_version = bool(Session->:s, VerNeedLib:lib, StrId:version) never fails {
+    for (int64:i in 0i64...s.shared_verdefs.count) {
+        SharedVerDef:v = s.shared_verdefs[i];
+        if (v.name.i == version.i && s.files[v.file.i - 1i64].soname.i == lib.soname.i) { pass true; }
+    }
+    pass false;
+};
+
+// Need a version of glibc that has no symbols, and only says what this glibc can do.
+func:need_ability = NIL(Session->:s, string:name, bool:only_if_there) never fails {
+    StrId:version = raw intern_str(s, name);
     for (int64:l in 0i64...s.verneed_libs.count) {
         VerNeedLib:lib = s.verneed_libs[l];
-        if (!(raw str_starts_lit(s, lib.soname, "libc.so."))) { continue; }
-        bool:is_glibc = false;
-        int64:a = lib.first_aux;
-        while (a >= 0i64) decreases s.verneed_auxs.count - a {
-            if (raw str_starts_lit(s, s.verneed_auxs[a].ver_name, "GLIBC_2.")) { is_glibc = true; }
-            a = s.verneed_auxs[a].next;
-        }
-        if (!is_glibc) { continue; }
-        a = raw add_verneed(s, @lib, raw intern_str(s, "GLIBC_ABI_DT_RELR"));
+        if (!(raw is_glibc(s, lib)) || (only_if_there && !(raw defines_version(s, lib, version)))) { continue; }
+        int64:a = raw add_verneed(s, @lib, version);
         s.verneed_auxs[a].weak_only = false;
         s.verneed_libs[l] = lib;
+    }
+    pass NIL;
+};
+
+// Older ones would load the output all the same, and then go wrong: without knowing .relr.dyn
+// they leave words where they were linked, and before 2.40 the functions behind TLS descriptors
+// lost registers.
+func:need_abilities = NIL(Session->:s) never fails {
+    if (s.opts.relr_version && (raw has_made(s, Made.RelrDyn))) { drop need_ability(s, "GLIBC_ABI_DT_RELR", false); }
+    TlsVersion:rule = s.opts.tls_version;
+    if (s.slot_plan.has_descriptors && rule != TlsVersion.TlsVersionNever) {
+        drop need_ability(s, "GLIBC_ABI_GNU2_TLS", rule == TlsVersion.TlsVersionIfThere);
     }
     pass NIL;
 };
@@ -344,7 +367,7 @@ func:plan_verneeds = uint64(Session->:s, uint16:first_ndx) never fails {
         if (!weak) { s.verneed_auxs[a].weak_only = false; }
         drop list_push(@aux_of, a);
     }
-    drop need_relr_version(s);
+    drop need_abilities(s);
     uint16:ndx = first_ndx;
     for (int64:l in 0i64...s.verneed_libs.count) {
         int64:a = s.verneed_libs[l].first_aux;

@@ -83,6 +83,21 @@ def unneeded_library_leaves_no_trace(t):
     expect_not_in("libu.so", elf.dynamic_strings(DT_NEEDED), "DT_NEEDED")
 
 
+@case(differs={"lld": "names it by the whole path of the output"})
+def library_without_a_soname_is_called_like_its_file(t):
+    """The first of a library's versions is its name, which must not depend on the directory."""
+    t.file("v.map", "V1 { global: one; local: *; };")
+    a = t.obj("a.c", "int one(void){ return 1; }", "-fPIC")
+    outputs = []
+    for directory in ("here", "there"):
+        t.file(f"{directory}/note", "")
+        t.ld(f"{directory}/libone.so", a, "-shared", "--version-script=v.map")
+        outputs.append((t.dir / directory / "libone.so").read_bytes())
+    expect(outputs[0] == outputs[1], True, "the same bytes")
+    names = t.elf("here/libone.so").content(".dynstr").split(b"\0")
+    expect_in(b"libone.so", names, ".dynstr")
+
+
 @case
 def linker_made_names_have_a_section(t):
     """An address that the linker makes up moves with a PIE, so it isn't absolute."""

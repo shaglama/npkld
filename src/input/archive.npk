@@ -10,7 +10,6 @@
 mod:archive;
 
 use "../../.nitpick/lib/nfs.npk".*;
-use "../../.nitpick/lib/nsys.npk".*;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
@@ -24,8 +23,6 @@ use "../io/diag_json.npk".*;
 use "./elf_reader.npk".*;
 use "./linker_script.npk".*;
 use "../resolve/symtab.npk".*;
-
-func:NR_READ_SYSCALL = int64() pure never fails { pass 0i64; };
 
 func:match_magic_8 = bool(Session->:s, int64:off, int64:len, string:mag) never fails {
     if (len < 8i64 || mag.len != 8i64) { pass false; }
@@ -92,31 +89,13 @@ func:load_thin_member_bytes = bool(Session->:s, string:dir_path, string:rel_path
     }
     fd:mfd = rmfd.value;
 
-    int64:start_off = s.raw_bytes.count;
-    int64:cap = 65536i64;
-    wild int8->:buf = alloc(cap);
-    bool:read_ok = true;
-    int64:max_chunks = 65536i64; // up to 4 GiB cap
-    while (max_chunks > 0i64) decreases max_chunks {
-        max_chunks = max_chunks - 1i64;
-        Result<int64>:rr = sys(raw NR_READ_SYSCALL(), mfd, buf, cap);
-        if (rr.is_error) { read_ok = false; break; }
-        if (rr.value <= 0i64) { break; }
-        int64:got = rr.value;
-        drop list_reserve(@s.raw_bytes, got);
-        for (int64:i in 0i64...got) {
-            drop list_push(@s.raw_bytes, buf[i] =>! uint8);
-        }
-    }
-    dalloc(buf);
+    bool:read_ok = raw load_fd_bytes(s, mfd => int64, out_off, out_len);
     Result<NIL>:cm = close(mfd);
     if (cm.is_error) { }
     if (!read_ok) {
         discard(raw diag_record(s, CLI_INPUT_READ, rel_path, ap));
         pass false;
     }
-    (<-out_off) = start_off;
-    (<-out_len) = s.raw_bytes.count - start_off;
     pass true;
 };
 

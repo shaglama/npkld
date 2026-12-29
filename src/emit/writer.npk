@@ -4,7 +4,6 @@
 
 mod:writer;
 
-use "../../.nitpick/lib/nio.npk".*;
 use "../../.nitpick/lib/nsys.npk".*;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
@@ -16,6 +15,7 @@ use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../io/cursor.npk".*;
+use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "../target/plt_stubs.npk".*;
 use "../layout/dyn_eh.npk".*;
@@ -53,7 +53,7 @@ func:emit_shdr = NIL(List<uint8>->:out, uint32:name, uint32:typ, uint64:flags,
 };
 
 // Atomically write `img` to `path` (beside final name + rename) with mode `mode`.
-pub func:write_file_atomic = bool(Session->:s, string:path, List<uint8>->:img, int64:mode) never fails {
+pub func:write_file_atomic = bool(Session->:s, string:path, uint8[]:img, int64:mode) never fails {
     if (raw str_eq(path, "/dev/null")) {
         pass true;
     }
@@ -82,22 +82,7 @@ pub func:write_file_atomic = bool(Session->:s, string:path, List<uint8>->:img, i
     }
     fd:out_fd = (rfd.value =>! int32) =>! fd;
 
-    int64:chunk_cap = 65536i64;
-    wild int8->:buf = alloc(chunk_cap);
-    int64:total = img.count;
-    int64:pos = 0i64;
-    bool:write_ok = true;
-    while (pos < total) decreases total - pos {
-        int64:n = total - pos;
-        if (n > chunk_cap) { n = chunk_cap; }
-        for (int64:i in 0i64...n) {
-            buf[i] = (<-img)[pos + i] =>! int8;
-        }
-        Result<NIL>:rw = nio_write_all(out_fd, buf, n);
-        if (rw.is_error) { write_ok = false; break; }
-        pos = pos + n;
-    }
-    dalloc(buf);
+    bool:write_ok = raw bytes_write_fd(img, out_fd => int64);
 
     Result<NIL>:rc = close(out_fd);
     if (!write_ok || rc.is_error) {
@@ -118,7 +103,7 @@ pub func:write_file_atomic = bool(Session->:s, string:path, List<uint8>->:img, i
     pass true;
 };
 
-func:copy_alloc_inputs = NIL(Session->:s, List<uint8>->:img, List<ScriptDataPatch>->:patches) never fails {
+func:copy_alloc_inputs = NIL(Session->:s, uint8[]:img, List<ScriptDataPatch>->:patches) never fails {
     bool:compact_eh = (!s.eh_fallback_raw && s.dyn_tbls.sec_eh_frame.i > 0i64);
 
     // 1a. Copy non-merged alloc input sections (skipping compacted .eh_frame).
@@ -136,9 +121,7 @@ func:copy_alloc_inputs = NIL(Session->:s, List<uint8>->:img, List<ScriptDataPatc
         int64:src_base = f.data_off + (sec.sh_offset =>! int64);
         int64:dst_base = (os.file_off + sec.out_offset) =>! int64;
         int64:sz = sec.sh_size =>! int64;
-        for (int64:b in 0i64...sz) {
-            (<-img)[dst_base + b] = s.raw_bytes[src_base + b];
-        }
+        drop bytes_copy(img, dst_base, s.raw_bytes, src_base, sz);
     }
 
     // 1b. Copy canonical deduplicated SHF_MERGE fragments.
@@ -151,9 +134,7 @@ func:copy_alloc_inputs = NIL(Session->:s, List<uint8>->:img, List<ScriptDataPatc
         int64:src_base = f.data_off + (sec.sh_offset =>! int64) + (mf.src_off =>! int64);
         int64:dst_base = (os.file_off + mf.out_off) =>! int64;
         int64:sz = mf.size =>! int64;
-        for (int64:b in 0i64...sz) {
-            (<-img)[dst_base + b] = s.raw_bytes[src_base + b];
-        }
+        drop bytes_copy(img, dst_base, s.raw_bytes, src_base, sz);
     }
 
     // 1c. Apply -T linker script BYTE/SHORT/LONG/QUAD data patches.
@@ -171,8 +152,23 @@ func:copy_alloc_inputs = NIL(Session->:s, List<uint8>->:img, List<ScriptDataPatc
     pass NIL;
 };
 
+// Extend the image to a multiple of `align`, then by `n` zero bytes. Returns
+// the file offset of the first new byte.
+func:img_extend = uint64(Session->:s, uint64:align, uint64:n) never fails {
+    uint64:off = raw align_up(s.img_map.used =>! uint64, align);
+    int64:want = (off + n) =>! int64;
+    if (!(raw region_grow(@s.img_map, want - s.img_map.used))) { !!! HeapOom; }
+    pass off;
+};
+
+func:img_append_list = uint64(Session->:s, uint64:align, List<uint8>->:bytes) never fails {
+    uint64:off = raw img_extend(s, align, bytes.count =>! uint64);
+    drop bytes_put_list(raw region_view(s.img_map), off =>! int64, bytes);
+    pass off;
+};
+
 // Append kept non-alloc .debug_* sections after loaded segments and apply their relocations.
-func:append_debug_sections = NIL(Session->:s, List<uint8>->:img) never fails {
+func:append_debug_sections = NIL(Session->:s) never fails {
     if (s.opts.strip_all) { pass NIL; }
     int64:first_dbg_oid = s.out_secs.count;
 
@@ -217,12 +213,8 @@ func:append_debug_sections = NIL(Session->:s, List<uint8>->:img) never fails {
     // Allocate file space in `img` for each debug OutSec and copy bytes.
     for (int64:oi in first_dbg_oid...s.out_secs.count) {
         OutSec:os = s.out_secs[oi];
-        uint64:cur = img.count =>! uint64;
-        uint64:al_cur = raw align_up(cur, os.align);
-        if (al_cur > cur) { drop emit_zeros(img, (al_cur - cur) =>! int64); }
-        os.file_off = al_cur;
+        os.file_off = raw img_extend(s, os.align, os.size);
         s.out_secs[oi] = os;
-        drop emit_zeros(img, os.size =>! int64);
     }
 
     for (int64:si in 0i64...s.input_secs.count) {
@@ -234,26 +226,23 @@ func:append_debug_sections = NIL(Session->:s, List<uint8>->:img) never fails {
         int64:src = f.data_off + (sec.sh_offset =>! int64);
         int64:dst = (os.file_off + sec.out_offset) =>! int64;
         int64:sz = sec.sh_size =>! int64;
-        for (int64:b in 0i64...sz) {
-            (<-img)[dst + b] = s.raw_bytes[src + b];
-        }
+        drop bytes_copy(raw region_view(s.img_map), dst, s.raw_bytes, src, sz);
     }
 
-    drop apply_debug_relocs(s, img);
+    drop apply_debug_relocs(s, raw region_view(s.img_map));
     pass NIL;
 };
 
 // Emit final output file (ELF64 or FlatBinary), patch build-id, write -Map if requested.
 pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptDataPatch>->:patches) never fails {
-    int64:init_len = loaded_file_end =>! int64;
-    List<uint8>:img = raw list_init::<uint8>(init_len + 4096i64);
-    drop emit_zeros(@img, init_len);
+    discard(raw img_extend(s, 1u64, loaded_file_end));
+    uint8[]:img = raw region_view(s.img_map);
 
     // 1. Copy alloc section contents, merge fragments, and script data values.
-    drop copy_alloc_inputs(s, @img, patches);
+    drop copy_alloc_inputs(s, img, patches);
 
     // 2. Apply all alloc x86-64 relocations (including TLS & GOTPCRELX).
-    if (!(raw apply_x64_relocs(s, @img))) {
+    if (!(raw apply_x64_relocs(s, img))) {
         pass false;
     }
 
@@ -261,15 +250,15 @@ pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptData
     if (s.opts.mode == LinkMode.FlatBinary) {
         if (s.opts.map_file.len > 0i64) {
             List<uint8>:mbytes = raw build_map_bytes(s);
-            if (!(raw write_file_atomic(s, s.opts.map_file, @mbytes, 420i64))) { pass false; }
+            if (!(raw write_file_atomic(s, s.opts.map_file, mbytes[0i64...mbytes.count], 420i64))) { pass false; }
         }
-        pass raw write_file_atomic(s, s.opts.output, @img, 420i64);
+        pass raw write_file_atomic(s, s.opts.output, img, 420i64);
     }
 
     // 3. Emit PLT/PLT.GOT/IPLT/GOT, dynamic tables, and compacted .eh_frame/.eh_frame_hdr.
-    drop emit_plt_and_got(s, @img);
-    drop emit_dynamic_tables(s, @img);
-    if (!(raw emit_eh_frame_and_hdr(s, @img))) {
+    drop emit_plt_and_got(s, img);
+    drop emit_dynamic_tables(s, img);
+    if (!(raw emit_eh_frame_and_hdr(s, img))) {
         pass false;
     }
 
@@ -289,7 +278,7 @@ pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptData
     }
 
     // 5. Append preserved non-alloc .debug_* sections and apply their relocations.
-    drop append_debug_sections(s, @img);
+    drop append_debug_sections(s);
 
     // 6. Build .shstrtab, optional .symtab + .strtab, and section header table.
     List<uint8>:shstr = raw list_init::<uint8>(256i64);
@@ -361,95 +350,87 @@ pub func:emit_output = bool(Session->:s, uint64:loaded_file_end, List<ScriptData
     uint64:symtab_off = 0u64;
     uint64:strtab_off = 0u64;
     if (emit_syms) {
-        uint64:pad_s = (raw align_up(img.count =>! uint64, 8u64)) - (img.count =>! uint64);
-        drop emit_zeros(@img, pad_s =>! int64);
-        symtab_off = img.count =>! uint64;
-        drop list_reserve(@img, symtab_bytes.count);
-        for (int64:i in 0i64...symtab_bytes.count) { drop list_push(@img, symtab_bytes[i]); }
-        strtab_off = img.count =>! uint64;
-        drop list_reserve(@img, strtab_bytes.count);
-        for (int64:i in 0i64...strtab_bytes.count) { drop list_push(@img, strtab_bytes[i]); }
+        symtab_off = raw img_append_list(s, 8u64, @symtab_bytes);
+        strtab_off = raw img_append_list(s, 1u64, @strtab_bytes);
     }
-    uint64:shstr_off = img.count =>! uint64;
-    drop list_reserve(@img, shstr.count);
-    for (int64:i in 0i64...shstr.count) { drop list_push(@img, shstr[i]); }
-
-    uint64:pad_sh = (raw align_up(img.count =>! uint64, 8u64)) - (img.count =>! uint64);
-    drop emit_zeros(@img, pad_sh =>! int64);
-    uint64:e_shoff = img.count =>! uint64;
+    uint64:shstr_off = raw img_append_list(s, 1u64, @shstr);
 
     int64:extra_secs = is (emit_syms) : 3i64 : 1i64;
     int64:shnum = 1i64 + s.out_secs.count + extra_secs;
     int64:shstrndx = shnum - 1i64;
 
     // Shdr[0]: SHT_NULL
-    drop emit_shdr(@img, 0u32, SHT_NULL, 0u64, 0u64, 0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
+    List<uint8>:shdrs = raw list_init::<uint8>(shnum * 64i64);
+    drop emit_shdr(@shdrs, 0u32, SHT_NULL, 0u64, 0u64, 0u64, 0u64, 0u32, 0u32, 0u64, 0u64);
     for (int64:oi in 0i64...s.out_secs.count) {
         OutSec:os = s.out_secs[oi];
-        drop emit_shdr(@img, osec_name_offs[oi], os.sh_type, os.sh_flags,
+        drop emit_shdr(@shdrs, osec_name_offs[oi], os.sh_type, os.sh_flags,
                        os.vaddr, os.file_off, os.size, os.sh_link, os.sh_info,
                        os.align, os.entsize);
     }
     if (emit_syms) {
         uint32:str_shndx = (1i64 + s.out_secs.count + 1i64) =>! uint32;
-        drop emit_shdr(@img, symtab_name_off, SHT_SYMTAB, 0u64, 0u64,
+        drop emit_shdr(@shdrs, symtab_name_off, SHT_SYMTAB, 0u64, 0u64,
                        symtab_off, symtab_bytes.count =>! uint64,
                        str_shndx, 1u32, 8u64, ELF64_SYM_SIZE);
-        drop emit_shdr(@img, strtab_name_off, SHT_STRTAB, 0u64, 0u64,
+        drop emit_shdr(@shdrs, strtab_name_off, SHT_STRTAB, 0u64, 0u64,
                        strtab_off, strtab_bytes.count =>! uint64,
                        0u32, 0u32, 1u64, 0u64);
     }
-    drop emit_shdr(@img, shstr_name_off, SHT_STRTAB, 0u64, 0u64,
+    drop emit_shdr(@shdrs, shstr_name_off, SHT_STRTAB, 0u64, 0u64,
                    shstr_off, shstr.count =>! uint64, 0u32, 0u32, 1u64, 0u64);
 
+    uint64:e_shoff = raw img_append_list(s, 8u64, @shdrs);
+
     // 7. Patch Elf64_Ehdr at offset 0.
+    img = raw region_view(s.img_map);
     uint16:e_type = ET_EXEC;
     if (raw link_mode_is_pic(s.opts.mode)) { e_type = ET_DYN; }
-    drop patch_u8(@img, 0i64, ELFMAG0);
-    drop patch_u8(@img, 1i64, ELFMAG1);
-    drop patch_u8(@img, 2i64, ELFMAG2);
-    drop patch_u8(@img, 3i64, ELFMAG3);
-    drop patch_u8(@img, 4i64, ELFCLASS64);
-    drop patch_u8(@img, 5i64, ELFDATA2LSB);
-    drop patch_u8(@img, 6i64, EV_CURRENT);
-    drop patch_u8(@img, 7i64, ELFOSABI_NONE);
-    drop patch_u16(@img, 16i64, e_type);
-    drop patch_u16(@img, 18i64, EM_X86_64);
-    drop patch_u32(@img, 20i64, 1u32);
-    drop patch_u64(@img, 24i64, e_entry);
-    drop patch_u64(@img, 32i64, 64u64);
-    drop patch_u64(@img, 40i64, e_shoff);
-    drop patch_u32(@img, 48i64, 0u32);
-    drop patch_u16(@img, 52i64, ELF64_EHDR_SIZE);
-    drop patch_u16(@img, 54i64, ELF64_PHDR_SIZE);
-    drop patch_u16(@img, 56i64, s.phdrs.count =>! uint16);
-    drop patch_u16(@img, 58i64, ELF64_SHDR_SIZE);
-    drop patch_u16(@img, 60i64, shnum =>! uint16);
-    drop patch_u16(@img, 62i64, shstrndx =>! uint16);
+    drop patch_u8(img, 0i64, ELFMAG0);
+    drop patch_u8(img, 1i64, ELFMAG1);
+    drop patch_u8(img, 2i64, ELFMAG2);
+    drop patch_u8(img, 3i64, ELFMAG3);
+    drop patch_u8(img, 4i64, ELFCLASS64);
+    drop patch_u8(img, 5i64, ELFDATA2LSB);
+    drop patch_u8(img, 6i64, EV_CURRENT);
+    drop patch_u8(img, 7i64, ELFOSABI_NONE);
+    drop patch_u16(img, 16i64, e_type);
+    drop patch_u16(img, 18i64, EM_X86_64);
+    drop patch_u32(img, 20i64, 1u32);
+    drop patch_u64(img, 24i64, e_entry);
+    drop patch_u64(img, 32i64, 64u64);
+    drop patch_u64(img, 40i64, e_shoff);
+    drop patch_u32(img, 48i64, 0u32);
+    drop patch_u16(img, 52i64, ELF64_EHDR_SIZE);
+    drop patch_u16(img, 54i64, ELF64_PHDR_SIZE);
+    drop patch_u16(img, 56i64, s.phdrs.count =>! uint16);
+    drop patch_u16(img, 58i64, ELF64_SHDR_SIZE);
+    drop patch_u16(img, 60i64, shnum =>! uint16);
+    drop patch_u16(img, 62i64, shstrndx =>! uint16);
 
     // 8. Patch Elf64_Phdr table at offset 64.
     for (int64:pi in 0i64...s.phdrs.count) {
         Phdr:ph = s.phdrs[pi];
         int64:po = 64i64 + (pi * 56i64);
-        drop patch_u32(@img, po + 0i64, ph.p_type);
-        drop patch_u32(@img, po + 4i64, ph.p_flags);
-        drop patch_u64(@img, po + 8i64, ph.p_offset);
-        drop patch_u64(@img, po + 16i64, ph.p_vaddr);
-        drop patch_u64(@img, po + 24i64, ph.p_paddr);
-        drop patch_u64(@img, po + 32i64, ph.p_filesz);
-        drop patch_u64(@img, po + 40i64, ph.p_memsz);
-        drop patch_u64(@img, po + 48i64, ph.p_align);
+        drop patch_u32(img, po + 0i64, ph.p_type);
+        drop patch_u32(img, po + 4i64, ph.p_flags);
+        drop patch_u64(img, po + 8i64, ph.p_offset);
+        drop patch_u64(img, po + 16i64, ph.p_vaddr);
+        drop patch_u64(img, po + 24i64, ph.p_paddr);
+        drop patch_u64(img, po + 32i64, ph.p_filesz);
+        drop patch_u64(img, po + 40i64, ph.p_memsz);
+        drop patch_u64(img, po + 48i64, ph.p_align);
     }
 
     // 9. Patch --build-id over the complete finished file bytes (doc 03 §6).
-    drop emit_and_patch_build_id(s, @img);
+    drop emit_and_patch_build_id(s, img);
 
     // 10. Optional -Map=FILE.
     if (s.opts.map_file.len > 0i64) {
         List<uint8>:mbytes = raw build_map_bytes(s);
-        if (!(raw write_file_atomic(s, s.opts.map_file, @mbytes, 420i64))) { pass false; }
+        if (!(raw write_file_atomic(s, s.opts.map_file, mbytes[0i64...mbytes.count], 420i64))) { pass false; }
     }
 
     int64:mode = is (s.opts.mode == LinkMode.SharedDso) : 420i64 : 493i64;
-    pass raw write_file_atomic(s, s.opts.output, @img, mode);
+    pass raw write_file_atomic(s, s.opts.output, img, mode);
 };

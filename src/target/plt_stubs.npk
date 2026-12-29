@@ -15,7 +15,7 @@ use "../io/cursor.npk".*;
 //   FF 35 <GOTPLT+8 - next>     push qword ptr [rip + disp32]
 //   FF 25 <GOTPLT+16 - next>    jmp  qword ptr [rip + disp32]
 //   0F 1F 40 00                 nop  dword ptr [rax + 0]
-func:write_plt0 = NIL(List<uint8>->:img, int64:foff, uint64:plt0_va, uint64:gotplt_va) never fails {
+func:write_plt0 = NIL(uint8[]:img, int64:foff, uint64:plt0_va, uint64:gotplt_va) never fails {
     uint64:d1 = (gotplt_va +% 8u64) -% (plt0_va +% 6u64);
     uint64:d2 = (gotplt_va +% 16u64) -% (plt0_va +% 12u64);
     drop patch_u8(img, foff + 0i64, 0FFhexu8);
@@ -35,7 +35,7 @@ func:write_plt0 = NIL(List<uint8>->:img, int64:foff, uint64:plt0_va, uint64:gotp
 //   FF 25 <slot - next>   jmp qword ptr [rip + disp32]
 //   68 <rela_plt_idx>     push imm32
 //   E9 <PLT0 - next>      jmp PLT0
-func:write_pltn = NIL(List<uint8>->:img, int64:foff, uint64:pltn_va,
+func:write_pltn = NIL(uint8[]:img, int64:foff, uint64:pltn_va,
                       uint64:plt0_va, uint64:slot_va, uint32:rela_idx) never fails {
     uint64:d_slot = slot_va -% (pltn_va +% 6u64);
     uint64:d_plt0 = plt0_va -% (pltn_va +% 16u64);
@@ -50,7 +50,7 @@ func:write_pltn = NIL(List<uint8>->:img, int64:foff, uint64:pltn_va,
 };
 
 // Emit 8-byte .plt.got stub: `FF 25 <slot - next> 66 90` (doc 03 §2.3).
-func:write_plt_got = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
+func:write_plt_got = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
     uint64:d_slot = slot_va -% (stub_va +% 6u64);
     drop patch_u8(img, foff + 0i64, 0FFhexu8);
     drop patch_u8(img, foff + 1i64, 025hexu8);
@@ -61,7 +61,7 @@ func:write_plt_got = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:s
 };
 
 // Emit 16-byte .iplt stub: `FF 25 <slot - next>` padded to 16 bytes with 0xCC/0x90 (doc 02 §3).
-func:write_iplt = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
+func:write_iplt = NIL(uint8[]:img, int64:foff, uint64:stub_va, uint64:slot_va) never fails {
     uint64:d_slot = slot_va -% (stub_va +% 6u64);
     drop patch_u8(img, foff + 0i64, 0FFhexu8);
     drop patch_u8(img, foff + 1i64, 025hexu8);
@@ -73,7 +73,7 @@ func:write_iplt = NIL(List<uint8>->:img, int64:foff, uint64:stub_va, uint64:slot
 };
 
 // Write all .plt, .plt.got, .iplt, .got.plt reserved/lazy entries, and .got initial values.
-pub func:emit_plt_and_got = NIL(Session->:s, List<uint8>->:img) never fails {
+pub func:emit_plt_and_got = NIL(Session->:s, uint8[]:img) never fails {
     uint64:got_va = 0u64;
     int64:got_foff = 0i64;
     if (s.dyn_tbls.sec_got.i > 0i64) {

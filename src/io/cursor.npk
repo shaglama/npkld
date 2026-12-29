@@ -9,6 +9,7 @@ mod:cursor;
 use "../contracts/handles.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "./region.npk".*;
 
 pub error:ECursorBounds;
 pub error:ECursorOverflow;
@@ -56,47 +57,26 @@ pub func:cur_u8 = uint8(Session->:s, BinCursor:c, uint64:off) {
 
 pub func:cur_u16 = uint16(Session->:s, BinCursor:c, uint64:off) {
     relay cur_check(c, off, 2u64);
-    int64:p = c.base + (off =>! int64);
-    uint16:b0 = s.raw_bytes[p] => uint16;
-    uint16:b1 = s.raw_bytes[p + 1i64] => uint16;
-    pass b0 | (b1 << 8u16);
+    pass raw load_u16(s.raw_bytes, c.base + (off =>! int64));
 };
 
 pub func:cur_u32 = uint32(Session->:s, BinCursor:c, uint64:off) {
     relay cur_check(c, off, 4u64);
-    int64:p = c.base + (off =>! int64);
-    uint32:b0 = s.raw_bytes[p] => uint32;
-    uint32:b1 = s.raw_bytes[p + 1i64] => uint32;
-    uint32:b2 = s.raw_bytes[p + 2i64] => uint32;
-    uint32:b3 = s.raw_bytes[p + 3i64] => uint32;
-    pass b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32);
+    pass raw load_u32(s.raw_bytes, c.base + (off =>! int64));
 };
 
 pub func:cur_u32_be = uint32(Session->:s, BinCursor:c, uint64:off) {
-    relay cur_check(c, off, 4u64);
-    int64:p = c.base + (off =>! int64);
-    uint32:b0 = s.raw_bytes[p] => uint32;
-    uint32:b1 = s.raw_bytes[p + 1i64] => uint32;
-    uint32:b2 = s.raw_bytes[p + 2i64] => uint32;
-    uint32:b3 = s.raw_bytes[p + 3i64] => uint32;
-    pass (b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3;
+    uint32:v = relay cur_u32(s, c, off);
+    pass (v << 24u32) | ((v & 0FF00hexu32) << 8u32) | ((v >> 8u32) & 0FF00hexu32) | (v >> 24u32);
 };
 
 pub func:cur_u64 = uint64(Session->:s, BinCursor:c, uint64:off) {
     relay cur_check(c, off, 8u64);
-    int64:p = c.base + (off =>! int64);
-    uint64:lo = (s.raw_bytes[p] => uint64) |
-                ((s.raw_bytes[p + 1i64] => uint64) << 8u64) |
-                ((s.raw_bytes[p + 2i64] => uint64) << 16u64) |
-                ((s.raw_bytes[p + 3i64] => uint64) << 24u64);
-    uint64:hi = (s.raw_bytes[p + 4i64] => uint64) |
-                ((s.raw_bytes[p + 5i64] => uint64) << 8u64) |
-                ((s.raw_bytes[p + 6i64] => uint64) << 16u64) |
-                ((s.raw_bytes[p + 7i64] => uint64) << 24u64);
-    pass lo | (hi << 32u64);
+    pass raw load_u64(s.raw_bytes, c.base + (off =>! int64));
 };
 
 pub func:cur_u64_be = uint64(Session->:s, BinCursor:c, uint64:off) {
+    relay cur_check(c, off, 8u64);
     uint32:hi = relay cur_u32_be(s, c, off);
     uint32:lo = relay cur_u32_be(s, c, off + 4u64);
     pass ((hi => uint64) << 32u64) | (lo => uint64);
@@ -112,15 +92,9 @@ pub func:cur_i64 = int64(Session->:s, BinCursor:c, uint64:off) {
 pub func:cur_intern_cstr = StrId(Session->:s, BinCursor:c, uint64:off) {
     relay cur_check(c, off, 1u64);
     int64:start = c.base + (off =>! int64);
-    int64:lim = c.base + c.len;
-    int64:p = start;
-    while (p < lim) decreases lim - p {
-        if (s.raw_bytes[p] == 0u8) {
-            pass raw intern_raw(s, start, p - start);
-        }
-        p = p + 1i64;
-    }
-    fail ECursorBounds;
+    int64:n = raw bytes_cstr_len(s.raw_bytes, start, c.base + c.len);
+    if (n < 0i64) { fail ECursorBounds; }
+    pass raw intern_raw(s, start, n);
 };
 
 // --- little-endian byte emitters & in-place patchers -------------------------
@@ -160,27 +134,23 @@ pub func:emit_zeros = NIL(List<uint8>->:out, int64:n) never fails {
     pass NIL;
 };
 
-pub func:patch_u8 = NIL(List<uint8>->:out, int64:off, uint8:v) never fails {
-    (<-out)[off] = v;
+// The patchers write into the output image; each checks its range once.
+pub func:patch_u8 = NIL(uint8[]:img, int64:off, uint8:v) never fails {
+    img[off] = v;
     pass NIL;
 };
 
-pub func:patch_u16 = NIL(List<uint8>->:out, int64:off, uint16:v) never fails {
-    (<-out)[off] = (v & 0FFhexu16) =>! uint8;
-    (<-out)[off + 1i64] = ((v >> 8u16) & 0FFhexu16) =>! uint8;
+pub func:patch_u16 = NIL(uint8[]:img, int64:off, uint16:v) never fails {
+    drop store_u16(img, off, v);
     pass NIL;
 };
 
-pub func:patch_u32 = NIL(List<uint8>->:out, int64:off, uint32:v) never fails {
-    (<-out)[off] = (v & 0FFhexu32) =>! uint8;
-    (<-out)[off + 1i64] = ((v >> 8u32) & 0FFhexu32) =>! uint8;
-    (<-out)[off + 2i64] = ((v >> 16u32) & 0FFhexu32) =>! uint8;
-    (<-out)[off + 3i64] = ((v >> 24u32) & 0FFhexu32) =>! uint8;
+pub func:patch_u32 = NIL(uint8[]:img, int64:off, uint32:v) never fails {
+    drop store_u32(img, off, v);
     pass NIL;
 };
 
-pub func:patch_u64 = NIL(List<uint8>->:out, int64:off, uint64:v) never fails {
-    drop patch_u32(out, off, (v & 0FFFFFFFFhexu64) =>! uint32);
-    drop patch_u32(out, off + 4i64, ((v >> 32u64) & 0FFFFFFFFhexu64) =>! uint32);
+pub func:patch_u64 = NIL(uint8[]:img, int64:off, uint64:v) never fails {
+    drop store_u64(img, off, v);
     pass NIL;
 };

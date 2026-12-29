@@ -127,7 +127,7 @@ func:resolve_input_sym = uint64(Session->:s, InputSym:isym, uint64->:out_size,
 };
 
 // Apply all relocations for all kept alloc sections directly onto the output image buffer.
-pub func:apply_x64_relocs = bool(Session->:s, List<uint8>->:img) never fails {
+pub func:apply_x64_relocs = bool(Session->:s, uint8[]:img) never fails {
     bool:ok = true;
     bool:is_pic = raw link_mode_is_pic(s.opts.mode);
     bool:has_dyn = raw link_mode_has_dynamic(s.opts.mode);
@@ -457,7 +457,7 @@ pub func:apply_x64_relocs = bool(Session->:s, List<uint8>->:img) never fails {
 // Apply static relocations in non-alloc .debug_* sections (doc 03 §5.2):
 // No dynamic relocs; symbols in dropped sections receive tombstone 1 in
 // .debug_ranges / .debug_loc and 0 elsewhere; DTPOFF* stays module offset.
-pub func:apply_debug_relocs = NIL(Session->:s, List<uint8>->:img) never fails {
+pub func:apply_debug_relocs = NIL(Session->:s, uint8[]:img) never fails {
     for (int64:si in 0i64...s.input_secs.count) {
         InputSec:sec = s.input_secs[si];
         if (sec.discarded || (sec.sh_flags & SHF_ALLOC) != 0u64 || sec.out_sec.i == 0i64 || sec.reloc_count == 0i64) {

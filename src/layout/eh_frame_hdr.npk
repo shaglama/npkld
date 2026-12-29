@@ -11,6 +11,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/cursor.npk".*;
+use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "../input/eh_split.npk".*;
 
@@ -26,10 +27,7 @@ func:cie_bytes_equal = bool(Session->:s, EhCie:a, EhCie:b) never fails {
     int64:oa = fa.data_off + (sa.sh_offset =>! int64) + (a.offset =>! int64);
     int64:ob = fb.data_off + (sb.sh_offset =>! int64) + (b.offset =>! int64);
     int64:n = a.length =>! int64;
-    for (int64:i in 0i64...n) {
-        if (s.raw_bytes[oa + i] != s.raw_bytes[ob + i]) { pass false; }
-    }
-    pass true;
+    pass raw bytes_equal(s.raw_bytes, oa, s.raw_bytes, ob, n);
 };
 
 // Pre-layout: deduplicate live CIEs and assign output offsets to live CIEs & FDEs.
@@ -133,7 +131,7 @@ func:resolve_eh_sym = uint64(Session->:s, InputFile:f, InputSym:isym) never fail
 
 // Apply relocations belonging to byte range [rec_in_off, rec_in_off + rec_len) of `sec`
 // at its new destination offset `rec_out_off` inside output `.eh_frame`.
-func:reloc_eh_record = NIL(Session->:s, List<uint8>->:img, SecId:sec_id,
+func:reloc_eh_record = NIL(Session->:s, uint8[]:img, SecId:sec_id,
                            uint64:rec_in_off, uint64:rec_len, uint64:rec_out_off,
                            OutSec:eh_os) never fails {
     InputSec:sec = s.input_secs[sec_id.i - 1i64];
@@ -179,7 +177,7 @@ struct:HdrPair = {
 };
 
 // Emit compacted .eh_frame and sorted .eh_frame_hdr binary search table (doc 03 §5.1).
-pub func:emit_eh_frame_and_hdr = bool(Session->:s, List<uint8>->:img) never fails {
+pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
     if (s.eh_fallback_raw || s.dyn_tbls.sec_eh_frame.i <= 0i64 || s.dyn_tbls.eh_frame_size == 0u64) {
         pass true;
     }
@@ -194,7 +192,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, List<uint8>->:img) never fail
         int64:src = f.data_off + (sec.sh_offset =>! int64) + (c.offset =>! int64);
         int64:dst = (eh_os.file_off + c.out_offset) =>! int64;
         int64:n = c.length =>! int64;
-        for (int64:b in 0i64...n) { (<-img)[dst + b] = s.raw_bytes[src + b]; }
+        drop bytes_copy(img, dst, s.raw_bytes, src, n);
         drop reloc_eh_record(s, img, c.sec, c.offset, c.length, c.out_offset, eh_os);
     }
 
@@ -208,7 +206,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, List<uint8>->:img) never fail
         int64:src = f.data_off + (sec.sh_offset =>! int64) + (fde.offset =>! int64);
         int64:dst = (eh_os.file_off + fde.out_offset) =>! int64;
         int64:n = fde.length =>! int64;
-        for (int64:b in 0i64...n) { (<-img)[dst + b] = s.raw_bytes[src + b]; }
+        drop bytes_copy(img, dst, s.raw_bytes, src, n);
 
         // Rewrite 4-byte CIE_pointer: distance from the ID field back to canonical CIE's start.
         uint64:hdr_sz = is (fde.is_64bit_len) : 12u64 : 4u64;

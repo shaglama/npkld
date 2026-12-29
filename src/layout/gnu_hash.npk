@@ -147,7 +147,7 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
 };
 
 // Write .gnu.hash bytes directly into `img` at its output section's file offset.
-pub func:emit_gnu_hash = NIL(Session->:s, List<uint8>->:img) never fails {
+pub func:emit_gnu_hash = NIL(Session->:s, uint8[]:img) never fails {
     if (s.dyn_tbls.sec_gnu_hash.i <= 0i64) { pass NIL; }
     OutSec:os = s.out_secs[s.dyn_tbls.sec_gnu_hash.i - 1i64];
     int64:base = os.file_off =>! int64;

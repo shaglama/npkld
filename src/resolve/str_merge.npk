@@ -16,6 +16,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
 
 func:is_merge_candidate = bool(InputSec:sec) pure never fails {
     if (sec.discarded || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { pass false; }
@@ -43,10 +44,7 @@ func:frag_bytes_equal = bool(Session->:s, MergeFrag:a, MergeFrag:b) never fails 
     int64:oa = fa.data_off + (sa.sh_offset =>! int64) + (a.src_off =>! int64);
     int64:ob = fb.data_off + (sb.sh_offset =>! int64) + (b.src_off =>! int64);
     int64:n = a.size =>! int64;
-    for (int64:i in 0i64...n) {
-        if (s.raw_bytes[oa + i] != s.raw_bytes[ob + i]) { pass false; }
-    }
-    pass true;
+    pass raw bytes_equal(s.raw_bytes, oa, s.raw_bytes, ob, n);
 };
 
 // Return true if all `entsize` bytes at `off` in Session.raw_bytes are 0.
@@ -119,7 +117,7 @@ pub func:split_merge_sections = NIL(Session->:s) never fails {
                 pos = pos + es;
             }
             int64:flen = pos - start;
-            uint64:h = raw hash_raw_slice(@s.raw_bytes, base + start, flen);
+            uint64:h = raw bytes_hash(s.raw_bytes, base + start, flen);
             // Mix flags/entsize/align into hash so buckets separate cleanly.
             h = h ^ (fl *% 09E3779B1hexu64) ^ (sec.sh_entsize *% 085EBCA6Bhexu64) ^ (al *% 0C2B2AE35hexu64);
             int64:fidx = s.merge_frags.count;

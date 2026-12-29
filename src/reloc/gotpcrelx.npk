@@ -12,10 +12,10 @@ use "../contracts/session.npk".*;
 use "../io/cursor.npk".*;
 use "../io/diag_json.npk".*;
 
-pub func:apply_gotpcrelx_relax = bool(Session->:s, List<uint8>->:img, int64:dst,
+pub func:apply_gotpcrelx_relax = bool(Session->:s, uint8[]:img, int64:dst,
                                       uint64:S, uint64:P, Place:rp) never fails {
-    uint8:op = (<-img)[dst - 2i64];
-    uint8:mrm = (<-img)[dst - 1i64];
+    uint8:op = img[dst - 2i64];
+    uint8:mrm = img[dst - 1i64];
     if (op == 08Bhexu8 && (mrm & 0C7hexu8) == 05hexu8) {
         uint64:val = (S -% P) -% 4u64;
         if (!(raw fits_i32s(val))) {

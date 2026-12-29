@@ -7,6 +7,7 @@ use "./handles.npk".*;
 use "./elf64_spec.npk".*;
 use "./diag_catalog.npk".*;
 use "./ir_link.npk".*;
+use "../io/region.npk".*;
 
 // Matches PlaceV1 in npkld-contracts.schema.json.
 #[derive(Copy)]
@@ -120,7 +121,7 @@ pub struct:Options = {
     List<InputArg>:inputs;
 };
 
-// Interned string entry: bytes live in Session.str_bytes.
+// Interned string entry: bytes live in Session.str_map.
 #[derive(Copy)]
 pub struct:StrEntry = {
     int64:off;
@@ -132,12 +133,14 @@ pub struct:StrEntry = {
 pub struct:Session = {
     Options:opts;
     // Flat string pool (1-based StrId; index 0 is empty string sentinel)
-    List<uint8>:str_bytes;
+    Region:str_map;
     List<StrEntry>:strings;
     List<int64>:str_ht;        // open-addressing hash table: StrId.i (0 = empty)
     List<int64>:sym_ht;        // open-addressing hash table: SymId.i (0 = empty)
-    // Flat raw file bytes storage (all loaded inputs appended contiguously)
-    List<uint8>:raw_bytes;
+    // Every loaded file, mapped side by side; raw_bytes views what in_map holds.
+    Region:in_map;
+    uint8[]:raw_bytes;
+    Region:img_map;            // the output image
     // Linker IR tables
     List<InputFile>:files;
     List<InputSec>:input_secs;
@@ -283,13 +286,16 @@ pub func:session_init = Session() never fails {
     for (int64:i in 0i64...256i64) { drop list_push(@sht, 0i64); }
     List<int64>:symht = raw list_init::<int64>(256i64);
     for (int64:j in 0i64...256i64) { drop list_push(@symht, 0i64); }
+    Region:inputs = raw region_reserve();
     pass Session{
         opts: raw options_default(),
-        str_bytes: raw list_init::<uint8>(4096i64),
+        str_map: raw region_reserve(),
         strings: move(strs),
         str_ht: move(sht),
         sym_ht: move(symht),
-        raw_bytes: raw list_init::<uint8>(4096i64),
+        in_map: inputs,
+        raw_bytes: raw region_view(inputs),
+        img_map: raw region_reserve(),
         files: raw list_init::<InputFile>(16i64),
         input_secs: raw list_init::<InputSec>(64i64),
         input_syms: raw list_init::<InputSym>(128i64),

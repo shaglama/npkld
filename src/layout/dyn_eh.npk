@@ -395,7 +395,7 @@ func:dyn_reloc_r_offset = uint64(Session->:s, DynReloc:dr) never fails {
 };
 
 // Emit all dynamic tables into `img` after layout has fixed all VMAs.
-pub func:emit_dynamic_tables = NIL(Session->:s, List<uint8>->:img) never fails {
+pub func:emit_dynamic_tables = NIL(Session->:s, uint8[]:img) never fails {
     // 0. .interp
     if (s.dyn_tbls.sec_interp.i > 0i64) {
         OutSec:isec = s.out_secs[s.dyn_tbls.sec_interp.i - 1i64];
@@ -478,7 +478,7 @@ pub func:emit_dynamic_tables = NIL(Session->:s, List<uint8>->:img) never fails {
     if (s.dyn_tbls.sec_dynstr.i > 0i64) {
         int64:base = s.out_secs[s.dyn_tbls.sec_dynstr.i - 1i64].file_off =>! int64;
         for (int64:i in 0i64...s.dynstr_bytes.count) {
-            (<-img)[base + i] = s.dynstr_bytes[i];
+            img[base + i] = s.dynstr_bytes[i];
         }
     }
 

@@ -17,6 +17,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../driver/search_paths.npk".*;
 use "../io/cursor.npk".*;
+use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "./elf_validate.npk".*;
 
@@ -25,28 +26,32 @@ func:file_place = Place(StrId:path_id, StrId:member_id) pure never fails {
                 offset: 0i64 - 1i64, symbol: NO_STR };
 };
 
-// Read a file from disk and append its raw bytes into Session.raw_bytes.
+// Load an open file into Session.raw_bytes. False when it can't be read.
+pub func:load_fd_bytes = bool(Session->:s, int64:file, int64->:out_off, int64->:out_len) never fails {
+    int64:off = raw region_load_fd(@s.in_map, file, out_len);
+    s.raw_bytes = raw region_view(s.in_map);
+    if (off < 0i64) { pass false; }
+    (<-out_off) = off;
+    pass true;
+};
+
+// Load a file by name.
 pub func:load_file_bytes = bool(Session->:s, string:path, int64->:out_off, int64->:out_len) never fails {
     Result<cstring>:cp = to_cstring(path);
     if (cp.is_error) {
         discard(raw diag_simple(s, CLI_INPUT_READ, path));
         pass false;
     }
-    Result<string>:data = read_file(cp.value);
-    if (data.is_error) {
+    Result<fd>:rf = open(cp.value, ((O_RDONLY | O_CLOEXEC) => int32) => int64, 0i64);
+    if (rf.is_error) {
         discard(raw diag_simple(s, CLI_INPUT_READ, path));
         pass false;
     }
-    string:bytes = move(data.value);
-    int64:off = s.raw_bytes.count;
-    int64:n = bytes.len;
-    drop list_reserve(@s.raw_bytes, n);
-    for (int64:i in 0i64...n) {
-        drop list_push(@s.raw_bytes, bytes.ptr[i]);
-    }
-    (<-out_off) = off;
-    (<-out_len) = n;
-    pass true;
+    bool:ok = raw load_fd_bytes(s, rf.value => int64, out_off, out_len);
+    Result<NIL>:rc = close(rf.value);
+    if (rc.is_error) { }
+    if (!ok) { discard(raw diag_simple(s, CLI_INPUT_READ, path)); }
+    pass ok;
 };
 
 pub func:has_elf_magic = bool(Session->:s, int64:off, int64:len) never fails {

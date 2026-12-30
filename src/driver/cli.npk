@@ -598,11 +598,13 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
 // Split the text of a response file into arguments, as the shell would: blanks
 // separate them, quotes and backslashes keep them together.
 func:split_response = NIL(string:text, List<string>->:out) never fails {
+    // Keep one growable buffer and copy each completed word just once.
+    List<uint8>:word = raw list_init::<uint8>(128i64);
     int64:i = 0i64;
     while (i < text.len) decreases text.len - i {
         uint8:c = text.ptr[i];
         if (c == 32u8 || (c >= 9u8 && c <= 13u8)) { i = i + 1i64; continue; }
-        string:word = "";
+        drop list_clear(@word);
         uint8:quote = 0u8;
         while (i < text.len) decreases text.len - i {
             c = text.ptr[i];
@@ -611,9 +613,10 @@ func:split_response = NIL(string:text, List<string>->:out) never fails {
             if (quote == 0u8 && (c == 34u8 || c == 39u8)) { quote = c; continue; }
             if (quote != 0u8 && c == quote) { quote = 0u8; continue; }
             if (c == 92u8 && quote != 39u8 && i < text.len) { i = i + 1i64; }
-            word = string_concat(word, raw str_slice_safe(text, i - 1i64, i));
+            drop list_push(@word, text.ptr[i - 1i64]);
         }
-        drop list_push(out, move(word));
+        string:view = string_from_bytes(word[0i64...word.count].ptr =>! wild int8->, word.count);
+        drop list_push(out, raw str_copy(view));
     }
     pass NIL;
 };

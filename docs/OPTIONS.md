@@ -1,6 +1,6 @@
 # Options
 
-npkld takes the options of GNU ld and ld.lld, with the same meaning. This page lists all of them. Where the three linkers behave differently, [DIFFERENCES.md](DIFFERENCES.md) says how.
+This page lists npkld's options, including the GNU ld and ld.lld options it [accepts without effect](#accepted-without-effect) or [refuses](#refused). See [DIFFERENCES.md](DIFFERENCES.md) for compatibility notes.
 
 `tests/check_docs.py` compares this page with the option parser in [`src/driver/`](../src/driver), so neither has an option that the other lacks.
 
@@ -24,7 +24,7 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 - One dash or two make no difference: `-soname X` is `--soname X`. The exception is what begins with an `o`, because `-oformat` means `-o format`; write `--oformat`.
 - A value follows a `=` or is the next argument. Behind a single letter it may also follow directly: `-lm`, `-L/opt/lib`. Only `-f` needs the blank, as `-fPIC` is an option of compilers.
 - Values in square brackets are optional and must follow a `=`: `--build-id=sha1`, but not `--build-id sha1`.
-- `@FILE` stands for the arguments in that file. Blanks separate them; quotes and backslashes work as in a shell. Files may name further files, up to 8 deep.
+- `@FILE` reads arguments from a response file. Whitespace separates arguments outside single or double quotes. A backslash quotes the next byte except inside single quotes. Adjacent quoted and unquoted parts make one argument. Files can nest up to eight levels. Paths are relative to the working directory.
 - If an option is given twice, the last one counts. "Repeatable" marks those that add up instead.
 - An unknown option ends the link with exit code 2. npkld never skips what it doesn't understand, because the output would silently be something else than asked for.
 
@@ -161,7 +161,7 @@ npkld -o add_on.bin add_on.o --just-symbols=host --oformat=binary -Ttext=0x20000
 | `-u SYMBOL`, `--undefined=SYMBOL` | Repeatable. Treat the symbol as referred to, so that an archive member that defines it is linked, and kept by `--gc-sections`. |
 | `--require-defined=SYMBOL` | Repeatable. The same, and it's an error if nothing defines it. |
 | `--undefined-glob=PATTERN` | Repeatable. The same as `-u` for every name of this form that an object defines or an archive offers. |
-| `--defsym=NAME=VALUE` | Repeatable. Define a symbol: as a number, another symbol, or any [expression](LINKER-SCRIPTS.md#expressions) of the script language. |
+| `--defsym=NAME=VALUE` | Repeatable. Define a symbol as a number, another symbol or a linker script [expression](LINKER-SCRIPTS.md#expressions). The last definition of each name wins. Aliases can refer forward. For example, `--defsym=next=base+4 --defsym=base=_start` sets `next` four bytes past `_start`. |
 | `--wrap=SYMBOL` | Repeatable. References to `SYMBOL` mean `__wrap_SYMBOL`, and those to `__real_SYMBOL` mean `SYMBOL`. |
 | `-init SYMBOL` | The function to run when the output is loaded, `DT_INIT`. Default: `_init`, if there is one. |
 | `-fini SYMBOL` | The function to run when it's unloaded, `DT_FINI`. Default: `_fini`, if there is one. |
@@ -416,8 +416,8 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `--demangle[=HOW]` | Show the names of C++ and Rust in messages and in the map as the source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
-| `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |
-| `--reproduce=FILE` | Pack the arguments, and every file that is read, into an archive for `tar`, so that somebody else can do the same link. `version.txt` in it says how. The archive is there too if the link fails. |
+| `--dependency-file=FILE` | Write a Make rule for the output and its inputs, including linker scripts. Response files expand into arguments before dependency tracking begins. |
+| `--reproduce=FILE` | Save the expanded arguments and link inputs in a tar archive, even if the link fails. Follow `version.txt` inside it to replay the link. |
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
 | `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `md5` (16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. With `uuid` it's a random number (16 bytes), so that each link gives another output. `none` takes the option back. |
 | `--package-metadata[=JSON]` | Add a `.note.package` with this text, which tells where a core dump's program came from. `%XX` stands for a byte. |

@@ -137,7 +137,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-009` | Error | linker script ASSERT failed | The details are the script's own words. |
 | `NPKLD-SCR-010` | Warning | the linker script has no place for this section | `--orphan-handling=warn`. With `error` it is an error. |
 | `NPKLD-SCR-011` | Error | version script syntax error | Also in a dynamic list, and for an unknown parent or a version that is declared twice. |
-| `NPKLD-SCR-013` | Error | linker script expression has no value | It divides by zero, names something undefined, or addresses never settle. |
+| `NPKLD-SCR-013` | Error | linker script expression has no value | Check for division by zero, undefined names, circular `--defsym` aliases or addresses that never settle. |
 | `NPKLD-SCR-014` | Error | output sections overlap | `--no-check-sections` allows it. |
 | `NPKLD-SCR-015` | Error | no MEMORY region for output section | The region that `>` names doesn't exist, or there are regions but none is for this kind of section. Empty sections need none. |
 | `NPKLD-SCR-016` | Error | PHDRS cannot be laid out | The headers in the script contradict the sections, for instance if they have no room in front of them. |

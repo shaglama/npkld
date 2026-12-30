@@ -683,6 +683,38 @@ def defsym_takes_expressions(t):
 
 
 @case
+def defsym_forward_aliases(t):
+    """An alias can name a later alias, including one whose target is in an archive."""
+    t.ar("lib.a", t.obj("start.s", RET))
+    aliases = ("--defsym=x=y", "--defsym=y=z", "--defsym=z=_start")
+    for order in (aliases, aliases[::-1]):
+        elf = t.elf(t.ld("p", *order, "lib.a"))
+        expect([elf.sym(n)["value"] for n in "xyz"], [elf.sym("_start")["value"]] * 3)
+    if t.npkld:
+        elf = t.elf(t.ld("p", "start.o", "--defsym=x=absent", *aliases, "--defsym=z=7"))
+        expect([elf.sym(n)["value"] for n in "xyz"], [7, 7, 7], "last definition wins")
+        t.refused(t.ld_try("start.o", "--defsym=x=y", "--defsym=y=x"), "NPKLD-SCR-013", "circular --defsym")
+
+
+@case(differs={"bfd": "uses provisional addresses for forward aliases with offsets"})
+def defsym_alias_offsets(t):
+    """A chain adds each offset once, including after a partial link and after script layout."""
+    a = t.obj("a.s", RET + ".zero 16\n")
+    args = ("--defsym=x=y+2", "--defsym=y=z-1", "--defsym=z=_start+4", "--defsym=w=y+5")
+    for order in (args, args[::-1]):
+        elf = t.elf(t.ld("p", a, *order))
+        start = elf.sym("_start")["value"]
+        expect([elf.sym(n)["value"] - start for n in "xyzw"], [5, 3, 4, 8])
+    if t.npkld:
+        t.ld("part.o", "-r", a, *args)
+        elf = t.elf(t.ld("p", "part.o"))
+        expect(elf.sym("x")["value"] - elf.sym("_start")["value"], 5)
+        t.file("place.ld", "SECTIONS { .text 0x400000 : { *(.text) end = .; } point = x + 2; }")
+        elf = t.elf(t.ld("p", "-Tplace.ld", a, "--defsym=x=y+1", "--defsym=y=end+4"))
+        expect(elf.sym("point")["value"] - elf.sym("end")["value"], 7)
+
+
+@case
 def wrapped_functions(t):
     """--wrap sends calls of f to __wrap_f, and those of __real_f to f."""
     a = t.obj("a.c", """
@@ -935,6 +967,17 @@ def response_files(t):
     t.must([t.ld_path, "@args"])
     elf = t.elf("p q")
     expect((elf.sym("x")["value"], elf.sym("y")["value"]), (5, 6), "symbols")
+
+
+@case
+def long_response_argument(t):
+    """Quoted and unquoted parts of one argument stay together across buffer growth."""
+    t.obj("a.s", RET)
+    stem = "ab cd" * 5000
+    t.file("args", f"""-shared --soname=lib"{stem}"' tail'\\ file.so a.o --defsym=last=7""")
+    elf = t.elf(t.ld("p", "@args"))
+    expect(elf.dynamic_strings(DT_SONAME) == [f"lib{stem} tail file.so"], True, "soname")
+    expect(elf.sym("last")["value"], 7)
 
 
 @case

@@ -127,17 +127,14 @@ func:script_symbol = ScrVal(Session->:s, Eval->:ev, int64:at) never fails {
 func:symbol_val = ScrVal(Session->:s, Eval->:ev, StrId:name) never fails {
     // --defsym=a=b+1, where b may be a symbol of the script.
     uint64:offset = 0u64;
-    for (int64:hop in 0i64...s.opts.defsyms.count) {
-        if ((raw script_sym(s, raw sym_find(s, name))) != NONE) { break; }
-        bool:found = false;
+    if (s.opts.defsyms.count > 0i64 && (raw script_sym(s, raw sym_find(s, name))) == NONE) {
         for (int64:i in 0i64...s.opts.defsyms.count) {
             DefSym:d = s.opts.defsyms[i];
-            if (found || d.name.i != name.i || d.target.i <= 0i64) { continue; }
-            offset = offset +% d.offset;
+            if (d.name.i != name.i || d.target.i <= 0i64) { continue; }
+            offset = d.offset;
             name = d.target;
-            found = true;
+            break;
         }
-        if (!found) { break; }
     }
     SymId:sid = raw sym_find(s, name);
     int64:at = raw script_sym(s, sid);

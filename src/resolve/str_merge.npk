@@ -45,8 +45,14 @@ func:is_zero_unit = bool(Session->:s, int64:pos, int64:entsize) never fails {
 // Sections stay whole when a reference by their section symbol doesn't say
 // which piece it means (doc 01 section 1.3): it points outside the section, or
 // it's a distance in code, whose addend is less by the bytes up to the end of
-// the instruction, however many those are.
+// the instruction, however many those are. So they do when they have a label
+// at their end, which is in no piece.
 func:keep_whole_if_unclear = NIL(Session->:s, List<bool>->:cut) never fails {
+    for (int64:k in 0i64...s.input_syms.len) {
+        InputSym->:isym = @s.input_syms[k];
+        if (isym.sec.i <= 0i64 || !(<-cut)[isym.sec.i - 1i64] || isym.typ == STT_SECTION) { continue; }
+        if (isym.value >= s.input_secs[isym.sec.i - 1i64].sh_size) { (<-cut)[isym.sec.i - 1i64] = false; }
+    }
     for (int64:si in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[si];
         if (sec.discarded || sec.reloc_count == 0i64) { continue; }

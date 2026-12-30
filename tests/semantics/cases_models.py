@@ -134,6 +134,33 @@ def large_model_relocations(t):
         t.prints(t.link(f"p{kind}", main, far, "libtheirs.so", kind), "7 7 7 0 10 10 20 20" + " 30 30" * t.npkld)
 
 
+@case(differs={"lld": "changes the offset in data as if it was in code"})
+def offsets_for_tls_get_addr_stay_in_data(t):
+    """Code that asked for the module's block gets the thread pointer, but data isn't code."""
+    code = t.obj("code.s", """
+        .text
+        .globl look
+        look: sub $8, %rsp
+        lea near@tlsld(%rip), %rdi
+        call __tls_get_addr@PLT
+        mov near@dtpoff(%rax), %eax
+        add $8, %rsp
+        ret
+        .globl offset
+        .data
+        offset: .quad near@dtpoff
+        .section .tdata,"awT",@progbits
+        .long 1, 2, 3
+        near: .long 44
+        .section .note.GNU-stack,"",@progbits""")
+    main = t.obj("main.c", """
+        #include <stdio.h>
+        extern long offset; int look(void);
+        int main(void) { printf("%d %ld\\n", look(), offset); return 0; }""")
+    for kind in ("-pie", "-no-pie", "-static"):
+        t.prints(t.link(f"p{kind}", main, code, kind), "44 12")
+
+
 @case(differs={"lld": "changes only the shorter forms"})
 def large_model_tls_in_programs(t):
     """A program doesn't call for thread-local variables, whichever register holds the GOT."""

@@ -314,6 +314,35 @@ def code_refers_to_a_string_by_its_section(t):
         t.prints(t.link("p" + flag, a, b, c, flag), "x ted a wanted 1")
 
 
+@case(differs={"lld": "refuses it, as no string stands there"})
+def labels_at_the_end_of_constants(t):
+    """A label behind the last string or constant stays there. The sections are left as they are."""
+    third = 5 if t.npkld else 7  # GNU ld joins equal ones all the same, and the table gets shorter
+    table = f'.section .rodata.cst8,"aM",@progbits,8\nfirst: .quad 5, 6, {third}\nlast:\n'
+    text = STRINGS + 'word: .string "ab"\n.string "cd"\nend:\n'
+    a = t.obj("a.s", RET + "lea last(%rip), %rax\nlea end(%rip), %rax\nlea first(%rip), %rax\nlea word(%rip), %rax\n" + table + text)
+    elf = t.elf(t.ld("p", a, "--gc-sections"))
+    code = elf.section(".text")
+    fields = [elf.section_bytes(code)[at + 3:at + 7] for at in range(1, 29, 7)]
+    last, end, first, word = (code["sh_addr"] + 1 + 7 * (i + 1) + int.from_bytes(field, "little", signed=True)
+                              for i, field in enumerate(fields))
+    expect((last - first, end - word), (24, 6), "the distances from the first ones to the ends")
+    at = elf.vaddr_to_foff(first)
+    expect(elf.data[at:at + 24], struct.pack("<3Q", 5, 6, third), "the table")
+
+
+@case(differs={"lld": "refers to the string at the start of the output section"})
+def descriptions_of_unused_strings(t):
+    """With --gc-sections debug information keeps no string. What it says about one that's gone must not lead to another."""
+    a = t.obj("a.s", RET + "lea used(%rip), %rax\n" + STRINGS + 'used: .string "used"\nidle: .string "idle"\n'
+                     + ".section .debug_about\n.quad .rodata.str1.1 + 5, idle, .rodata.str1.1, used\n")
+    elf = t.elf(t.ld("p", a, "--gc-sections"))
+    found = [elf.vaddr_to_foff(address) for address in struct.unpack("<4Q", elf.content(".debug_about"))]
+    strings = [elf.data[at:at + 5] if at else None for at in found]
+    kept = [b"idle\0"] * 2 if t.linker == "bfd" else [None] * 2  # GNU ld keeps or drops a section whole
+    expect(strings, kept + [b"used\0"] * 2, "what the fields lead to")
+
+
 @case
 def sizes_of_symbols(t):
     """A field can hold the size of a symbol and a number, even if it names a section of merged strings."""

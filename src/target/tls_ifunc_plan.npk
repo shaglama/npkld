@@ -159,8 +159,9 @@ pub func:plan_tls_reloc = bool(Session->:s, InputSec->:sec, int64:rel_idx_in_sec
     }
 
     if (rt == R_X86_64_DTPOFF32 || rt == R_X86_64_DTPOFF64) {
-        // In executables, LD is always relaxed to LE so DTPOFF* becomes TP(S)+A.
-        if (is_exec) { (<-out_relax) = TlsRelaxKind.LdToLe; }
+        // In executables, LD is always relaxed to LE so DTPOFF* in code becomes TP(S)+A.
+        // In data it stays what the ABI says: an offset for __tls_get_addr.
+        if (is_exec && (sec.sh_flags & SHF_EXECINSTR) != 0u64) { (<-out_relax) = TlsRelaxKind.LdToLe; }
         pass true;
     }
 

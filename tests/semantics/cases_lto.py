@@ -4,7 +4,7 @@ import os
 import re
 
 from cases_options import PT_GNU_STACK
-from cases_output import properties
+from cases_output import properties, property_note
 from harness import Failed, case, expect, expect_in, expect_not_in
 
 LLD = {"lld": "leaves out GCC's own code"}
@@ -324,6 +324,8 @@ def notes_beside_code_of_gcc(t):
     if t.npkld: # which begins again after GCC, and mustn't forget what it had to say
         r = attempt(t, "p", *flags, "main.o", "f.o", "g.o", t.obj("bare.s", ".globl bare\nbare: ret\n"), "-Wl,-z,cet-report=warning")
         expect((r.rc, r.err.count("NPKLD-LAY-021"), "bare.o" in r.err), (0, 1, True), "exit code, and warnings about an object without the note")
+        r = attempt(t, "p", *flags, "main.o", "f.o", "g.o", t.obj("new.s", property_note(isa=4) + "nop\n"), "-Wl,-z,isa-level-report=needed")
+        expect((r.rc, r.out.count("new.o: x86 ISA needed: x86-64-v3\n")), (0, 1), "exit code, and reports about an object that needs a newer processor")
 
 
 # --- lists that GCC doesn't write by itself ----------------------------------

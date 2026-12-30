@@ -7,6 +7,7 @@
 - [Writing a case](#writing-a-case)
 - [When something fails](#when-something-fails)
 - [Measuring](#measuring)
+- [Larger trials](#larger-trials)
 
 ## Running the tests
 
@@ -144,3 +145,25 @@ python3 tests/bench.py
 ```
 
 links a small program, a large one and one full of debug information with npkld, ld.lld and GNU ld in turn, and prints a table with times and memory. `python3 tests/bench.py hello` does only the small one. [PERFORMANCE.md](PERFORMANCE.md) has results and explains them.
+
+## Larger trials
+
+These take too long for a gate, or need sources that aren't in this repository. They were done by hand for version 0.1.0, in December 2026:
+
+| What | How it was linked | What it showed |
+| --- | --- | --- |
+| Linux 6.18.71, `x86_64_defconfig` with debug information, live patching and more modules | by npkld at each step: modules, vDSO, `vmlinux` with its relocations, decompressor | It starts in QEMU, at another random address each time, and names the right functions in a stack trace. XFS, Btrfs, FUSE and others load as modules. |
+| CPython 3.12.8, `configure --with-lto` | by `gcc -flto` | It passes its own tests. (Those that need a network weren't run.) |
+| Lua 5.4.7 with `-O2 -flto` | by `gcc -flto` | It works. |
+| A compiler made of LLVM's libraries, 81 MB with its relocations | with `-q`, then rearranged by LLVM's BOLT | The rearranged one writes the same object, byte by byte. |
+| A C++ program with exceptions, `switch` tables and virtual functions | the same, also with a profile from BOLT's own instrumentation | It works like the one that GNU ld linked. |
+
+The configuration of Linux only knows GNU ld and ld.lld by name. And its start-up code has parts for 16 and 32 bits, which npkld doesn't link. A script called `ld` takes care of both, with `make LD=/path/to/that/ld`:
+
+```sh
+#!/bin/sh
+case "$*" in
+--version | *"-m elf_i386"*) exec /usr/bin/ld "$@" ;;
+esac
+exec /path/to/npkld "$@"
+```

@@ -107,15 +107,19 @@ Beyond the table:
 - So the tracks are a chain with one turn back (D, E, D, E), and not six independent lines. What could go side by side after the thin path: A with the audit in F; inside B, archives, scripts and versions; inside C, merging beside the symbol table; inside E, hash, unwind table, build ID and map.
 - D doesn't need E's addresses to finish the `SlotPlan`, and E never changes it.
 
-## 5. Open points
+## 5. What is left out
 
-Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. These are absent, and `npkld` says so and stops if one is asked for:
+Nothing of the plan is open. Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing either. What other linkers have and `npkld` doesn't was decided against, each for a reason:
 
-| What | Who would use it |
+| What | Why |
 | :--- | :--- |
-| Link-time optimization | builds with `-flto` |
-| `--gdb-index` and the like | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
-| Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |
+| Link-time optimization with LLVM | It takes LLVM's libraries, which are larger than `npkld` by far and written in C++. GCC's has its own program for any linker (doc 01 §1.9). |
+| 32-bit x86 and other processors | `npkld` is for x86-64 (doc 00). A few links of a Linux kernel need another linker for that, see [docs/TESTING.md](../../docs/TESTING.md#larger-trials). |
+| Several threads | They would save a third of the time at most, and Nitpick lends a table to one thread at a time. See [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md). |
+| `.sframe` in the output | GNU's assembler still changes the format. |
+| `--gdb-index` and other options | [docs/OPTIONS.md](../../docs/OPTIONS.md#refused) has them all, with a reason for each. |
+
+[docs/DIFFERENCES.md](../../docs/DIFFERENCES.md#what-npkld-lacks) says what happens if somebody asks for one of these.
 
 Two notes on what the gates can't show:
 

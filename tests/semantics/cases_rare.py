@@ -415,6 +415,20 @@ def members_by_a_pattern(t):
             expect(set(elf.sym_names()) & {"one", "two", "spare"}, names, f"{pattern} {more}")
 
 
+@case
+def thin_archives_that_were_rearranged(t):
+    """When GNU ar moves a member of a thin archive, it writes its name in an odd way if it has 15 letters."""
+    names = [t.obj(f"kernel/{name}.c", f"int {name}(void) {{ return 1; }}") for name in ("other_one", "sysctl", "signal")]
+    main = t.obj("m.c", "int other_one(void), sysctl(void), signal(void); int _start(void) { return other_one() + sysctl() + signal(); }", "-w")
+    for flags in ("rcDPT", "rcDPST"):
+        t.must(["rm", "-f", "k.a"])
+        t.ar("k.a", *names, flags=flags)
+        t.must(["ar", "mPiT", names[0], "k.a", names[2]])
+        expect_in("/0             /", (t.dir / "k.a").read_text("latin-1"), "archive")
+        for args in ([main, "k.a"], [main, "--whole-archive", "k.a"]):
+            expect({"other_one", "sysctl", "signal"} - set(t.elf(t.ld("p", *args)).sym_names()), set(), f"functions that are missing with {args}")
+
+
 # --- symbols and sections ----------------------------------------------------
 
 @case(differs=NONE)

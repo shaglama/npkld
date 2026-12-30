@@ -242,10 +242,12 @@ func:member_name = bool(Session->:s, ArchiveScan->:ar, int64:hdr, int64:nlen,
         pass true;
     }
     if (nlen >= 2i64 && c0 == 47u8) {
+        // When GNU ar moves members, it can leave the end of another name here: `/123          /`.
+        int64:n = is (nlen == 16i64 && s.raw_bytes[hdr + 15i64] == 47u8) : 15i64 : nlen;
         int64:colon = 1i64;
-        while (colon < nlen && s.raw_bytes[hdr + colon] != 58u8) decreases nlen - colon { colon = colon + 1i64; }
-        if (colon < nlen) {
-            bool:ok = raw parse_ar_dec(s, hdr + colon + 1i64, nlen - (colon + 1i64), inside);
+        while (colon < n && s.raw_bytes[hdr + colon] != 58u8) decreases n - colon { colon = colon + 1i64; }
+        if (colon < n) {
+            bool:ok = raw parse_ar_dec(s, hdr + colon + 1i64, n - (colon + 1i64), inside);
             if (!ok || !ar.thin || (<-inside) == 0i64) {
                 pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "it doesn't say where in another archive the member is");
             }

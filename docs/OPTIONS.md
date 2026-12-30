@@ -76,6 +76,8 @@ A finished program has its addresses filled in, and nothing says any more where 
 - `GenFw` of EDK2, which turns the modules of UEFI firmware into PE files,
 - LLVM's BOLT, which puts functions next to each other that run together.
 
+[TESTING.md](TESTING.md#larger-trials) tells how Linux and BOLT got along with npkld.
+
 The program is the same as without the option, except for its build ID. Behind it, the file has:
 
 - For each section with relocations, one called `.rela.NAME`, such as `.rela.text`. They speak of addresses and symbols in the output, not in the inputs.

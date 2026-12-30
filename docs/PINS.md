@@ -36,6 +36,6 @@ What npkld follows, and the versions of the tools that it is built and tested wi
 | glibc | 2.43 | what test programs are linked with |
 | GDB | 17.1 | is the debug information right? |
 | NIKOS | 2.5.2 | proofs about the contracts |
-| Z3 | 4.16.0 | for `prove` statements in Nitpick; npkld has none so far |
+| Z3 | 4.16.0 | for `prove` statements in Nitpick; npkld has none |
 
 To move to another version, change `tests/tools.toml`, run `scripts/verify_all.sh`, and look at every case whose result is new. The checksums of a tool are those of `sha256sum` over the program itself.

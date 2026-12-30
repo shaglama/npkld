@@ -74,7 +74,7 @@ pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:r
     if (op == 0FFhexu8 && mrm == 025hexu8) {
         // The jump is one byte shorter, and so ends one byte earlier.
         drop patch_u8(img, dst - 2i64, 0E9hexu8);
-        drop patch_u32(img, dst - 1i64, disp +% 1u32);
+        drop patch_u32(img, dst - 1i64, disp);
         drop patch_u8(img, dst + 3i64, 090hexu8);
         pass true;
     }

@@ -200,14 +200,14 @@ HOLD_OFFSET = (R_X86_64_GOTTPOFF, 44, 47, 50)
 
 def gnu_hash(name: str) -> int:
     h = 5381
-    for b in name.encode("utf-8"):
+    for b in name.encode("utf-8", errors="surrogateescape"):
         h = ((h << 5) + h + b) & 0xFFFFFFFF
     return h
 
 
 def sysv_hash(name: str) -> int:
     h = 0
-    for b in name.encode("utf-8"):
+    for b in name.encode("utf-8", errors="surrogateescape"):
         h = ((h << 4) + b) & 0xFFFFFFFF
         h ^= (h >> 24) & 0xF0
         h &= 0x0FFFFFFF
@@ -224,7 +224,7 @@ def read_cstr(blob: bytes, off: int) -> str:
     end = blob.find(b"\x00", off)
     if end == -1:
         end = len(blob)
-    return blob[off:end].decode("utf-8", errors="replace")
+    return blob[off:end].decode("utf-8", errors="surrogateescape")  # a name may be any bytes
 
 
 class ElfFile:

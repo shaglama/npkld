@@ -949,6 +949,22 @@ def protected_symbol_is_exported_but_not_replaced(t):
 
 
 @case
+def names_of_any_bytes(t):
+    """A name doesn't have to be a text in UTF-8: the loader finds one of other bytes too."""
+    lib = t.obj("lib.c", "int cafX(void) { return 7; } int na_ve(void) { return cafX() + 1; }", "-fPIC")
+    (t.dir / lib).write_bytes((t.dir / lib).read_bytes().replace(b"cafX", b"caf\xe9").replace(b"na_ve", b"na\xc3\xafe"))
+    use = t.obj("use.c", """
+        #include <dlfcn.h>
+        int main(int argc, char **argv) {
+            int (*f)(void) = dlsym(dlopen(argv[1], RTLD_NOW), "caf\\351"), (*g)(void) = dlsym(dlopen(argv[1], RTLD_NOW), "na\\303\\257e");
+            return f && g ? f() * 10 + g() : 1;
+        }""")
+    for style in "gnu", "sysv", "both":
+        t.link("lib.so", "-shared", lib, f"-Wl,--hash-style={style}")
+        expect(t.run(t.link("p", use), t.dir / "lib.so").rc, 78, f"calls with --hash-style={style}")
+
+
+@case
 def start_stop_names_mark_a_section(t):
     """__start_NAME and __stop_NAME enclose all input sections NAME, and keep them."""
     a = t.obj("a.c", """

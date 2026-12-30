@@ -85,8 +85,7 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
          raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
-         raw one_of("warn-once warn-textrel no-warn-textrel warn-ifunc-textrel no-warn-ifunc-textrel", name) ||
-         raw one_of("no-add-needed no-copy-dt-needed-entries no-stats", name) ||
+         raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
          raw one_of("no-fortran-common strip-discarded discard-sframe disable-linker-version Qy", name);
 };
 
@@ -193,8 +192,10 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     if (raw str_eq(a, "separate-code")) { s.opts.own_pages = OwnPages.OwnPagesCode; pass Applied.Yes; }
     if (raw str_eq(a, "separate-loadable-segments")) { s.opts.own_pages = OwnPages.OwnPagesAll; pass Applied.Yes; }
     if (raw str_eq(a, "noseparate-code")) { s.opts.own_pages = OwnPages.OwnPagesNone; pass Applied.Yes; }
-    // .rela.dyn is always sorted, text never relocated, and .lrodata always behind .bss.
-    if (raw one_of("text combreloc nocombreloc lrodata-after-bss", a)) { pass Applied.Yes; }
+    if (raw str_eq(a, "text")) { s.opts.text_relocs = false; pass Applied.Yes; }
+    if (raw one_of("notext textoff", a)) { s.opts.text_relocs = true; pass Applied.Yes; }
+    // .rela.dyn is always sorted, and .lrodata always behind .bss.
+    if (raw one_of("combreloc nocombreloc lrodata-after-bss", a)) { pass Applied.Yes; }
     // Newer features of GNU ld that aren't here, turned off.
     if (raw one_of("sectionheader nomark-plt nomemory-seal nounique-symbol", a) ||
         raw one_of("noindirect-extern-access noextern-protected-data", a)) {
@@ -202,9 +203,6 @@ func:apply_z = Applied(Session->:s, string:a) never fails {
     }
     if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
     if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
-    if (raw one_of("notext textoff", a)) {
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a));
-    }
     int64:eq = raw index_of(a, 61u8);
     if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
     string:key = raw str_slice_safe(a, 0i64, eq);
@@ -731,6 +729,10 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "undefined-version")) { s.opts.check_version_names = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-unresolved-symbols")) { s.opts.warn_undefined = true; pass Applied.Yes; }
     if (raw str_eq(name, "error-unresolved-symbols")) { s.opts.warn_undefined = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-textrel")) { s.opts.warn_textrel = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-textrel")) { s.opts.warn_textrel = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }

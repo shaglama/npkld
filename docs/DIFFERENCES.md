@@ -20,7 +20,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 
 - **Archives may stand in any order.** npkld goes back to earlier archives as ld.lld does, so groups aren't needed. A program can therefore get another definition than with GNU ld if several archives have one. `--warn-backrefs` finds links that depend on it.
 - **An executable stack needs `-z execstack`.** GNU ld gives a program one if any object asks for it, or lacks the note that it doesn't need it.
-- **Text relocations are errors.** GNU ld only warns when code has to be changed at run time.
+- **Text relocations need `-z notext`**, as with ld.lld. GNU ld only warns when the loader has to change code or constants.
 - **A common symbol doesn't take a member out of an archive** that defines it with a value. ld.lld doesn't do that either.
 - **Functions are bound at the start**, unless `-z lazy` is given.
 - **Link-time optimization isn't there.** GCC's plugin isn't loaded.
@@ -102,6 +102,7 @@ Where the two disagree, npkld follows the manual of GNU ld:
 - A file without wildcards in front of brackets, as in `boot.o(.text)`, is an input, and an error if it's nowhere. ld.lld takes nothing then, and doesn't say so.
 - `archive.a(.text)` takes the sections of all members, and `EXCLUDE_FILE(*archive.a)` leaves them out. For ld.lld, both need a colon behind the archive.
 - Files can have wildcards in quotes. In ld.lld, only sections can.
+- Whether the loader may fill in an address depends on the output section: constants that the script puts among writable data may have some, and data in a `(READONLY)` section may not. ld.lld goes by the section of the object.
 - `--oformat` counts more than `OUTPUT_FORMAT`. ld.lld does it the other way round. `TARGET` says what the output is if nothing else does, in a `-T` script.
 - A script can go back to lower addresses, as regions of memory make it do. ld.lld then lists the loads out of order, or stops because two sections have the same place in the file.
 - The `SECTIONS` of a script among the inputs only add to the layout, with a warning, as one may have forgotten `-T`. ld.lld takes them for all of the layout.
@@ -139,6 +140,8 @@ Where npkld isn't like GNU ld:
 - A shared library can use an IFUNC of the program, which exports the stub of it. GNU ld and ld.lld export the resolver, and glibc refuses to start the program.
 - NASM's references from code to strings, which only name the section and a distance, find their strings. GNU ld warns and takes another place, and ld.lld refuses some. The strings of such a section aren't merged.
 - A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
+- With `-z notext`, a program at a fixed address still has copies of a library's objects, as with GNU ld. Where there can't be one, because the object is protected or `-z nocopyreloc` is given, the loader fills in the address, as with ld.lld.
+- `-z notext` doesn't help a static program that can be loaded anywhere. The others link it, and it crashes at the start.
 - TLS descriptors are filled when the module is loaded, as with ld.lld. GNU ld fills them at the first use.
 - A label behind the last string or constant of a mergeable section is taken, as GNU ld does, and the section stays as it is. ld.lld refuses that.
 - An offset in the module's block (`foo@dtpoff`) that stands in data stays one, as with GNU ld. ld.lld takes data for code, and in a program puts the offset from the thread pointer there.

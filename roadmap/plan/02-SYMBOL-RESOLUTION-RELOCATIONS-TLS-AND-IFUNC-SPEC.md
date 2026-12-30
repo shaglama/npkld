@@ -144,14 +144,14 @@ Each accepted type has a fixture with bytes worked out by hand at its smallest a
 | :--- | :--- | :--- | :--- |
 | `64` to an address in the image | value | `RELATIVE` | `RELATIVE`, or `64` against the symbol if it's preemptible |
 | `64` to an absolute symbol | value | value | value, or `64` if preemptible |
-| `64` to a library's symbol | `64` in writable data, otherwise §1.5 | `64` | `64` |
+| `64` to a library's symbol | `64` in writable data, otherwise §1.5, or `64` with `-z notext` if §1.5 can't be done | `64` | `64` |
 | `32`, `32S`, `16`, `8` to an address | value | error: suggests `-fPIE` | error: suggests `-fPIC` |
 | `PC32` and its like, `GOTOFF64` and `PLTOFF64`, to a library's symbol or a preemptible one | §1.5 | §1.5 | error: suggests `-fPIC` |
 | the same to an absolute symbol | value | error, unless a linker script made it: its numbers are mostly addresses in the image | the same |
 | `PLT32`, `PLTOFF64` to such a symbol | its stub | its stub | its stub |
 | `SIZE32`, `SIZE64` of such a symbol | the same against the symbol | the same | the same |
 
-These errors are `NPKLD-REL-005`. A dynamic relocation in a section that isn't writable is one too (`NPKLD-REL-003`; `-z text` is always on). Doc 03 §2.4 has the tables that the loader reads.
+These errors are `NPKLD-REL-005`. A dynamic relocation in a section that isn't writable is one too (`NPKLD-REL-003`), unless `-z notext` is given: then `.dynamic` has `DT_TEXTREL` and `DF_TEXTREL`, and `--warn-textrel` names the sections (`NPKLD-REL-012`). The output section counts if a script says which one it is. In `.eh_frame`, and in a static PIE, which no loader moves, it stays an error. Doc 03 §2.4 has the tables that the loader reads.
 
 ### 2.3 Loads from the GOT that needn't be
 

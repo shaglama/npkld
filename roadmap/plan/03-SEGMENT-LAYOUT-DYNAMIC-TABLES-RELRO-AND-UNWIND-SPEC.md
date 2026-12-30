@@ -88,7 +88,8 @@ In this order:
 | `RELA`, `RELASZ`, `RELAENT`, `RELACOUNT` | `.rela.dyn` isn't empty | address, bytes, 24, how many `RELATIVE`s lead (if any) |
 | `RELR`, `RELRSZ`, `RELRENT` | `.relr.dyn` isn't empty | address, bytes, 8 |
 | `PLTGOT`, `PLTRELSZ`, `PLTREL`, `JMPREL` | `.rela.plt` isn't empty | `.got.plt`, bytes, 7 (`DT_RELA`), address |
-| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin` |
+| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin`, `DF_TEXTREL` 4 |
+| `TEXTREL` | a relocation in a section that isn't writable (`-z notext`) | 0 |
 | `FLAGS_1` | not 0 | `DF_1_NOW` 1 with `-z now`, `DF_1_PIE` 0x08000000, and those of other `-z` options, such as `DF_1_NODELETE` 8 |
 | `GNU_FLAGS_1` | not 0 | `DF_GNU_1_UNIQUE` 1 with `-z unique` |
 | `VERSYM`, `VERDEF`, `VERDEFNUM`, `VERNEED`, `VERNEEDNUM` | versions are used | address, address, count, address, count |

@@ -131,6 +131,7 @@ pub fixed int64:REL_SPOILED_LOAD    = REL + 8i64;
 pub fixed int64:REL_DISCARDED       = REL + 9i64;
 pub fixed int64:REL_SPLIT_STACK     = REL + 10i64;
 pub fixed int64:REL_MIXED_STACKS    = REL + 11i64;
+pub fixed int64:REL_CHANGED_TEXT    = REL + 12i64;
 
 // TLS
 pub fixed int64:TLS_BAD_SEQ         = TLS + 2i64;  // doc 02 section 4: NPKLD-TLS-002
@@ -166,6 +167,7 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
     }
     if (code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
         code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SYM_BACKREF ||
+        code == REL_CHANGED_TEXT ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK || code == LAY_NO_CET ||
         code == EHF_UNSUPPORTED_AUG || code == EHF_DUP_FDE) {
         pass DiagSeverity.Warning;
@@ -242,6 +244,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == REL_DISCARDED)       { pass "relocation refers to a symbol in a discarded section"; }
     if (code == REL_SPLIT_STACK)     { pass "a function that checks its stack calls one that doesn't, and can't be made to ask for more"; }
     if (code == REL_MIXED_STACKS)    { pass "functions that check their stack and others can't be in one object"; }
+    if (code == REL_CHANGED_TEXT)    { pass "the loader has to write to memory that is meant to be read-only (DT_TEXTREL)"; }
     if (code == TLS_BAD_SEQ)         { pass "malformed TLS instruction sequence"; }
     if (code == TLS_TPOFF_IN_DSO)    { pass "a shared library cannot use the local-exec TLS model"; }
     if (code == LAY_CTORS)           { pass ".ctors or .dtors is no list of addresses"; }

@@ -17,6 +17,7 @@ use "../resolve/symtab.npk".*;
 use "../resolve/undefined.npk".*;
 use "../input/reloc_view.npk".*;
 use "../input/eh_split.npk".*;
+use "../layout/script_match.npk".*;
 use "../io/diag_json.npk".*;
 use "./slots.npk".*;
 use "./target_ops.npk".*;
@@ -130,9 +131,23 @@ pub func:bad_reloc = bool(Session->:s, InputSec->:sec, int64:ri, int64:code, str
     pass false;
 };
 
-func:needs_pic = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fails {
-    pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC,
-                       is (m.dso) : "; recompile with -fPIC" : "; recompile with -fPIE");
+func:right_model = string(Session->:s) never fails {
+    pass is (s.opts.mode == LinkMode.SharedDso) : "; recompile with -fPIC" : "; recompile with -fPIE";
+};
+
+func:needs_pic = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, raw right_model(s));
+};
+
+// What keeps the program from having an address of its own for a library's symbol, or 0.
+func:why_not_fixed = int64(Session->:s, Symbol->:g) never fails {
+    if (g.lib_vis == STV_PROTECTED) { pass SYM_COPY_PROTECTED; }
+    if (g.def_type == STT_FUNC) { pass 0i64; }
+    // Neither can be done without knowing which it is.
+    if (g.def_type != STT_OBJECT && g.def_type != STT_COMMON) { pass REL_NEEDS_PIC; }
+    if (s.opts.z_nocopyreloc) { pass SYM_COPY_DISALLOWED; }
+    if (g.def_size == 0u64) { pass SYM_COPY_NO_SIZE; }
+    pass is (g.def_size > COPY_MAX) : LAY_TOO_BIG : 0i64;
 };
 
 // The program refers to a library's symbol by an address it has to know now. An
@@ -141,15 +156,9 @@ func:needs_pic = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fails
 func:fix_address = bool(Session->:s, InputSec->:sec, int64:ri, SymId:sid) never fails {
     Symbol:g = s.symbols[sid.i - 1i64];
     if ((g.needs & NEED_ADDR) != 0u8) { pass true; }
-    int64:code = 0i64;
-    if (g.lib_vis == STV_PROTECTED) { code = SYM_COPY_PROTECTED; }
-    else if (g.def_type == STT_OBJECT || g.def_type == STT_COMMON) {
-        if (s.opts.z_nocopyreloc) { code = SYM_COPY_DISALLOWED; }
-        else if (g.def_size == 0u64) { code = SYM_COPY_NO_SIZE; }
-        else if (g.def_size > COPY_MAX) { code = LAY_TOO_BIG; }
-    } else if (g.def_type != STT_FUNC) {
-        // Neither can be done without knowing which it is.
-        pass raw bad_reloc(s, sec, ri, REL_NEEDS_PIC, " against a library symbol without a type");
+    int64:code = raw why_not_fixed(s, @g);
+    if (code == REL_NEEDS_PIC) {
+        pass raw bad_reloc(s, sec, ri, code, " against a library symbol without a type");
     }
     if (code != 0i64) {
         discard(raw diag_record(s, code, raw str_text(s, g.name), raw reloc_place(s, sec, ri)));
@@ -214,42 +223,56 @@ func:scan_tls = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:r
     pass true;
 };
 
-// A dynamic relocation for a word of an input section.
-func:add_section_reloc = NIL(Session->:s, InputSec->:sec, InputReloc:rel, uint32:r_type, SymId:sym) never fails {
+// Relocation `ri` is for memory that isn't writable once the program runs. With -z notext the
+// loader makes all of it writable for as long as it needs. A program without a loader can't,
+// and unwind data is read here already.
+func:change_text = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    string:advice = raw right_model(s);
+    if (s.opts.mode == LinkMode.StaticPie || (raw is_eh_frame(s, sec))) {
+        pass raw bad_reloc(s, sec, ri, REL_TEXTREL, advice);
+    }
+    if (!s.opts.text_relocs) {
+        pass raw bad_reloc(s, sec, ri, REL_TEXTREL, string_concat(advice, ", or allow it with -z notext"));
+    }
+    bool:first = s.slot_plan.text_reloc_in.i != sec.id.i;
+    s.slot_plan.text_reloc_in = sec.id;
+    if (first && s.opts.warn_textrel) { discard(raw bad_reloc(s, sec, ri, REL_CHANGED_TEXT, "")); }
+    pass true;
+};
+
+// A dynamic relocation for a word of an input section, if it may have one.
+func:add_section_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, uint32:r_type, SymId:sym) never fails {
+    if (!m.writable && !(raw change_text(s, sec, ri))) { pass false; }
+    InputReloc:rel = raw reloc_get(s, sec, ri);
     if (sym.i > 0i64) { s.symbols[sym.i - 1i64].in_dynsym = true; }
     drop add_dyn_reloc(s, DynReloc{
         table: DynTable.RelaDyn, in_sec: sec.id, offset: rel.r_offset,
         r_type: r_type, sym: sym, addend: rel.r_addend
     });
-    pass NIL;
+    pass true;
 };
 
-// R_X86_64_64, which the loader can fill in if the section is writable.
+// R_X86_64_64, which the loader can fill in.
 func:scan_word = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:rel, Target:t) never fails {
     if (t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_ADDR); }
     if (t.dynamic) {
-        if (m.writable) {
-            drop add_section_reloc(s, sec, rel, R_X86_64_64, t.sym);
-            pass true;
-        }
-        if (!m.pic) {
+        if (!m.writable && !m.pic) {
             // A program at a fixed address: an absent weak symbol is 0 there.
             if (t.undefined) { pass true; }
-            pass raw fix_address(s, sec, ri, t.sym);
+            bool:only_loader = (raw why_not_fixed(s, @s.symbols[t.sym.i - 1i64])) != 0i64;
+            if (!only_loader || !s.opts.text_relocs) { pass raw fix_address(s, sec, ri, t.sym); }
         }
-        pass raw bad_reloc(s, sec, ri, REL_TEXTREL, "");
+        pass raw add_section_reloc(s, m, sec, ri, R_X86_64_64, t.sym);
     }
     if (!m.pic || t.absolute || t.undefined) { pass true; }
-    if (!m.writable) { pass raw bad_reloc(s, sec, ri, REL_TEXTREL, ""); }
-    drop add_section_reloc(s, sec, rel, R_X86_64_RELATIVE, NO_SYM);
-    pass true;
+    pass raw add_section_reloc(s, m, sec, ri, R_X86_64_RELATIVE, NO_SYM);
 };
 
 // An address in 32 bits or less, which no loader can fill in.
 func:scan_short_address = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:rel, Target:t) never fails {
     if (m.pic) {
         if (!t.dynamic && (t.absolute || t.undefined)) { pass true; }
-        pass raw needs_pic(s, m, sec, ri);
+        pass raw needs_pic(s, sec, ri);
     }
     if (t.ifunc) { drop sym_needs(s, raw record_of(s, m, rel), NEED_ADDR); }
     if (t.dynamic && !t.undefined) { pass raw fix_address(s, sec, ri, t.sym); }
@@ -259,7 +282,7 @@ func:scan_short_address = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, In
 // A distance from the place, or from the GOT.
 func:scan_distance = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri, InputReloc:rel, Target:t) never fails {
     if (t.dynamic) {
-        if (m.dso || (m.pic && t.undefined)) { pass raw needs_pic(s, m, sec, ri); }
+        if (m.dso || (m.pic && t.undefined)) { pass raw needs_pic(s, sec, ri); }
         if (t.undefined) { pass true; }
         pass raw fix_address(s, sec, ri, t.sym);
     }
@@ -349,10 +372,7 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     if (rt == R_X86_64_32 || rt == R_X86_64_32S || rt == R_X86_64_16 || rt == R_X86_64_8) {
         pass raw scan_short_address(s, m, sec, ri, rel, t);
     }
-    if (is_size && t.dynamic && !t.undefined) {
-        if (!m.writable) { pass raw bad_reloc(s, sec, ri, REL_TEXTREL, ""); }
-        drop add_section_reloc(s, sec, rel, rt, t.sym);
-    }
+    if (is_size && t.dynamic && !t.undefined) { pass raw add_section_reloc(s, m, sec, ri, rt, t.sym); }
     pass true; // GOTPC32 and GOTPC64 are distances inside the image
 };
 
@@ -394,7 +414,7 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
     InputSec->:sec = @here;
     Scan:m = Scan{
         pic: raw link_mode_is_pic(s.opts.mode), dso: s.opts.mode == LinkMode.SharedDso,
-        writable: (sec.sh_flags & SHF_WRITE) != 0u64 && !(raw is_eh_frame(s, sec)),
+        writable: (raw is_writable(s, sec)) && !(raw is_eh_frame(s, sec)),
         may_drop: raw may_miss_its_code(s, sec),
         strict: raw reports_undefined(s, s.opts.undefined),
         file: sec.file, first_sym: s.files[sec.file.i - 1i64].first_sym
@@ -406,6 +426,13 @@ func:scan_range = bool(Session->:s, SecId:id, int64:first, int64:count, uint64:l
         if (!(raw scan_reloc(s, m, sec, ri))) { ok = false; }
     }
     pass ok;
+};
+
+func:has_ifunc = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.got_slots.count) {
+        if (s.got_slots[i].kind == GotKind.GotIfunc) { pass true; }
+    }
+    pass false;
 };
 
 pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
@@ -432,6 +459,10 @@ pub func:scan_x86_64_relocs = bool(Session->:s) never fails {
     }
     drop report_undefined(s);
     drop forgive_undefined(s);
-    if (ok) { drop allocate_slots(s); }
-    pass ok;
+    if (!ok) { pass false; }
+    drop allocate_slots(s);
+    if (s.opts.warn_ifunc_textrel && s.slot_plan.text_reloc_in.i > 0i64 && (raw has_ifunc(s))) {
+        discard(raw diag_simple(s, REL_CHANGED_TEXT, "and calls the resolvers of IFUNCs, which old versions of glibc then can't"));
+    }
+    pass true;
 };

@@ -193,6 +193,7 @@ pub fixed uint64:DT_FINI_ARRAY      = 26u64;
 pub fixed uint64:DT_INIT_ARRAYSZ    = 27u64;
 pub fixed uint64:DT_FINI_ARRAYSZ    = 28u64;
 pub fixed uint64:DT_RUNPATH         = 29u64;
+pub fixed uint64:DT_TEXTREL         = 22u64;
 pub fixed uint64:DT_FLAGS           = 30u64;
 pub fixed uint64:DT_PREINIT_ARRAY   = 32u64;
 pub fixed uint64:DT_PREINIT_ARRAYSZ = 33u64;
@@ -216,6 +217,7 @@ pub fixed uint64:DT_FILTER          = 07FFFFFFFhexu64;
 // DT_FLAGS, DT_FLAGS_1 & DT_GNU_FLAGS_1 bits
 pub fixed uint64:DF_ORIGIN     = 01hexu64;
 pub fixed uint64:DF_SYMBOLIC   = 02hexu64;
+pub fixed uint64:DF_TEXTREL    = 04hexu64;
 pub fixed uint64:DF_BIND_NOW   = 08hexu64;
 pub fixed uint64:DF_STATIC_TLS = 010hexu64;
 

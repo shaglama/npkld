@@ -293,6 +293,10 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--warn-backrefs` | Warn if a linker that reads archives in order, such as GNU ld, would need another order or a group. |
 | `--no-warn-backrefs` | The default. |
 | `--warn-backrefs-exclude=PATTERN` | Repeatable. Don't warn about these: a pattern for the path of an archive, such as `*/libc.a`, or for path and member, such as `*/libc.a(*.o)`. |
+| `--warn-textrel` | With `-z notext`, warn of each section that isn't writable and that the loader has to write to all the same. |
+| `--no-warn-textrel` | The default. |
+| `--warn-ifunc-textrel` | Warn if it has to do that in a file with IFUNCs. Old versions of glibc crash then. |
+| `--no-warn-ifunc-textrel` | The default. |
 | `--warn-archive-duplicates` | Warn if a symbol that an archive member was linked for is also defined by another member. |
 | `--no-warn-archive-duplicates` | The default. |
 | `--check-sections` | The default: it's an error if sections overlap. |
@@ -339,7 +343,9 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z undefs` | Allow undefined symbols, in programs too. |
 | `-z muldefs` | The same as `--allow-multiple-definition`. |
 | `-z copyreloc` | The default: a program that wasn't compiled as position-independent code gets copies of the library's objects that it uses. |
-| `-z nocopyreloc` | Report an error instead. |
+| `-z nocopyreloc` | Report an error instead, or with `-z notext` leave the addresses to the loader. |
+| `-z text` | The default: it's an error if code or constants, which aren't writable, hold an address that only the loader knows. |
+| `-z notext`, `-z textoff` | Allow that. The loader then makes this memory writable until it has filled in the addresses (`DT_TEXTREL`). That takes time, no other process can share the pages, and systems with strict rules refuse to load such a file. A static program that can be loaded anywhere has nobody to do it, so there it stays an error. |
 | `-z execstack` | Ask for an executable stack. Without this option the stack isn't executable, whatever the objects ask for. |
 | `-z shstk` | Say in the property note that the output works with a shadow stack, even if not all objects say so. |
 | `-z ibt`, `-z force-ibt` | Say there that each indirect jump leads to an `ENDBR64`, even if not all objects say so. |
@@ -395,10 +401,10 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--discard-sframe` | `.sframe` sections are always left out. |
 | `--disable-linker-version` | npkld doesn't write its name into the output. |
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
-| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-textrel`, `--no-warn-textrel`, `--warn-ifunc-textrel`, `--no-warn-ifunc-textrel` | There are no such warnings. Relocations in read-only sections are errors. |
+| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch` | There are no such warnings. |
 | `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files` | They are about the insides of other linkers. |
 | `--icf=none` | Identical functions are never folded. |
-| `-z text`, `-z combreloc`, `-z nocombreloc` | Read-only sections are never relocated at run time, and `.rela.dyn` is always sorted. |
+| `-z combreloc`, `-z nocombreloc` | `.rela.dyn` is always sorted. |
 | `-z lrodata-after-bss` | Large constants of the medium code model always stand behind all other data. |
 | `-z sectionheader`, `-z nomark-plt`, `-z nomemory-seal`, `-z nounique-symbol`, `-z noindirect-extern-access`, `-z noextern-protected-data` | They turn off, or insist on, what is so anyway. |
 
@@ -414,6 +420,5 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--gdb-index` | Make an index for GDB. |
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. |
 | `-EB` | Make a big-endian file. |
-| `-z notext`, `-z textoff` | Allow relocations in read-only sections. |
 
 `--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: the same inputs always give the same output, MD5 has no use here, only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.

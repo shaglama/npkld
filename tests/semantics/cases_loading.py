@@ -6,7 +6,7 @@ from harness import STT_TLS, case, expect, expect_in, expect_not_in
 
 R_X86_64_RELATIVE, R_X86_64_DTPMOD64, R_X86_64_TPOFF64, R_X86_64_TLSDESC = 8, 16, 18, 36
 DT_HASH, DT_RELASZ, DT_FLAGS, DT_RELRSZ, DT_RELR, DT_RELRENT, DT_GNU_HASH = 4, 8, 30, 35, 36, 37, 0x6FFFFEF5
-DF_STATIC_TLS = 0x10
+DT_TEXTREL, DF_TEXTREL, DF_STATIC_TLS = 22, 4, 0x10
 FOUR_KINDS = ("-no-pie", "-static", "-pie", "-static-pie")
 
 VARIABLES = """
@@ -251,6 +251,74 @@ def places_that_the_loader_fills(t):
         expect({word(place) != 0 for place in relr}, {True} if relr else set(), f"packed words are filled with {args}")
         expect({word(place) != 0 for place in rela}, {filled}, f"other words are filled with {args}")
         t.prints("p", "35 5 5 5 1")
+
+
+# Adds up what three addresses in read-only memory lead to: 30 and what a library has.
+CONSTANTS = """
+.globl {main}
+{main}:
+ movq table(%rip), %rax
+ movl (%rax), %eax
+ movq table+8(%rip), %rcx
+ addl (%rcx), %eax
+ pushq %rax
+ call *table+16(%rip)
+ popq %rcx
+ addl %ecx, %eax
+ ret
+.section .rodata
+.balign 8
+table: .quad own, value, function
+.data
+own: .long 30
+"""
+LIBRARY = "int value = 7; int function(void) { return 5; } "
+
+
+def writes_to_constants(elf):
+    """Whether the output tells the loader that it has to."""
+    flag = any(flags & DF_TEXTREL for flags in elf.dynamic(DT_FLAGS))
+    expect(bool(elf.dynamic(DT_TEXTREL)), flag, "DT_TEXTREL, and DF_TEXTREL in DT_FLAGS")
+    return flag
+
+
+@case
+def addresses_in_constants(t):
+    """With -z notext, the loader fills in addresses even where a program can't write."""
+    lib = t.link("libv.so", "-shared", t.obj("v.c", LIBRARY, "-fPIC"))
+    main = t.obj("main.s", CONSTANTS.format(main="main"))
+    ways = [["-z", "notext"], ["-z", "text", "-z", "notext"], ["-z", "notext", "-z", "pack-relative-relocs"]]
+    if t.linker != "lld":  # which doesn't know the other name
+        ways.append(["-z", "textoff"])
+    for args in ways:
+        elf = t.elf(t.link("p", main, lib, "-pie", *("-Wl," + arg for arg in args)))
+        expect(t.run("p").rc, 42, f"exit code with {args}")
+        expect(writes_to_constants(elf), True, f"the loader has to write there with {args}")
+    t.refused(t.cc_link("p", main, lib, "-pie", "-Wl,-z,notext,-z,text"), "NPKLD-REL-003", "or allow it with -z notext")
+    # The same in a library.
+    part = t.obj("part.s", CONSTANTS.format(main="sum"))
+    elf = t.elf(t.link("libpart.so", "-shared", part, lib, "-Wl,-z,notext"))
+    expect(writes_to_constants(elf), True, "the loader has to write to the library")
+    t.link("q", t.obj("q.c", "int sum(void); int main(void) { return sum(); }"), "-Wl,--no-as-needed", "libpart.so", lib)
+    expect(t.run("q").rc, 42, "exit code with the library")
+    # Nothing changes for a program that doesn't need it.
+    elf = t.elf(t.link("q", "q.o", "libpart.so", lib, "-pie", "-Wl,-z,notext"))
+    if t.linker != "lld":  # which says so in any case
+        expect(writes_to_constants(elf), False, "the loader has to write to a program without such addresses")
+
+
+@case(differs={"bfd": "refuses a protected object all the same"})
+def addresses_that_only_the_loader_can_give(t):
+    """A program at a fixed address has copies of objects. With -z notext it does without them if need be."""
+    lib = t.link("libv.so", "-shared", t.obj("v.c", LIBRARY, "-fPIC"))
+    main = t.obj("main.s", CONSTANTS.format(main="main"))
+    elf = t.elf(t.link("p", main, lib, "-no-pie", "-Wl,-z,notext,-z,nocopyreloc"))
+    expect((t.run("p").rc, writes_to_constants(elf)), (42, True), "exit code without copies, writes to constants")
+    t.obj("v.c", '__attribute__((visibility("protected"))) ' + LIBRARY, "-fPIC")
+    t.link("libv.so", "-shared", "v.o")
+    t.refused(t.cc_link("p", main, lib, "-no-pie"), "NPKLD-SYM-003")
+    elf = t.elf(t.link("p", main, lib, "-no-pie", "-Wl,-z,notext"))
+    expect((t.run("p").rc, writes_to_constants(elf)), (42, True), "exit code with a protected object, writes to constants")
 
 
 # --- names -------------------------------------------------------------------

@@ -706,7 +706,7 @@ func:new_out_sec = ScrOutSec(StrId:name, StrId:file, int64:line) never fails {
         only_if: ScrOnlyIf.Always, off: false, no_contents: false, unloaded: false, read_only: false,
         sh_type: 0u32, addr_expr: NONE, at_expr: NONE, align_expr: NONE, subalign_expr: NONE,
         region: NO_STR, load_region: NO_STR, overlay: NONE, first_phdr: 0i64, phdr_count: 0i64, fill: raw no_fill(),
-        first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, memory: NONE,
+        first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, writable: false, memory: NONE,
         load_memory: NONE, first_tail: 0i64, tail_count: 0i64, vaddr: 0u64,
         lma: 0u64, size: 0u64, align: 1u64
     };

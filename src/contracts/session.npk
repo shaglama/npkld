@@ -246,6 +246,9 @@ pub struct:Options = {
     bool:join_groups;           // --force-group-allocation: section groups end with -r
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
+    bool:text_relocs;           // -z notext: the loader may write to sections that aren't writable
+    bool:warn_textrel;          // --warn-textrel: if it has to
+    bool:warn_ifunc_textrel;    // --warn-ifunc-textrel: and there are IFUNCs too
     uint64:dt_flags;            // -z origin
     uint64:dt_flags_1;          // -z nodelete, initfirst, interpose and others
     uint64:dt_gnu_flags_1;      // -z unique
@@ -537,6 +540,9 @@ pub func:options_default = Options() never fails {
         join_groups: false,
         z_muldefs: false,
         z_nocopyreloc: false,
+        text_relocs: false,
+        warn_textrel: false,
+        warn_ifunc_textrel: false,
         dt_flags: 0u64,
         dt_flags_1: 0u64,
         dt_gnu_flags_1: 0u64,
@@ -598,6 +604,7 @@ pub func:slot_plan_empty = SlotPlan() pure never fails {
         tls_base: NO_SYM,
         has_static_tls: false,
         has_descriptors: false,
+        text_reloc_in: NO_SEC,
         got_count: 0i64,
         plt_count: 0i64,
         plt_got_count: 0i64,

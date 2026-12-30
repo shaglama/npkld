@@ -340,6 +340,7 @@ pub struct:SlotPlan = {
     SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM
     bool:has_static_tls;
     bool:has_descriptors;  // TLS descriptors are left for the loader
+    SecId:text_reloc_in;   // the last section found that the loader writes to though it isn't writable
     int64:got_count;
     int64:plt_count;
     int64:plt_got_count;
@@ -756,6 +757,7 @@ pub struct:ScrOutSec = {
     // For this link:
     OutSecId:out;        // NO_OUT_SEC if it isn't in the output
     bool:has_symbols;    // it assigns to some
+    bool:writable;       // because something in it is
     int64:memory;        // in Script.memories, or -1
     int64:load_memory;
     int64:first_tail;    // range in Session.members: what no pattern in it takes

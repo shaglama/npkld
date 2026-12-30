@@ -654,6 +654,48 @@ def address_in_code_of_a_library(t):
     expect_in("a.o", r.err)
 
 
+ADDRESS_IN_CONSTANTS = ".globl main\nmain: movl $42, %eax\n ret\n.data\n.globl x\nx: .long 1\n.section .rodata\n.quad x, x\n"
+
+
+@case(differs={"lld": "has no such option"})
+def loader_writes_to_constants(t):
+    """--warn-textrel: -z notext makes the loader write to read-only memory. One warning for each section."""
+    a = t.obj("a.s", ADDRESS_IN_CONSTANTS)
+    ways = [([], 0), (["--warn-textrel"], 1)]
+    if t.npkld:
+        ways += [(["--warn-textrel", "--no-warn-textrel"], 0)]
+    for args, count in ways:
+        r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", a, "-Wl,-z,notext", *("-Wl," + arg for arg in args)])
+        expect(r.err.count("DT_TEXTREL"), count, f"warnings with {args}")
+        if t.npkld:
+            expect(r.err.count("NPKLD-REL-012 [Warning]"), count, f"warnings with {args}")
+    t.refused(t.cc_link("p", "-pie", a, "-Wl,-z,notext,--warn-textrel,--fatal-warnings"), "NPKLD-REL-012")
+    # Without such an address there is nothing to say.
+    r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", t.obj("b.c", "int main(void) { return 0; }"), "-Wl,-z,notext,--warn-textrel"])
+    expect(r.err, "", "warnings")
+
+
+@case(differs={"lld": "never warns", "bfd": "has no such option"})
+def resolvers_called_while_constants_change(t):
+    """--warn-ifunc-textrel: old loaders take the right to run code away from what they write to."""
+    a = t.obj("a.s", ADDRESS_IN_CONSTANTS)
+    b = t.obj("b.c", """static int f1(void) { return 1; } static void *choose(void) { return f1; }
+                        int f(void) __attribute__((ifunc("choose"))); int call(void) { return f(); }""", "-fPIE")
+    for args, wanted in (([a, b], False), ([a, b, "-Wl,--warn-ifunc-textrel"], True),
+                         ([a, b, "-Wl,--warn-ifunc-textrel,--no-warn-ifunc-textrel"], False), ([a, "-Wl,--warn-ifunc-textrel"], False)):
+        r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", *args, "-Wl,-z,notext"])
+        expect("glibc" in r.err, wanted, f"a warning with {args}")
+        if t.npkld:
+            expect("NPKLD-REL-012" in r.err, wanted, f"a warning with {args}")
+
+
+@case(differs={"lld": "makes a program that crashes", "bfd": "makes a program that crashes"})
+def constants_nobody_can_change(t):
+    """A program without a loader can't write to its own constants, whatever -z notext says."""
+    r = t.refused(t.cc_link("p", "-static-pie", t.obj("a.s", ADDRESS_IN_CONSTANTS), "-Wl,-z,notext"), "NPKLD-REL-003", "recompile with -fPIE")
+    expect_not_in("allow it", r.err)
+
+
 @case(differs={"lld": "doesn't check it"})
 def thread_local_mismatch(t):
     """A thread-local variable in one file is an ordinary one in another."""

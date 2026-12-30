@@ -216,7 +216,7 @@ def test_at03(td: Path):
             ["--build-id=bogus", "a.o"], ["-shared", "-fPIC", "a.o"], ["-z", "start-stop-visibility=no", "a.o"],
         ],
         "NPKLD-CLI-003": [
-            ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["-z", "notext", "a.o"], ["--oformat=srec", "a.o"],
+            ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["--oformat=srec", "a.o"],
             ["--pack-dyn-relocs=android", "a.o"], ["--build-id=uuid", "a.o"],
         ],
         "NPKLD-CLI-006": [[], ["-static"]],

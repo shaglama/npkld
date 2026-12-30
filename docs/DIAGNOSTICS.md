@@ -166,7 +166,7 @@ The details begin with the number of the line.
 |---|---|---|---|
 | `NPKLD-REL-001` | Error | refused relocation type | The type is unknown, or one that only the loader applies. |
 | `NPKLD-REL-002` | Error | reserved relocation type | The ABI has no meaning for this number. |
-| `NPKLD-REL-003` | Error | dynamic relocation in non-writable section (-z text) | Code or constants hold an address that is only known at run time. Compile with `-fPIC`, or `-fPIE` for a program. |
+| `NPKLD-REL-003` | Error | dynamic relocation in non-writable section (-z text) | Code or constants hold an address that is only known at run time. Compile with `-fPIC`, or `-fPIE` for a program. If that can't be done, [`-z notext`](OPTIONS.md#keywords-of--z) allows it. |
 | `NPKLD-REL-004` | Error | relocation value out of range | The target is too far away. The details give the value and the range. More than 2 GiB of code and data need `-mcmodel=medium`. |
 | `NPKLD-REL-005` | Error | relocation needs a value that only the loader knows | Compile with `-fPIC`, or `-fPIE` for a program, or link with `-no-pie`. |
 | `NPKLD-REL-006` | Error | relocation offset out of section bounds | The object is damaged. |
@@ -175,6 +175,7 @@ The details begin with the number of the line.
 | `NPKLD-REL-009` | Error | relocation refers to a symbol in a discarded section | A linker script put it into `/DISCARD/`, or it is in a group of which another file's copy was kept. |
 | `NPKLD-REL-010` | Error | a function that checks its stack calls one that doesn't, and can't be made to ask for more | The caller was compiled with `-fsplit-stack`, or by Nitpick, and what it calls was not. The message says what is in the way: `__morestack_non_split` isn't defined, or the caller doesn't begin like the functions of GCC, Clang and Nitpick. |
 | `NPKLD-REL-011` | Error | functions that check their stack and others can't be in one object | With `-r`, code compiled with `-fsplit-stack` is joined with code that wasn't. Nobody could tell them apart later. Join each kind on its own. |
+| `NPKLD-REL-012` | Warning | the loader has to write to memory that is meant to be read-only (DT_TEXTREL) | `--warn-textrel`, once for each section, or `--warn-ifunc-textrel`. The details name the first place in the section. |
 
 ### Thread-local storage
 

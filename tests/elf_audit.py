@@ -100,6 +100,7 @@ DT_SONAME = 14
 DT_RPATH = 15
 DT_PLTREL = 20
 DT_DEBUG = 21
+DT_TEXTREL = 22
 DT_JMPREL = 23
 DT_INIT_ARRAY = 25
 DT_FINI_ARRAY = 26
@@ -122,6 +123,7 @@ DT_VERNEED = 0x6FFFFFFE
 DT_VERNEEDNUM = 0x6FFFFFFF
 
 DF_SYMBOLIC = 0x2
+DF_TEXTREL = 0x4
 DF_BIND_NOW = 0x8
 DF_STATIC_TLS = 0x10
 DF_1_NOW = 0x1
@@ -891,6 +893,9 @@ def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
         if (df & DF_BIND_NOW) or (df1 & DF_1_NOW):
             findings.append("-z lazy must not set DF_BIND_NOW / DF_1_NOW")
 
+    if (DT_TEXTREL in tags) != bool(df & DF_TEXTREL):
+        findings.append("DT_TEXTREL and DF_TEXTREL don't agree")
+
     if link_mode in ("PieExec", "StaticPie"):
         if not (df1 & DF_1_PIE):
             findings.append(f"{link_mode} missing DF_1_PIE")
@@ -1094,8 +1099,8 @@ def check_packed(elf: ElfFile, findings: list) -> dict:
     held = {}
     for place in packed_places(elf.section_bytes(sh)):
         home = next((p for p in loads if p["p_vaddr"] <= place and place + 8 <= p["p_vaddr"] + p["p_filesz"]), None)
-        if home is None or home["p_flags"] & PF_W == 0:
-            findings.append(f".relr.dyn: {place:#x} isn't in the writable part of the file")
+        if home is None:
+            findings.append(f".relr.dyn: {place:#x} isn't in the file")
             continue
         if place in held:
             findings.append(f".relr.dyn: {place:#x} is moved twice")
@@ -1195,6 +1200,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
     # Part A: every relocation the output leaves to the loader or to itself.
     moved = check_packed(elf, findings)
     examined += len(moved)
+    places = set(moved)
     for rname in (".rela.dyn", ".rela.plt", ".rela.iplt"):
         rsh = elf.section_by_name(rname)
         if not rsh or rsh["sh_size"] == 0:
@@ -1211,6 +1217,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
                 findings.append(f"{rname}[{i}]: r_sym {r_sym} >= dynsym len {len(dynsyms)}")
             if not any(p["p_vaddr"] <= r_off < p["p_vaddr"] + p["p_memsz"] for p in loads):
                 findings.append(f"{rname}[{i}]: r_offset {r_off:#x} outside PT_LOAD")
+            places.add(r_off)
             if rname == ".rela.dyn":
                 if r_type == R_X86_64_RELATIVE:
                     if r_off in moved:
@@ -1228,6 +1235,15 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
                 findings.append(f".rela.plt[{i}]: unexpected r_type {r_type}")
             elif rname == ".rela.iplt" and r_type != R_X86_64_IRELATIVE:
                 findings.append(f".rela.iplt[{i}]: unexpected r_type {r_type}")
+
+    # The loader only makes read-only memory writable if it's told to.
+    fixed = [p for p in loads if p["p_flags"] & PF_W == 0]
+    text = sorted(r_off for r_off in places if any(p["p_vaddr"] <= r_off < p["p_vaddr"] + p["p_memsz"] for p in fixed))
+    told = any(tag == DT_TEXTREL for tag, _ in elf.read_dynamic())
+    if text and not told:
+        findings.append(f"a relocation at {text[0]:#x}, which isn't writable, without DT_TEXTREL")
+    if told and not text:
+        findings.append("DT_TEXTREL without a relocation in memory that isn't writable")
 
     # Part B: the fields that the linker filled in itself. With an archive among the
     # inputs, --gc-sections or a script the model can't tell what goes where.

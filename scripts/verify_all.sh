@@ -124,8 +124,12 @@ wait
 passed=0 failed=()
 for gate in "${gates[@]}"; do
     IFS='|' read -r name command about <<<"$gate"
-    [ -f "$LOGS/$name.rc" ] || continue
-    read -r status seconds <"$LOGS/$name.rc"
+    if has "$name" ${left_out[@]+"${left_out[@]}"}; then continue; fi
+    if ! read -r status seconds <"$LOGS/$name.rc" || [ -z "$seconds" ]; then
+        printf '[FAIL] %-14s          no result recorded\n' "$name"
+        failed+=("$name")
+        continue
+    fi
     if [ "$status" = 0 ]; then
         passed=$((passed + 1))
         verdict=PASS

@@ -108,7 +108,7 @@ An archive's index is read when the archive is met, and its members are taken wh
 
 `src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output. Which line of a version script counts for a symbol is up to `src/resolve/name_rules.npk`.
 
-The tables only have symbols as the objects do. What one stands for in C++ is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
+The tables only have symbols as the objects do. What one stands for in C++ or Rust is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Rust's newer symbols read like what they stand for, so `src/resolve/rust_name.npk` writes the text at once. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
 
 ## Relocations
 
@@ -247,6 +247,7 @@ About 32,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/fold.npk` | equal functions and constants, for `--icf` |
 | `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
 | `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
+| `src/resolve/rust_name.npk` | the same for symbols of Rust that begin with `_R` |
 
 ### `target`: what x86-64 needs before layout
 

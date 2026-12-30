@@ -539,7 +539,8 @@ def damaged_compact_relocations(t):
     kinds = int.from_bytes(whole[40:48], "little") + elf.shdrs.index(table) * 64 + 4
     expect(struct.unpack("<3Q", t.elf(t.ld("p", changed(kinds, CREL, 0, 0, 0))).content(".data")), words, "with the number of the proposal")
     for values, said in (([front + 8], "damaged SHT_CREL"), ([front - 8], "damaged SHT_CREL"), ([0xFC], "damaged SHT_CREL"),
-                         ([0xFF] * table["sh_size"], "damaged SHT_CREL"), ([front - 4], "without addends")):
+                         ([0xFF] * table["sh_size"], "damaged SHT_CREL"),
+                         ([0xFC] + [0xFF] * 8 + [1], "damaged SHT_CREL"), ([front - 4], "without addends")):
         t.refused(t.ld_try("-o", "p", changed(at, *values)), "NPKLD-ELF-009", said)
     t.refused(t.ld_try("-o", "p", changed(kinds + 40, 99)), "NPKLD-ELF-009", "sh_info")
     t.refused(t.ld_try("-o", "p", changed(kinds, SHT_REL, 0, 0, 0)), "NPKLD-ELF-009", "SHT_REL")

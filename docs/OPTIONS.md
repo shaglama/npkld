@@ -384,7 +384,7 @@ With `-r` the order is left to the next link, and all but `--call-graph-profile-
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |
 | `--why-extract=FILE` | Write a table that says why each member of an archive is linked: the file that needed it, the member, and the symbol. `-` is standard output. |
 | `--print-archive-stats=FILE` | Write how many members each archive has, and how many of them are linked. `-` is standard output. |
-| `--demangle[=HOW]` | Show the names of C++ in messages and in the map as its source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
+| `--demangle[=HOW]` | Show the names of C++ and Rust in messages and in the map as the source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
 | `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |

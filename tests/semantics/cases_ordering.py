@@ -70,8 +70,10 @@ def names_in_a_list_that_nothing_has(t):
     r = t.must([t.ld_path, "-o", "p", "--symbol-ordering-file=order.txt", "--no-warn-symbol-ordering", "--warn-symbol-ordering", a])
     expect_in("nobody", r.err, "the last one counts")
     if t.npkld:
-        t.file("order.txt", "_end\nb\n")
-        expect(t.must([t.ld_path, "-o", "p", "--symbol-ordering-file=order.txt", a]).err, "", "warnings about a name that the linker defines")
+        for name, args in ("_end", []), ("mine", ["--defsym=mine=4"]):
+            t.file("order.txt", f"{name}\nb\n")
+            r = t.must([t.ld_path, "-o", "p", "--symbol-ordering-file=order.txt", a, *args])
+            expect(r.err, "", f"warnings about {name}, which the linker defines")
     t.refused(t.ld_try("-o", "p", "--symbol-ordering-file=nowhere.txt", a), "NPKLD-CLI-004", "nowhere.txt")
 
 
@@ -121,6 +123,10 @@ def what_a_list_does_not_move(t):
     t.file("order2.txt", "note_a\nd\nb\n")
     elf = t.elf(t.ld("q", "--symbol-ordering-file=order2.txt", c))
     expect(elf.content("notes.x"), bytes([3, 1, 0, 2]), "descriptions")
+    d = t.obj("d.s", sections((".text.a", "ax", "a"), (".text.b", "ax", "b")) + '.section .text.m,"axo",@progbits,.text.a\nm: ret\n')
+    t.file("calls.txt", "m b 100\na b 1\n")
+    t.ld("q", "--call-graph-ordering-file=calls.txt", "--print-symbol-order=got.txt", d)
+    expect((t.dir / "got.txt").read_text(), "a\nb\n", "the list without what stands with another section")
 
 
 @case(differs=FEW)
@@ -159,7 +165,7 @@ def order_by_who_calls_whom(t):
         expect(order(again), order(elf), "the same order again")
 
 
-@case(differs=FEW)
+@case(differs={"lld": "adds numbers up until they start at 0 again", **FEW})
 def how_functions_are_put_together(t):
     """All calls of one function by another count together. The most frequent ones are looked at first, what
     is called often for its size stands in front, and nothing gets longer than a large page."""
@@ -174,6 +180,12 @@ def how_functions_are_put_together(t):
                          ("big1 big2 100\n", "big2 big1"),
                          ("a b 9223372036854775807\nn q 1\na b 9223372036854775807\nm p 9223372036854775807\n", "a b m p n q")):
         expect(ordered(calls)[:len(first)], first, f"order for {calls!r}")
+    # What isn't linked counts for nothing.
+    t.file("calls.txt", "a big1 100\nbig1 b 90\nm b 10\n")
+    keep = [word for name in ("a", "b", "m") for word in ("-u", name)]
+    b = t.obj("b.s", code + ".globl a, b, m\n.text\n.globl _start\n_start: ret\n")
+    elf = t.elf(t.ld("p", "--call-graph-ordering-file=calls.txt", "--call-graph-profile-sort=hfsort", "--gc-sections", *keep, b))
+    expect(order(elf), "m b _start a", "order without what is left out")
 
 
 @case(differs=FEW)

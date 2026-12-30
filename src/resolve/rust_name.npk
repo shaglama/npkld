@@ -1,0 +1,553 @@
+// What a symbol of Rust stands for: `_RNvCs1234_7mycrate3foo` is `mycrate::foo` (plan doc 01
+// section 4). This is for the newer form of these names, which begins with `_R` and is described
+// in Rust's RFC 2603. The older one looks like C++, and demangle.npk knows it.
+//
+// The text can be written while the symbol is read, from left to right. `B` and a number stand
+// for what is at an earlier place of the symbol, which is then read again. So the text could get
+// very long, and there are limits for that as for C++. The text has the form that GNU ld and
+// c++filt --no-verbose give it.
+
+mod:rust_name;
+
+use "../io/text_buf.npk".*;
+use "../io/region.npk".*;
+use "./intern.npk".*;
+use "./mangled_name.npk".*;
+
+fixed int64:PREFIX    = 2i64;       // `_R`, behind which places are counted
+fixed uint64:LAST_CODE = 010FFFFhexu64; // of Unicode
+fixed uint64:LARGE    = 0FFFFFFFFhexu64;
+
+// --- numbers
+
+func:give_up = NIL(Demangler->:p) never fails {
+    p.ok = false;
+    pass NIL;
+};
+
+// The letter that comes next, or 0 at the end. Go past it.
+func:next_letter = uint8(string:src, Demangler->:p) never fails {
+    uint8:c = raw peek(src, p, 0i64);
+    if (p.pos < src.len) { p.pos = p.pos + 1i64; }
+    pass c;
+};
+
+// Digits, small letters and capital ones up to `_`, in base 62: `_` is 0, `0_` is 1 and so on.
+func:read_base62 = int64(string:src, Demangler->:p) never fails {
+    if (raw takes(src, p, "_")) { pass 0i64; }
+    int64:v = 0i64;
+    while (!(raw takes(src, p, "_"))) decreases src.len - p.pos {
+        uint8:c = raw peek(src, p, 0i64);
+        int64:less = 0i64;
+        if (raw is_digit(c)) { less = 48i64; }
+        else if (raw is_lower(c)) { less = 87i64; }
+        else if (c >= 65u8 && c <= 90u8) { less = 29i64; }
+        if (less == 0i64 || v > 0FFFFFFFFFFFFFFhexi64) { drop give_up(p); pass 0i64; }
+        v = (v * 62i64) + (c => int64) - less;
+        p.pos = p.pos + 1i64;
+    }
+    pass v + 1i64;
+};
+
+// The number behind the letter `mark`, from 1 on, or 0 if the letter isn't there.
+func:read_marked = int64(string:src, Demangler->:p, string:mark) never fails {
+    pass is (raw takes(src, p, mark)) : ((raw read_base62(src, p)) + 1i64) : 0i64;
+};
+
+// --- identifiers
+
+struct:Identifier = {
+    int64:at;
+    int64:length;
+    bool:is_coded;       // it's Punycode, as not all of its letters are ASCII
+    int64:number;        // tells it from others of the same name
+};
+
+func:read_identifier = Identifier(string:src, Demangler->:p) never fails {
+    int64:number = raw read_marked(src, p, "s");
+    bool:is_coded = raw takes(src, p, "u");
+    int64:n = 0i64;
+    if (!(raw is_digit(raw peek(src, p, 0i64)))) { drop give_up(p); }
+    if (!(raw takes(src, p, "0"))) {
+        while (raw is_digit(raw peek(src, p, 0i64))) decreases src.len - p.pos {
+            if (n <= src.len) { n = (n * 10i64) + ((raw peek(src, p, 0i64)) => int64) - 48i64; }
+            p.pos = p.pos + 1i64;
+        }
+    }
+    discard(raw takes(src, p, "_")); // It's there if the name begins with a digit or `_`.
+    if (n > (src.len - p.pos) || (is_coded && n == 0i64)) { drop give_up(p); n = 0i64; }
+    p.pos = p.pos + n;
+    pass Identifier{ at: p.pos - n, length: n, is_coded: is_coded, number: number };
+};
+
+// One without a number, as it isn't the name of something in a path.
+func:read_word = Identifier(string:src, Demangler->:p) never fails {
+    if (raw sees(src, p, "s")) { drop give_up(p); }
+    pass raw read_identifier(src, p);
+};
+
+func:say_byte = NIL(Demangler->:p, uint64:c) never fails {
+    drop text_byte(@p.text, c =>! uint8);
+    pass NIL;
+};
+
+// One letter as UTF-8.
+func:say_letter = NIL(Demangler->:p, uint64:c) never fails {
+    if (p.silent || !p.ok) { pass NIL; }
+    if ((p.text.mem.cap - p.text.mem.used) < 64i64) { drop give_up(p); pass NIL; }
+    if (c < 128u64) { drop say_byte(p, c); pass NIL; }
+    if (c < 2048u64) { drop say_byte(p, 192u64 | (c >> 6u64)); }
+    else {
+        if (c < 65536u64) { drop say_byte(p, 224u64 | (c >> 12u64)); }
+        else {
+            drop say_byte(p, 240u64 | (c >> 18u64));
+            drop say_byte(p, 128u64 | ((c >> 12u64) & 63u64));
+        }
+        drop say_byte(p, 128u64 | ((c >> 6u64) & 63u64));
+    }
+    drop say_byte(p, 128u64 | (c & 63u64));
+    pass NIL;
+};
+
+// Punycode is described in RFC 3492. The ASCII letters stand in front, up to the last `_`. Then
+// numbers follow, each of which says how many steps to go on to the next letter: a step is one
+// place in the text, and behind its last place the next letter's turn begins.
+func:put_coded = NIL(string:src, Demangler->:p, Identifier:name) never fails {
+    int64:end_of_name = name.at + name.length;
+    int64:i = name.at;
+    drop list_clear(@p.letters);
+    for (int64:k in name.at...end_of_name) {
+        if (src.ptr[k] == 95u8) { i = k; }
+    }
+    for (int64:k in name.at...i) { drop list_push(@p.letters, src.ptr[k] => uint64); }
+    if (i < end_of_name && src.ptr[i] == 95u8) { i = i + 1i64; }
+    if (i >= end_of_name) { drop give_up(p); }
+
+    uint64:letter = 128u64;
+    uint64:place = 0u64;
+    uint64:bias = 72u64;
+    bool:is_first = true;
+    while (p.ok && i < end_of_name) decreases end_of_name - i {
+        uint64:steps = 0u64;
+        uint64:worth = 1u64;
+        uint64:k = 36u64;
+        bool:more = true;
+        while (more) decreases end_of_name - i {
+            uint8:c = is (i < end_of_name) : src.ptr[i] : 0u8;
+            uint64:d = 0u64;
+            if (raw is_lower(c)) { d = (c => uint64) - 97u64; }
+            else if (raw is_digit(c)) { d = (c => uint64) - 22u64; }
+            else { drop give_up(p); pass NIL; }
+            i = i + 1i64;
+            steps = steps + (d * worth);
+            uint64:least = is (k <= bias) : 1u64 : (is (k >= (bias + 26u64)) : 26u64 : (k - bias));
+            more = d >= least;
+            worth = worth * (36u64 - least);
+            k = k + 36u64;
+            if (steps > LARGE || worth > LARGE) { drop give_up(p); pass NIL; }
+        }
+        uint64:count = (p.letters.count =>! uint64) + 1u64;
+        letter = letter + ((place + steps) / count);
+        place = (place + steps) % count;
+        if (letter > LAST_CODE || (letter >= 0D800hexu64 && letter < 0E000hexu64) || !(raw has_time(p))) {
+            drop give_up(p);
+            pass NIL;
+        }
+        drop list_insert(@p.letters, place =>! int64, letter);
+        place = place + 1u64;
+        // What the next number is likely to be like.
+        uint64:rest = steps / (is (is_first) : 700u64 : 2u64);
+        rest = rest + (rest / count);
+        bias = 0u64;
+        while (rest > 455u64) decreases rest { rest = rest / 35u64; bias = bias + 36u64; }
+        bias = bias + ((36u64 * rest) / (rest + 38u64));
+        is_first = false;
+    }
+    for (int64:k in 0i64...p.letters.count) { drop say_letter(p, p.letters[k]); }
+    pass NIL;
+};
+
+func:put_identifier = NIL(string:src, Demangler->:p, Identifier:name) never fails {
+    if (name.is_coded) { drop put_coded(src, p, name); }
+    else { drop say_part(src, p, name.at, name.length); }
+    pass NIL;
+};
+
+// --- lifetimes
+
+// 0 is one without a name. Others are counted from the one that got its name last.
+func:put_lifetime = NIL(Demangler->:p, int64:number) never fails {
+    if (number > p.bound) { drop give_up(p); pass NIL; }
+    int64:k = p.bound - number;
+    drop say(p, "'");
+    if (number == 0i64) { drop say(p, "_"); }
+    else if (k < 26i64) { drop say_letter(p, (k + 97i64) =>! uint64); }
+    else { drop say(p, "_"); drop say_number(p, k); }
+    pass NIL;
+};
+
+// `for<'a, 'b> `. The names are good until the caller sets `bound` back.
+func:put_binder = NIL(string:src, Demangler->:p) never fails {
+    int64:n = raw read_marked(src, p, "G");
+    if (n == 0i64) { pass NIL; }
+    drop say(p, "for<");
+    int64:i = 0i64;
+    while (p.ok && i < n) decreases n - i {
+        p.bound = p.bound + 1i64;
+        if (i > 0i64) { drop say(p, ", "); }
+        if (raw has_time(p)) { drop put_lifetime(p, 1i64); }
+        i = i + 1i64;
+    }
+    drop say(p, "> ");
+    pass NIL;
+};
+
+// --- what was there before
+
+// Go to the place that `B` and a number stand for, and tell where to go on afterwards. It's NONE
+// if there's nothing to read, for nothing is written now.
+func:go_back = int64(string:src, Demangler->:p) never fails {
+    int64:here = p.pos;
+    discard(raw takes(src, p, "B"));
+    int64:to = (raw read_base62(src, p)) + PREFIX;
+    if (to >= here) { drop give_up(p); }
+    if (!p.ok || p.silent) { pass NONE; }
+    int64:back = p.pos;
+    p.pos = to;
+    pass back;
+};
+
+// --- paths
+
+// `is_value` is true for functions and the like, and false for types, which show their arguments
+// in another way.
+func:put_path = NIL(string:src, Demangler->:p, bool:is_value, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    if (raw put_open_path(src, p, is_value, depth - 1i64)) { drop say(p, ">"); }
+    pass NIL;
+};
+
+// The same, but if this returns true, the arguments' `>` is left to the caller.
+func:put_open_path = bool(string:src, Demangler->:p, bool:is_value, int64:depth) decreases depth never fails {
+    if (depth <= 0i64 || !(raw has_time(p))) { drop give_up(p); pass false; }
+    int64:d = depth - 1i64;
+    if (raw sees(src, p, "B")) {
+        int64:back = raw go_back(src, p);
+        if (back == NONE) { pass false; }
+        bool:is_open = raw put_open_path(src, p, is_value, d);
+        p.pos = back;
+        pass is_open;
+    }
+    pick (raw next_letter(src, p)) {
+        (67u8) { drop put_identifier(src, p, raw read_identifier(src, p)); },     // C: a crate
+        (77u8) {                                                                  // M: <type>, in some `impl`
+            drop pass_impl(src, p, d);
+            drop say(p, "<");
+            drop put_type(src, p, d);
+            drop say(p, ">");
+        },
+        (88u8) { drop pass_impl(src, p, d); drop put_trait_of(src, p, d); },      // X: <type as trait>, in some `impl`
+        (89u8) { drop put_trait_of(src, p, d); },                                 // Y: the same in the trait itself
+        (78u8) { drop put_nested(src, p, is_value, d); },                         // N
+        (73u8) {                                                                  // I: with arguments
+            drop put_path(src, p, is_value, d);
+            drop say(p, is (is_value) : "::<" : "<");
+            drop put_arguments(src, p, d);
+            pass true;
+        },
+        (*) { drop give_up(p); }
+    }
+    pass false;
+};
+
+// Where an `impl` stands isn't shown.
+func:pass_impl = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    discard(raw read_marked(src, p, "s"));
+    drop pass_path(src, p, depth - 1i64);
+    pass NIL;
+};
+
+func:pass_path = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    bool:was_silent = p.silent;
+    p.silent = true;
+    drop put_path(src, p, false, depth - 1i64);
+    p.silent = was_silent;
+    pass NIL;
+};
+
+func:put_trait_of = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    drop say(p, "<");
+    drop put_type(src, p, depth - 1i64);
+    drop say(p, " as ");
+    drop put_path(src, p, false, depth - 1i64);
+    drop say(p, ">");
+    pass NIL;
+};
+
+// Something in a path. Capital letters say that it has no name of its own in the source, as with
+// closures.
+func:put_nested = NIL(string:src, Demangler->:p, bool:is_value, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    int64:kind = p.pos;
+    uint8:c = raw next_letter(src, p);
+    bool:is_special = c >= 65u8 && c <= 90u8;
+    if (!is_special && !(raw is_lower(c))) { drop give_up(p); pass NIL; }
+    drop put_path(src, p, is_value, depth - 1i64);
+    Identifier:name = raw read_identifier(src, p);
+    if (!is_special) {
+        if (name.length > 0i64) { drop say(p, "::"); drop put_identifier(src, p, name); }
+        pass NIL;
+    }
+    drop say(p, "::{");
+    pick (c) {
+        (67u8) { drop say(p, "closure"); },          // C
+        (83u8) { drop say(p, "shim"); },             // S
+        (*)    { drop say_part(src, p, kind, 1i64); }
+    }
+    if (name.length > 0i64) { drop say(p, ":"); drop put_identifier(src, p, name); }
+    drop say(p, "#");
+    drop say_number(p, name.number);
+    drop say(p, "}");
+    pass NIL;
+};
+
+func:put_arguments = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    bool:is_first = true;
+    while (p.ok && !(raw takes(src, p, "E"))) decreases src.len - p.pos {
+        if (!is_first) { drop say(p, ", "); }
+        is_first = false;
+        if (raw takes(src, p, "L")) { drop put_lifetime(p, raw read_base62(src, p)); }
+        else if (raw takes(src, p, "K")) { drop put_const(src, p, depth - 1i64); }
+        else { drop put_type(src, p, depth - 1i64); }
+    }
+    pass NIL;
+};
+
+// --- types
+
+func:basic_type = string(uint8:c) never fails {
+    pick (c) {
+        (97u8)  { pass "i8"; },    (98u8)  { pass "bool"; },  (99u8)  { pass "char"; },  // a b c
+        (100u8) { pass "f64"; },   (101u8) { pass "str"; },   (102u8) { pass "f32"; },   // d e f
+        (104u8) { pass "u8"; },    (105u8) { pass "isize"; }, (106u8) { pass "usize"; }, // h i j
+        (108u8) { pass "i32"; },   (109u8) { pass "u32"; },   (110u8) { pass "i128"; },  // l m n
+        (111u8) { pass "u128"; },  (112u8) { pass "_"; },     (115u8) { pass "i16"; },   // o p s
+        (116u8) { pass "u16"; },   (117u8) { pass "()"; },    (118u8) { pass "..."; },   // t u v
+        (120u8) { pass "i64"; },   (121u8) { pass "u64"; },   (122u8) { pass "!"; },     // x y z
+        (*) { pass ""; }
+    }
+};
+
+func:put_type = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64 || !(raw has_time(p))) { drop give_up(p); pass NIL; }
+    int64:d = depth - 1i64;
+    uint8:c = raw peek(src, p, 0i64);
+    string:basic = raw basic_type(c);
+    if (basic.len > 0i64) { discard(raw next_letter(src, p)); drop say(p, basic); pass NIL; }
+    if (raw has_byte("CIMNXY", c)) { drop put_path(src, p, false, d); pass NIL; }
+    if (c == 66u8) { // B
+        int64:back = raw go_back(src, p);
+        if (back == NONE) { pass NIL; }
+        drop put_type(src, p, d);
+        p.pos = back;
+        pass NIL;
+    }
+    discard(raw next_letter(src, p));
+    pick (c) {
+        (83u8) { drop say(p, "["); drop put_type(src, p, d); drop say(p, "]"); }, // S
+        (65u8) {                                                                  // A
+            drop say(p, "[");
+            drop put_type(src, p, d);
+            drop say(p, "; ");
+            drop put_const(src, p, d);
+            drop say(p, "]");
+        },
+        (84u8) { drop put_tuple(src, p, d); },                                    // T
+        (82u8) { drop put_reference(src, p, "", d); },                            // R
+        (81u8) { drop put_reference(src, p, "mut ", d); },                        // Q
+        (80u8) { drop say(p, "*const "); drop put_type(src, p, d); },             // P
+        (79u8) { drop say(p, "*mut "); drop put_type(src, p, d); },               // O
+        (70u8) { drop put_function(src, p, d); },                                 // F
+        (68u8) { drop put_dyn(src, p, d); },                                      // D
+        (*) { drop give_up(p); }
+    }
+    pass NIL;
+};
+
+func:put_reference = NIL(string:src, Demangler->:p, string:how, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    drop say(p, "&");
+    if (raw takes(src, p, "L")) {
+        int64:number = raw read_base62(src, p);
+        if (number != 0i64) { drop put_lifetime(p, number); drop say(p, " "); }
+    }
+    drop say(p, how);
+    drop put_type(src, p, depth - 1i64);
+    pass NIL;
+};
+
+// Types up to `E`, and how many there are.
+func:put_types = int64(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass 0i64; }
+    int64:n = 0i64;
+    while (p.ok && !(raw takes(src, p, "E"))) decreases src.len - p.pos {
+        if (n > 0i64) { drop say(p, ", "); }
+        drop put_type(src, p, depth - 1i64);
+        n = n + 1i64;
+    }
+    pass n;
+};
+
+func:put_tuple = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    drop say(p, "(");
+    int64:n = raw put_types(src, p, depth - 1i64);
+    drop say(p, is (n == 1i64) : ",)" : ")");
+    pass NIL;
+};
+
+// A pointer to a function.
+func:put_function = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    int64:outside = p.bound;
+    drop put_binder(src, p);
+    if (raw takes(src, p, "U")) { drop say(p, "unsafe "); }
+    if (raw takes(src, p, "K")) {
+        drop say(p, "extern \"");
+        if (raw takes(src, p, "C")) { drop say(p, "C"); }
+        else {
+            Identifier:name = raw read_word(src, p);
+            if (name.is_coded || name.length == 0i64) { drop give_up(p); }
+            for (int64:i in name.at...(name.at + name.length)) {
+                if (src.ptr[i] == 95u8) { drop say(p, "-"); } else { drop say_part(src, p, i, 1i64); }
+            }
+        }
+        drop say(p, "\" ");
+    }
+    drop say(p, "fn(");
+    discard(raw put_types(src, p, depth - 1i64));
+    drop say(p, ")");
+    if (!(raw takes(src, p, "u"))) { // which would be `()`
+        drop say(p, " -> ");
+        drop put_type(src, p, depth - 1i64);
+    }
+    p.bound = outside;
+    pass NIL;
+};
+
+// `dyn` and its traits. What is known about the types in a trait stands with its arguments.
+func:put_dyn = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64) { drop give_up(p); pass NIL; }
+    int64:outside = p.bound;
+    drop say(p, "dyn ");
+    drop put_binder(src, p);
+    bool:is_first = true;
+    while (p.ok && !(raw takes(src, p, "E"))) decreases src.len - p.pos {
+        if (!is_first) { drop say(p, " + "); }
+        is_first = false;
+        bool:is_open = raw put_open_path(src, p, false, depth - 1i64);
+        while (p.ok && (raw takes(src, p, "p"))) decreases src.len - p.pos {
+            drop say(p, is (is_open) : ", " : "<");
+            is_open = true;
+            drop put_identifier(src, p, raw read_word(src, p));
+            drop say(p, " = ");
+            if (raw takes(src, p, "K")) { drop put_const(src, p, depth - 1i64); }
+            else { drop put_type(src, p, depth - 1i64); }
+        }
+        if (is_open) { drop say(p, ">"); }
+    }
+    p.bound = outside;
+    if (!(raw takes(src, p, "L"))) { drop give_up(p); }
+    int64:number = raw read_base62(src, p);
+    if (number != 0i64) { drop say(p, " + "); drop put_lifetime(p, number); }
+    pass NIL;
+};
+
+// --- constants
+
+// A type and hexadecimal digits up to `_`. `p` is one that isn't known.
+func:put_const = NIL(string:src, Demangler->:p, int64:depth) decreases depth never fails {
+    if (depth <= 0i64 || !(raw has_time(p))) { drop give_up(p); pass NIL; }
+    if (raw sees(src, p, "B")) {
+        int64:back = raw go_back(src, p);
+        if (back == NONE) { pass NIL; }
+        drop put_const(src, p, depth - 1i64);
+        p.pos = back;
+        pass NIL;
+    }
+    if (raw takes(src, p, "p")) { drop say(p, "_"); pass NIL; }
+    uint8:c = raw next_letter(src, p);
+    if (raw has_byte("ailnsx", c)) {
+        if (raw takes(src, p, "n")) { drop say(p, "-"); }
+    }
+    else if (!(raw has_byte("hjmotybc", c))) { drop give_up(p); pass NIL; }
+
+    int64:n = 0i64;
+    uint64:value = 0u64;
+    while (!(raw takes(src, p, "_"))) decreases src.len - p.pos {
+        uint8:digit = raw peek(src, p, 0i64);
+        uint64:v = 0u64;
+        if (raw is_digit(digit)) { v = (digit => uint64) - 48u64; }
+        else if (digit >= 97u8 && digit <= 102u8) { v = (digit => uint64) - 87u64; }
+        else { drop give_up(p); pass NIL; }
+        value = (value << 4u64) | v;
+        p.pos = p.pos + 1i64;
+        n = n + 1i64;
+        if (n == 1i64 && v == 0u64 && !(raw sees(src, p, "_"))) { n = 0i64; } // a leading zero
+    }
+    if (n == 0i64) { drop give_up(p); pass NIL; }
+
+    if (c == 98u8) {
+        if (n > 1i64 || value > 1u64) { drop give_up(p); }
+        drop say(p, is (value == 1u64) : "true" : "false");
+    }
+    else if (c == 99u8) {
+        if (n > 6i64 || value > LAST_CODE) { drop give_up(p); }
+        drop put_letter(p, value);
+    }
+    else if (n > 16i64) { drop say(p, "0x"); drop say_part(src, p, p.pos - 1i64 - n, n); }
+    else { drop say_number(p, value =>! int64); }
+    pass NIL;
+};
+
+// A letter as people write it in a program.
+func:put_letter = NIL(Demangler->:p, uint64:c) never fails {
+    drop say(p, "'");
+    pick (c) {
+        (9u64)  { drop say(p, "\\t"); },
+        (10u64) { drop say(p, "\\n"); },
+        (13u64) { drop say(p, "\\r"); },
+        (39u64) { drop say(p, "\\'"); },
+        (92u64) { drop say(p, "\\\\"); },
+        (*) {
+            if (c >= 32u64 && c <= 126u64) { drop say_letter(p, c); }
+            else {
+                drop say(p, "\\u{");
+                if (p.ok && !p.silent) { drop text_hex(@p.text, c, 0i64); }
+                drop say(p, "}");
+            }
+        }
+    }
+    drop say(p, "'");
+    pass NIL;
+};
+
+// --- all of it
+
+// Write what a symbol that begins with `_R` stands for. p.ok is false if nobody can tell. What
+// compilers put behind a dot is left to the caller.
+pub func:put_rust_name = NIL(string:src, Demangler->:p) never fails {
+    p.pos = PREFIX;
+    p.patience = PATIENCE;
+    p.ok = true;
+    p.silent = false;
+    p.bound = 0i64;
+    drop put_path(src, p, true, DEEPEST);
+    // Then the crate can follow for which it was made.
+    if (p.ok && p.pos < src.len && !(raw sees(src, p, "."))) { drop pass_path(src, p, DEEPEST); }
+    pass NIL;
+};

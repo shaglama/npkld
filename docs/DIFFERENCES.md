@@ -220,7 +220,8 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 
 - Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
 - For a reference from data, a message names the line where the variable is declared, wherever in it the reference stands. GNU ld and ld.lld only do so for what is at its start.
-- Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both. Names that Rust makes in its newer form, which begin with `_R`, are shown as they are. The others know them.
+- Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both.
+- Names of Rust, in both of their forms, also look as with GNU ld, except that what a compiler adds to a symbol is shown as for C++: `core::fmt::write [clone .llvm.123]`. Constants have the digits that they have in Rust, where GNU ld leaves out the first one of numbers above 64 bits.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't. The table of `--cref` looks like GNU ld's, but leaves out names that only libraries have, and doesn't tell versions apart.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
 - `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.

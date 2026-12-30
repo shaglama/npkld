@@ -19,7 +19,7 @@ After the code and the severity comes the place, as far as it is known: the file
 
 Then come the text for the code and the details. Notes name other places that have to do with it.
 
-Names of C++ are shown as its source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
+Names of C++ and Rust are shown as the source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
 
 Messages go to standard error at the end of the link. npkld reports everything it finds in a phase, for instance all undefined symbols, before it stops.
 

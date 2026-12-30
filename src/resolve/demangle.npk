@@ -1,5 +1,6 @@
 // What a symbol stands for in C++, as people write it: `_ZN3Foo3barEi` is `Foo::bar(int)`
-// (plan doc 01 section 4). mangled_name.npk reads the symbol.
+// (plan doc 01 section 4). mangled_name.npk reads the symbol. Those that Rust makes in its newer
+// form are for rust_name.npk.
 //
 // The text has the form that GNU ld and c++filt give it. A type is written around a name: a
 // part stands left of it, and another right. `T_` stands for an argument of the template that
@@ -11,48 +12,22 @@ use "../io/region.npk".*;
 use "../io/text_buf.npk".*;
 use "./intern.npk".*;
 use "./mangled_name.npk".*;
-
-// --- bytes
-
-func:put = NIL(Demangler->:p, string:t) never fails {
-    if (t.len == 0i64) { pass NIL; }
-    // Numbers are short enough to be left out here.
-    if (!p.ok || (t.len + 32i64) > (p.text.mem.cap - p.text.mem.used)) { p.ok = false; pass NIL; }
-    drop text_put(@p.text, t);
-    p.last = t.ptr[t.len - 1i64];
-    pass NIL;
-};
-
-// `n` bytes of the symbol, from `at` on.
-func:put_part = NIL(string:src, Demangler->:p, int64:at, int64:n) never fails {
-    if (n == 0i64) { pass NIL; }
-    if (!p.ok || (n + 32i64) > (p.text.mem.cap - p.text.mem.used)) { p.ok = false; pass NIL; }
-    drop text_put_part(@p.text, src, at, n);
-    p.last = src.ptr[at + n - 1i64];
-    pass NIL;
-};
-
-func:put_number = NIL(Demangler->:p, int64:v) never fails {
-    if (!p.ok) { pass NIL; }
-    drop text_dec(@p.text, v =>! uint64, 0i64);
-    p.last = 48u8;
-    pass NIL;
-};
+use "./rust_name.npk".*;
 
 // `<` behind `operator<` and `>` behind another one need a blank between.
 func:put_angle = NIL(Demangler->:p, string:t) never fails {
-    if (p.last == t.ptr[0i64]) { drop put(p, " "); }
-    drop put(p, t);
+    if (p.last == t.ptr[0i64]) { drop say(p, " "); }
+    drop say(p, t);
     pass NIL;
 };
 
 func:put_quals = NIL(Demangler->:p, int64:quals) never fails {
-    if ((quals & QUAL_CONST) != 0i64) { drop put(p, " const"); }
-    if ((quals & QUAL_VOLATILE) != 0i64) { drop put(p, " volatile"); }
-    if ((quals & QUAL_RESTRICT) != 0i64) { drop put(p, " restrict"); }
-    if ((quals & QUAL_SAFE) != 0i64) { drop put(p, " transaction_safe"); }
-    if ((quals & QUAL_LEFT) != 0i64) { drop put(p, " &"); }
-    if ((quals & QUAL_RIGHT) != 0i64) { drop put(p, " &&"); }
+    if ((quals & QUAL_CONST) != 0i64) { drop say(p, " const"); }
+    if ((quals & QUAL_VOLATILE) != 0i64) { drop say(p, " volatile"); }
+    if ((quals & QUAL_RESTRICT) != 0i64) { drop say(p, " restrict"); }
+    if ((quals & QUAL_SAFE) != 0i64) { drop say(p, " transaction_safe"); }
+    if ((quals & QUAL_LEFT) != 0i64) { drop say(p, " &"); }
+    if ((quals & QUAL_RIGHT) != 0i64) { drop say(p, " &&"); }
     pass NIL;
 };
 
@@ -161,26 +136,26 @@ func:put_node = NIL(string:src, Demangler->:p, int64:n, int64:depth) decreases d
 
 func:put_between = NIL(string:src, Demangler->:p, string:open, int64:n, string:close, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { p.ok = false; pass NIL; }
-    drop put(p, open);
+    drop say(p, open);
     drop put_node(src, p, n, depth - 1i64);
-    drop put(p, close);
+    drop say(p, close);
     pass NIL;
 };
 
 func:put_list = NIL(string:src, Demangler->:p, string:open, int64:list, string:close, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { p.ok = false; pass NIL; }
-    drop put(p, open);
+    drop say(p, open);
     int64:start = p.text.mem.used;
     int64:item = list;
     while (p.ok && item != NONE) unbounded { // up to the end of the list
         int64:before = p.text.mem.used;
-        if (before > start) { drop put(p, ", "); }
+        if (before > start) { drop say(p, ", "); }
         int64:at = p.text.mem.used;
         drop put_node(src, p, p.nodes[item].a, depth - 1i64);
         if (p.text.mem.used == at) { p.text.mem.used = before; } // an empty pack
         item = p.nodes[item].b;
     }
-    drop put(p, close);
+    drop say(p, close);
     pass NIL;
 };
 
@@ -207,7 +182,7 @@ func:put_class = NIL(string:src, Demangler->:p, int64:class_, int64:depth) decre
         else { break; }
     }
     if (n != NONE && p.nodes[n].kind == Kind.Fixed && p.nodes[n].a > WORD_S && p.nodes[n].a < WORD_STD) {
-        drop put(p, raw class_text(p.nodes[n].a));
+        drop say(p, raw class_text(p.nodes[n].a));
     }
     else { drop put_node(src, p, n, depth - 1i64); }
     pass NIL;
@@ -226,10 +201,10 @@ func:put_nested = NIL(string:src, Demangler->:p, int64:around, int64:part, int64
     if (around != NONE) {
         Node:x = p.nodes[around];
         if (x.kind == Kind.Fixed && x.a > (WORD_S + 98i64) && x.a < WORD_STD && raw is_maker(p, part)) {
-            drop put(p, "std::");
-            drop put(p, raw class_text(x.a));
-            drop put(p, "<char, std::char_traits<char>");
-            drop put(p, is (x.a == (WORD_S + 115i64)) : ", std::allocator<char> >" : " >");
+            drop say(p, "std::");
+            drop say(p, raw class_text(x.a));
+            drop say(p, "<char, std::char_traits<char>");
+            drop say(p, is (x.a == (WORD_S + 115i64)) : ", std::allocator<char> >" : " >");
         }
         else { drop put_node(src, p, around, depth - 1i64); }
     }
@@ -263,7 +238,7 @@ func:put_entity = NIL(string:src, Demangler->:p, Node:x, bool:with_type, int64:d
     p.scope = inside;
     if (returns) {
         drop put_left(src, p, x.b, depth - 1i64);
-        if (!(raw is_around(p, x.b))) { drop put(p, " "); }
+        if (!(raw is_around(p, x.b))) { drop say(p, " "); }
     }
     p.scope = is (raw is_conversion(p, x.a)) : inside : outside;
     drop put_node(src, p, x.a, depth - 1i64);
@@ -298,18 +273,18 @@ func:put_name = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
     int64:d = depth - 1i64;
     pick (x.kind) {
         (Kind.Source)      {
-            if (p.is_rust) { drop put_rust(src, p, x.a, x.a + x.b); } else { drop put_part(src, p, x.a, x.b); }
+            if (p.is_rust) { drop put_rust(src, p, x.a, x.a + x.b); } else { drop say_part(src, p, x.a, x.b); }
         },
-        (Kind.Fixed)       { drop put(p, raw word_text(x.a)); },
+        (Kind.Fixed)       { drop say(p, raw word_text(x.a)); },
         (Kind.Operator)    {
             string:t = raw operator_text(x.a =>! uint8, x.b =>! uint8);
-            drop put(p, is (raw is_lower(t.ptr[0i64])) : "operator " : "operator");
-            drop put(p, t);
+            drop say(p, is (raw is_lower(t.ptr[0i64])) : "operator " : "operator");
+            drop say(p, t);
         },
         (Kind.LiteralName) { drop put_between(src, p, "operator\"\" ", x.a, "", d); },
         (Kind.Conversion)  { drop put_between(src, p, "operator ", x.a, "", d); },
         (Kind.Ctor)        { drop put_class(src, p, x.a, d); },
-        (Kind.Dtor)        { drop put(p, "~"); drop put_class(src, p, x.a, d); },
+        (Kind.Dtor)        { drop say(p, "~"); drop put_class(src, p, x.a, d); },
         (Kind.Tagged)      { drop put_node(src, p, x.a, d); drop put_between(src, p, "[abi:", x.b, "]", d); },
         (Kind.Friend)      { drop put_between(src, p, "", x.a, "[friend]", d); },
         (Kind.Exported)    { drop put_node(src, p, x.a, d); drop put_between(src, p, "@", x.b, "", d); },
@@ -319,10 +294,10 @@ func:put_name = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
         },
         (Kind.Lambda)      {
             drop put_lambda(src, p, x, d);
-            drop put_number(p, x.b);
-            drop put(p, "}");
+            drop say_number(p, x.b);
+            drop say(p, "}");
         },
-        (Kind.Unnamed)     { drop put(p, "{unnamed type#"); drop put_number(p, x.b); drop put(p, "}"); },
+        (Kind.Unnamed)     { drop say(p, "{unnamed type#"); drop say_number(p, x.b); drop say(p, "}"); },
         (Kind.Binding)     { drop put_list(src, p, "[", x.a, "]", d); },
         (Kind.Nested)      { drop put_nested(src, p, x.a, x.b, d); },
         (Kind.Local)       {
@@ -331,7 +306,7 @@ func:put_name = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
             else { drop put_node(src, p, x.a, d); }
             drop put_between(src, p, "::", x.b, "", d);
         },
-        (Kind.DefaultArg)  { drop put(p, "{default arg#"); drop put_number(p, x.a); drop put_between(src, p, "}::", x.b, "", d); },
+        (Kind.DefaultArg)  { drop say(p, "{default arg#"); drop say_number(p, x.a); drop put_between(src, p, "}::", x.b, "", d); },
         (Kind.Template)    {
             drop put_node(src, p, x.a, d);
             drop put_angle(p, "<");
@@ -344,11 +319,11 @@ func:put_name = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
         (Kind.Entity)      { drop put_entity(src, p, x, true, d); },
         (Kind.Special)     { drop put_between(src, p, raw special_text(x.b), x.a, "", d); },
         (Kind.Vtable)      { drop put_between(src, p, raw special_text(x.b), x.a, "-in-", d); drop put_node(src, p, x.c, d); },
-        (Kind.Temporary)   { drop put(p, raw special_text(x.b)); drop put_number(p, x.c); drop put_between(src, p, " for ", x.a, "", d); },
+        (Kind.Temporary)   { drop say(p, raw special_text(x.b)); drop say_number(p, x.c); drop put_between(src, p, " for ", x.a, "", d); },
         (Kind.Clone)       {
             drop put_between(src, p, "", x.a, " [clone ", d);
-            drop put_part(src, p, x.b, x.c);
-            drop put(p, "]");
+            drop say_part(src, p, x.b, x.c);
+            drop say(p, "]");
         },
         (*)                { drop put_type(src, p, x, d); }
     }
@@ -359,7 +334,7 @@ func:put_lambda = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases 
     if (depth <= 0i64) { p.ok = false; pass NIL; }
     int64:outside = p.lambda;
     p.lambda = raw add(p, Kind.Lambda, x.a, x.b, x.c, NONE);
-    drop put(p, "{lambda");
+    drop say(p, "{lambda");
     if (x.c != NONE) { drop put_declarations(src, p, "<", x.c, true, ">", depth - 1i64); }
     drop put_list(src, p, "(", x.a, ")#", depth - 1i64);
     p.lambda = outside;
@@ -369,44 +344,44 @@ func:put_lambda = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases 
 // Number i of the parameters that a lambda has as a template: one that it declares, or an auto.
 func:put_param = NIL(Demangler->:p, int64:i) never fails {
     int64:n = raw item_at(p, p.nodes[p.lambda].c, i);
-    if (n == NONE) { drop put(p, "auto:"); drop put_number(p, i + 1i64); pass NIL; }
+    if (n == NONE) { drop say(p, "auto:"); drop say_number(p, i + 1i64); pass NIL; }
     pick (p.nodes[n].a) {
-        (110i64) { drop put(p, "$N"); },  // n
-        (116i64) { drop put(p, "$TT"); }, // t
-        (*)      { drop put(p, "$T"); }
+        (110i64) { drop say(p, "$N"); },  // n
+        (116i64) { drop say(p, "$TT"); }, // t
+        (*)      { drop say(p, "$T"); }
     }
-    drop put_number(p, i);
+    drop say_number(p, i);
     pass NIL;
 };
 
 func:put_declarations = NIL(string:src, Demangler->:p, string:open, int64:list, bool:have_names, string:close, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { p.ok = false; pass NIL; }
-    drop put(p, open);
+    drop say(p, open);
     int64:item = list;
     int64:i = 0i64;
     while (p.ok && item != NONE) unbounded { // up to the end of the list
         Node:x = p.nodes[p.nodes[item].a];
-        if (i > 0i64) { drop put(p, ", "); }
-        if (x.a == 121i64) { drop put(p, "typename"); }                                                                 // y
+        if (i > 0i64) { drop say(p, ", "); }
+        if (x.a == 121i64) { drop say(p, "typename"); }                                                                 // y
         else if (x.a == 116i64) { drop put_declarations(src, p, "template<", x.b, false, "> class", depth - 1i64); }    // t
         else { drop put_node(src, p, x.b, depth - 1i64); }
-        if (x.c == 1i64) { drop put(p, "..."); }
-        if (have_names) { drop put(p, " "); drop put_param(p, i); }
+        if (x.c == 1i64) { drop say(p, "..."); }
+        if (have_names) { drop say(p, " "); drop put_param(p, i); }
         item = p.nodes[item].b;
         i = i + 1i64;
     }
-    drop put(p, close);
+    drop say(p, close);
     pass NIL;
 };
 
 func:put_digits = NIL(Demangler->:p, string:digits, int64:for_) never fails {
     pick (for_) {
-        (70i64)  { drop put(p, "_Float"); drop put(p, digits); },                              // F
-        (120i64) { drop put(p, "_Float"); drop put(p, digits); drop put(p, "x"); },            // x
-        (98i64)  { drop put(p, "std::bfloat"); drop put(p, digits); drop put(p, "_t"); },      // b
-        (66i64)  { drop put(p, "_BitInt("); drop put(p, digits); drop put(p, ")"); },          // B
-        (85i64)  { drop put(p, "unsigned _BitInt("); drop put(p, digits); drop put(p, ")"); }, // U
-        (*)      { drop put(p, digits); }
+        (70i64)  { drop say(p, "_Float"); drop say(p, digits); },                              // F
+        (120i64) { drop say(p, "_Float"); drop say(p, digits); drop say(p, "x"); },            // x
+        (98i64)  { drop say(p, "std::bfloat"); drop say(p, digits); drop say(p, "_t"); },      // b
+        (66i64)  { drop say(p, "_BitInt("); drop say(p, digits); drop say(p, ")"); },          // B
+        (85i64)  { drop say(p, "unsigned _BitInt("); drop say(p, digits); drop say(p, ")"); }, // U
+        (*)      { drop say(p, digits); }
     }
     pass NIL;
 };
@@ -425,7 +400,7 @@ func:put_type = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
             drop put_quals(p, x.b & (~has));
         },
         (Kind.Marked)    { drop put_left(src, p, x.a, d); drop put_between(src, p, " ", x.b, "", d); },
-        (Kind.Paired)    { drop put_left(src, p, x.a, d); drop put(p, is (x.b == 67i64) : " _Complex" : " _Imaginary"); },
+        (Kind.Paired)    { drop put_left(src, p, x.a, d); drop say(p, is (x.b == 67i64) : " _Complex" : " _Imaginary"); },
         (Kind.Pointer)   {
             Node:y = raw through(p, x);
             int64:outside = p.scope;
@@ -433,19 +408,19 @@ func:put_type = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
             drop put_left(src, p, y.a, d);
             drop open_bracket(p, y.a);
             p.scope = outside;
-            drop put(p, is (y.b == MARK_POINTER) : "*" : (is (y.b == MARK_LEFT) : "&" : "&&"));
+            drop say(p, is (y.b == MARK_POINTER) : "*" : (is (y.b == MARK_LEFT) : "&" : "&&"));
         },
         (Kind.Member)    {
             drop put_left(src, p, x.b, d);
             drop open_bracket(p, x.b);
-            if (p.last != 40u8) { drop put(p, " "); }
+            if (p.last != 40u8) { drop say(p, " "); }
             drop put_between(src, p, "", x.a, "::*", d);
         },
         (Kind.Array)     { drop put_left(src, p, x.a, d); },
         (Kind.Vector)    { drop put_left(src, p, x.a, d); drop put_between(src, p, " __vector(", x.b, ")", d); },
         (Kind.Function)  {
             drop put_left(src, p, x.a, d);
-            if (!(raw is_around(p, x.a))) { drop put(p, " "); }
+            if (!(raw is_around(p, x.a))) { drop say(p, " "); }
         },
         (Kind.Expansion) { drop put_expansion(src, p, x.a, d); },
         (Kind.Decltype)  { drop put_between(src, p, "decltype (", x.a, ")", d); },
@@ -475,13 +450,13 @@ func:open_bracket = NIL(Demangler->:p, int64:to) never fails {
     Kind:kind = raw kind_of(p, to, p.scope);
     if (kind != Kind.Function && kind != Kind.Array) { pass NIL; }
     bool:is_close = p.last == 32u8 || p.last == 40u8 || (p.last == 42u8 && kind == Kind.Function);
-    drop put(p, is (is_close) : "(" : " (");
+    drop say(p, is (is_close) : "(" : " (");
     pass NIL;
 };
 
 func:close_bracket = NIL(Demangler->:p, int64:to) never fails {
     Kind:kind = raw kind_of(p, to, p.scope);
-    if (kind == Kind.Function || kind == Kind.Array) { drop put(p, ")"); }
+    if (kind == Kind.Function || kind == Kind.Array) { drop say(p, ")"); }
     pass NIL;
 };
 
@@ -489,13 +464,13 @@ func:close_bracket = NIL(Demangler->:p, int64:to) never fails {
 func:put_expansion = NIL(string:src, Demangler->:p, int64:n, int64:depth) decreases depth never fails {
     if (depth <= 0i64) { p.ok = false; pass NIL; }
     int64:pack = raw pack_in(p, n, DEEPEST);
-    if (pack == NONE) { drop put_operand(src, p, n, depth - 1i64); drop put(p, "..."); pass NIL; }
+    if (pack == NONE) { drop put_operand(src, p, n, depth - 1i64); drop say(p, "..."); pass NIL; }
     int64:outside = p.element;
     int64:start = p.text.mem.used;
     int64:item = p.nodes[pack].a;
     int64:i = 0i64;
     while (p.ok && item != NONE) unbounded { // up to the end of the list
-        if (p.text.mem.used > start) { drop put(p, ", "); }
+        if (p.text.mem.used > start) { drop say(p, ", "); }
         p.element = i;
         drop put_node(src, p, n, depth - 1i64);
         i = i + 1i64;
@@ -581,24 +556,24 @@ func:put_expr = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
     pick (x.kind) {
         (Kind.Literal)  { drop put_literal(src, p, x, d); },
         (Kind.Prefix)   {
-            drop put(p, op);
-            if (x.b != NONE && raw is_lower(op.ptr[0i64]) && p.last != 32u8) { drop put(p, " "); }
+            drop say(p, op);
+            if (x.b != NONE && raw is_lower(op.ptr[0i64]) && p.last != 32u8) { drop say(p, " "); }
             drop put_operand(src, p, is (raw str_eq(op, "&")) : (raw pointed_at(p, x.b)) : x.b, d);
         },
-        (Kind.Postfix)  { drop put_operand(src, p, x.b, d); drop put(p, op); },
+        (Kind.Postfix)  { drop put_operand(src, p, x.b, d); drop say(p, op); },
         (Kind.Infix)    {
             bool:ends_args = raw str_eq(op, ">"); // which it mustn't
-            if (ends_args) { drop put(p, "("); }
+            if (ends_args) { drop say(p, "("); }
             drop put_operand(src, p, x.b, d);
             if (raw str_eq(op, "[]")) { drop put_between(src, p, "[", x.c, "]", d); }
-            else { drop put(p, op); drop put_operand(src, p, x.c, d); }
-            if (ends_args) { drop put(p, ")"); }
+            else { drop say(p, op); drop put_operand(src, p, x.c, d); }
+            if (ends_args) { drop say(p, ")"); }
         },
         (Kind.Choice)   {
             drop put_operand(src, p, x.a, d);
-            drop put(p, "?");
+            drop say(p, "?");
             drop put_operand(src, p, x.b, d);
-            drop put(p, " : ");
+            drop say(p, " : ");
             drop put_operand(src, p, x.c, d);
         },
         (Kind.Call)     { drop put_operand(src, p, raw called(p, x.a), d); drop put_list(src, p, "(", x.b, ")", d); },
@@ -609,22 +584,22 @@ func:put_expr = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases de
         (Kind.Braces)   { drop put_node(src, p, x.a, d); drop put_list(src, p, "{", x.b, "}", d); },
         (Kind.Around)   { drop put_around(src, p, x, d); },
         (Kind.CastTo)   {
-            drop put(p, raw operator_text(x.a =>! uint8, x.b =>! uint8));
+            drop say(p, raw operator_text(x.a =>! uint8, x.b =>! uint8));
             drop put_between(src, p, "<", x.c, "", d);
             drop put_angle(p, ">");
             drop put_between(src, p, "(", x.d, ")", d);
         },
-        (Kind.Argument) { drop put(p, "{parm#"); drop put_number(p, x.a); drop put(p, "}"); },
+        (Kind.Argument) { drop say(p, "{parm#"); drop say_number(p, x.a); drop say(p, "}"); },
         (Kind.Fold)     {
-            drop put(p, "(");
-            if (x.b == NONE) { drop put(p, "..."); } else { drop put_operand(src, p, x.b, d); }
-            drop put(p, op);
-            if (x.b != NONE && x.c != NONE) { drop put(p, "..."); drop put(p, op); }
-            if (x.c == NONE) { drop put(p, "..."); } else { drop put_operand(src, p, x.c, d); }
-            drop put(p, ")");
+            drop say(p, "(");
+            if (x.b == NONE) { drop say(p, "..."); } else { drop put_operand(src, p, x.b, d); }
+            drop say(p, op);
+            if (x.b != NONE && x.c != NONE) { drop say(p, "..."); drop say(p, op); }
+            if (x.c == NONE) { drop say(p, "..."); } else { drop put_operand(src, p, x.c, d); }
+            drop say(p, ")");
         },
         (Kind.New)      {
-            drop put(p, "new ");
+            drop say(p, "new ");
             if (x.b != NONE) { drop put_list(src, p, "(", x.b, ") ", d); }
             drop put_node(src, p, x.c, d);
             if (x.d != NONE && p.nodes[x.d].kind == Kind.Pack) { drop put_between(src, p, "(", x.d, ")", d); }
@@ -643,10 +618,10 @@ func:put_around = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases 
         int64:count = 0i64;
         int64:item = p.nodes[pack].a;
         while (item != NONE) unbounded { count = count + 1i64; item = p.nodes[item].b; } // up to the end of the list
-        drop put_number(p, count);
+        drop say_number(p, count);
         pass NIL;
     }
-    drop put(p, raw operator_text(x.a =>! uint8, x.b =>! uint8));
+    drop say(p, raw operator_text(x.a =>! uint8, x.b =>! uint8));
     bool:is_promise = x.b == 120i64 || x.b == 114i64; // noexcept and throw
     drop put_between(src, p, is (is_promise) : "(" : " (", x.c, ")", depth - 1i64);
     pass NIL;
@@ -658,7 +633,7 @@ func:put_literal = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases
     Node:t = p.nodes[x.a];
     int64:letter = is (t.kind == Kind.Fixed) : t.a : 0i64;
     if (letter == 98i64 && x.c == 1i64 && (src.ptr[x.b] == 48u8 || src.ptr[x.b] == 49u8)) { // b
-        drop put(p, is (src.ptr[x.b] == 49u8) : "true" : "false");
+        drop say(p, is (src.ptr[x.b] == 49u8) : "true" : "false");
         pass NIL;
     }
     bool:is_plain = true;
@@ -671,13 +646,13 @@ func:put_literal = NIL(string:src, Demangler->:p, Node:x, int64:depth) decreases
     }
     if (x.c == 0i64) { drop put_node(src, p, x.a, depth - 1i64); pass NIL; }
     if (!is_plain) { drop put_between(src, p, "(", x.a, ")", depth - 1i64); }
-    if (is_minus) { drop put(p, "-"); }
+    if (is_minus) { drop say(p, "-"); }
     bool:is_bits = letter >= 100i64 && letter <= 103i64;                                     // d e f g
-    if (is_bits) { drop put(p, "["); }
-    if (is_minus) { drop put_part(src, p, x.b + 1i64, x.c - 1i64); }
-    else { drop put_part(src, p, x.b, x.c); }
-    if (is_bits) { drop put(p, "]"); }
-    drop put(p, suffix);
+    if (is_bits) { drop say(p, "["); }
+    if (is_minus) { drop say_part(src, p, x.b + 1i64, x.c - 1i64); }
+    else { drop say_part(src, p, x.b, x.c); }
+    if (is_bits) { drop say(p, "]"); }
+    drop say(p, suffix);
     pass NIL;
 };
 
@@ -690,7 +665,7 @@ func:put_rust = NIL(string:src, Demangler->:p, int64:from, int64:to) never fails
     if ((i + 1i64) < to && src.ptr[i] == 95u8 && src.ptr[i + 1i64] == 36u8) { i = i + 1i64; } // _$
     while (i < to) decreases to - i {
         if ((i + 1i64) < to && src.ptr[i] == 46u8 && src.ptr[i + 1i64] == 46u8) {
-            drop put(p, "::");
+            drop say(p, "::");
             i = i + 2i64;
             continue;
         }
@@ -698,9 +673,9 @@ func:put_rust = NIL(string:src, Demangler->:p, int64:from, int64:to) never fails
             int64:n = i + 1i64;
             while (n < to && src.ptr[n] != 36u8) decreases to - n { n = n + 1i64; }
             string:what = raw rust_text(raw str_slice_safe(src, i + 1i64, n));
-            if (n < to && what.len > 0i64) { drop put(p, what); i = n + 1i64; continue; }
+            if (n < to && what.len > 0i64) { drop say(p, what); i = n + 1i64; continue; }
         }
-        drop put_part(src, p, i, 1i64);
+        drop say_part(src, p, i, 1i64);
         i = i + 1i64;
     }
     pass NIL;
@@ -722,13 +697,26 @@ func:rust_text = string(string:word) never fails {
 
 // --- all of it
 
-// What a symbol stands for, or "" if it isn't one of C++ or nobody can tell. The text is good
-// until the next call.
+// Whether a text begins like a symbol that stands for something else.
+pub func:is_mangled = bool(string:text) never fails {
+    pass (raw str_starts(text, "_Z")) || (raw str_starts(text, "_R"));
+};
+
+// What a symbol stands for, or "" if it isn't one of C++ or Rust or nobody can tell. The text is
+// good until the next call.
 pub func:demangle = string(Demangler->:p, string:symbol) never fails {
-    int64:n = raw read_symbol(symbol, p);
-    if (n == NONE) { pass ""; }
     p.text.mem.used = 0i64;
     p.last = 0u8;
+    if (raw str_starts(symbol, "_R")) {
+        drop put_rust_name(symbol, p);
+        drop list_clear(@p.nodes);
+        int64:clones = raw read_clones(symbol, p, NONE);
+        if (clones != NONE) { drop put_node(symbol, p, clones, DEEPEST); }
+        if (!p.ok || p.pos < symbol.len) { pass ""; }
+        pass raw region_string(p.text.mem, 0i64, p.text.mem.used);
+    }
+    int64:n = raw read_symbol(symbol, p);
+    if (n == NONE) { pass ""; }
     p.scope = NONE;
     p.lambda = NONE;
     p.element = NONE;

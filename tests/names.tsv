@@ -1,11 +1,106 @@
-# Symbols, and behind a tab what they stand for in C++, for tests/demangle.py. A symbol that
-# isn't one of C++, or is damaged, stands for itself. GCC and Clang made most of them from one
+# Symbols, and behind a tab what they stand for in C++ or Rust, for tests/demangle.py. A symbol
+# that is neither, or is damaged, stands for itself. GCC and Clang made most of them from one
 # source that uses all kinds of templates and expressions; the others are written by hand.
 #
 # c++filt --no-verbose of binutils 2.46 says the same, except where it can't read the symbol
 # (template parameters with their kind, Tn and Tk, and what's new in the ABI), leaves the hash
-# of Rust's names away with what follows it, or takes a parameter pack for a parameter.
-_RNvC6_123foo3bar	_RNvC6_123foo3bar
+# of Rust's names away with what follows it, or takes a parameter pack for a parameter. In names
+# that begin with _R, it leaves what follows away too, loses a digit of numbers above 64 bits,
+# and shows a few damaged ones. Quotes and backslashes are written as in Rust, '\''.
+_R	_R
+_R0NvC1a1f	_R0NvC1a1f
+_RC1a	a
+_RINtC1a1SmE	a::S::<u32>
+_RINvC1a1fAhj3_ShE	a::f::<[u8; 3], [u8]>
+_RINvC1a1fDG_INtC1a1TRL0_hEEL_E	a::f::<dyn for<'a> a::T<&'a u8>>
+_RINvC1a1fDINtC1a1TmEp1Ahp1BmEL_E	a::f::<dyn a::T<u32, A = u8, B = u32>>
+_RINvC1a1fDINtC1a1TmEp1AhpzEL_E	_RINvC1a1fDINtC1a1TmEp1AhpzEL_E
+_RINvC1a1fDNtC1a1TEL_E	a::f::<dyn a::T>
+_RINvC1a1fDNtC1a1TE_E	_RINvC1a1fDNtC1a1TE_E
+_RINvC1a1fDNtC1a1Tp1NKj7_p1AhEL_E	a::f::<dyn a::T<N = 7, A = u8>>
+_RINvC1a1fDNtC1a1TNtC1a1UEL_E	a::f::<dyn a::T + a::U>
+_RINvC1a1fDNtC1a1Tp4ItemhEL_E	a::f::<dyn a::T<Item = u8>>
+_RINvC1a1fE	a::f::<>
+_RINvC1a1fFEuFhEmE	a::f::<fn(), fn(u8) -> u32>
+_RINvC1a1fFG0_RL1_hQL0_hERL1_hE	a::f::<for<'a, 'b> fn(&'a u8, &'b mut u8) -> &'a u8>
+_RINvC1a1fFG_DNtC1a1TEL0_EuE	a::f::<for<'a> fn(dyn a::T + 'a)>
+_RINvC1a1fFG_FG_RL0_RL1_hEuEuE	a::f::<for<'a> fn(for<'b> fn(&'b &'a u8))>
+_RINvC1a1fFG_RL0_hEuE	a::f::<for<'a> fn(&'a u8)>
+_RINvC1a1fFG_RL0_hEuFG_RL0_hEuE	a::f::<for<'a> fn(&'a u8), for<'a> fn(&'a u8)>
+_RINvC1a1fFGq_RL0_RLq_hEuE	a::f::<for<'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h, 'i, 'j, 'k, 'l, 'm, 'n, 'o, 'p, 'q, 'r, 's, 't, 'u, 'v, 'w, 'x, 'y, 'z, '_26, '_27> fn(&'_27 &'b u8)>
+_RINvC1a1fFGzzzzzzzz_EuE	_RINvC1a1fFGzzzzzzzz_EuE
+_RINvC1a1fFK0EuE	_RINvC1a1fFK0EuE
+_RINvC1a1fFK18C_cmse_nonsec_callEuE	a::f::<extern "C-cmse-nonsec-call" fn()>
+_RINvC1a1fFKs_1aEuE	_RINvC1a1fFKs_1aEuE
+_RINvC1a1fFUKCmEuE	a::f::<unsafe extern "C" fn(u32)>
+_RINvC1a1fINtC1a1SmEDB7_p1AhEL_E	a::f::<a::S<u32>, dyn a::S<u32, A = u8>>
+_RINvC1a1fINtC1b1SNtC1c1TEE	a::f::<b::S<c::T>>
+_RINvC1a1fKb0_Kb1_E	a::f::<false, true>
+_RINvC1a1fKb2_E	_RINvC1a1fKb2_E
+_RINvC1a1fKc0_Kc7f_Kce9_Kc1f600_E	a::f::<'\u{0}', '\u{7f}', '\u{e9}', '\u{1f600}'>
+_RINvC1a1fKc110000_E	_RINvC1a1fKc110000_E
+_RINvC1a1fKc27_Kc5c_Kc9_Kca_Kcd_E	a::f::<'\'', '\\', '\t', '\n', '\r'>
+_RINvC1a1fKc41_Kc20_Kc22_E	a::f::<'A', ' ', '"'>
+_RINvC1a1fKe616263_E	_RINvC1a1fKe616263_E
+_RINvC1a1fKhFF_E	_RINvC1a1fKhFF_E
+_RINvC1a1fKhn1_E	_RINvC1a1fKhn1_E
+_RINvC1a1fKj0_Kjff_Kan7f_KpE	a::f::<0, 255, -127, _>
+_RINvC1a1fKj7_KB8_E	a::f::<7, 7>
+_RINvC1a1fKj_E	_RINvC1a1fKj_E
+_RINvC1a1fKnn1fffffffffffffffff_Ko000000000000000000001_E	a::f::<-0x1fffffffffffffffff, 1>
+_RINvC1a1fKyffffffffffffffff_Ko10000000000000000_E	a::f::<18446744073709551615, 0x10000000000000000>
+_RINvC1a1fNtC1a1SB7_E	a::f::<a::S, a::S>
+_RINvC1a1fPhOhRhQhE	a::f::<*const u8, *mut u8, &u8, &mut u8>
+_RINvC1a1fRL0_hE	_RINvC1a1fRL0_hE
+_RINvC1a1fRL_hL_E	a::f::<&u8, '_>
+_RINvC1a1fRhB7_E	a::f::<&u8, &u8>
+_RINvC1a1fTETmETmhEE	a::f::<(), (u32,), (u32, u8)>
+_RINvC1a1fabcdefE	a::f::<i8, bool, char, f64, str, f32>
+_RINvC1a1fgE	_RINvC1a1fgE
+_RINvC1a1fhijlmnopE	a::f::<u8, isize, usize, i32, u32, i128, u128, _>
+_RINvC1a1fstuvxyzE	a::f::<i16, u16, (), ..., i64, u64, !>
+_RINvC1aB1_E	_RINvC1aB1_E
+_RINvC1aE	_RINvC1aE
+_RN1C1a1f	_RN1C1a1f
+_RNCNvC1a1f0	a::f::{closure#0}
+_RNCNvC1a1fs0_1x	a::f::{closure:x#2}
+_RNCNvC1a1fs10_0	a::f::{closure#64}
+_RNCNvC1a1fsZ_0	a::f::{closure#63}
+_RNCNvC1a1fs_0	a::f::{closure#1}
+_RNCNvC1a1fszzzzzzzzzzzzz_0	_RNCNvC1a1fszzzzzzzzzzzzz_0
+_RNSNvC1a1f0	a::f::{shim#0}
+_RNSNvC1a1f6vtable	a::f::{shim:vtable#0}
+_RNVC1a1f	a::{V:f#0}
+_RNvB0_1f	_RNvB0_1f
+_RNvB_1f	_RNvB_1f
+_RNvC1a0	a
+_RNvC1a02b	_RNvC1a02b
+_RNvC1a1f	a::f
+_RNvC1a1f$x	_RNvC1a1f$x
+_RNvC1a1f.	_RNvC1a1f.
+_RNvC1a1f.lto.1	a::f [clone .lto.1]
+_RNvC1a1fC1b	a::f
+_RNvC1a1fC1b.llvm.12345678901234567890	a::f [clone .llvm.12345678901234567890]
+_RNvC1a1f_	_RNvC1a1f_
+_RNvC1a99999999999999999999999f	_RNvC1a99999999999999999999999f
+_RNvC1a9f	_RNvC1a9f
+_RNvC1au0	_RNvC1au0
+_RNvC1au10999999999a	_RNvC1au10999999999a
+_RNvC1au30____7hkackfecea1cbdathfdh9hlq6y	a::საჭმელად_გემრიელი_სადილი
+_RNvC1au3id-	_RNvC1au3id-
+_RNvC1au3ida	a::ñ
+_RNvC1au4ida	_RNvC1au4ida
+_RNvC1au5bc3j7	_RNvC1au5bc3j7
+_RNvC6_123foo3bar	123foo::bar
+_RNvCs1234_7mycrate3foo	mycrate::foo
+_RNvCs1234_7mycrateu8gdel_5qa	mycrate::gödel
+_RNvINtC1a1SmE1f	a::S::<u32>::f
+_RNvMC1aNtC1a1S1f	<a::S>::f
+_RNvMs0_C1aNtB5_1S1f	<a::S>::f
+_RNvNvNvC1a1b1c1d	a::b::c::d
+_RNvXC1aNtC1a1SNtC1a1T1f	<a::S as a::T>::f
+_RNvYNtC1a1SINtC1a1TmE1f	<a::S as a::T<u32>>::f
+_RNvYNtC1a1SNtC1a1T1f	<a::S as a::T>::f
 _Z	_Z
 _Z1	_Z1
 _Z10conditionsv	conditions()
@@ -316,6 +411,14 @@ _Z3e37IiiEvT_	void e37<int, int>(int)
 _Z3foo	foo
 _Z3fooB5cxx11v	foo[abi:cxx11]()
 _Z3fooIiE	foo<int>
+_Z3foov.	_Z3foov.
+_Z3foov..a	_Z3foov..a
+_Z3foov.1.a	foo() [clone .1] [clone .a]
+_Z3foov.Ab	_Z3foov.Ab
+_Z3foov.__uniq.322063988015689708657366281651127094289	foo() [clone .__uniq.322063988015689708657366281651127094289]
+_Z3foov.a1b2.3.c4	foo() [clone .a1b2.3] [clone .c4]
+_Z3foov.llvm.12345678901234567890	foo() [clone .llvm.12345678901234567890]
+_Z3foov.part.12ab	_Z3foov.part.12ab
 _Z3funi	fun(int)
 _Z3ownW3fooW3bar1S	own(S@foo.bar)
 _Z3sbsv	sbs()

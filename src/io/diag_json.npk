@@ -26,7 +26,7 @@ pub func:signature = string() never fails {
 // Whether --noinhibit-exec makes a warning of an error of this kind: the output is still of use,
 // and whoever finds one goes on.
 pub func:is_forgiven = bool(Session->:s, int64:code) never fails {
-    if (!s.opts.keep_anyway || s.opts.fatal_warnings) { pass false; }
+    if (!s.opts.keep_anyway) { pass false; }
     if (code == SYM_DUPLICATE || code == SYM_UNDEFINED || code == SYM_SHLIB_UNDEFINED) { pass true; }
     if (code == SYM_REQUIRE_DEF || code == SYM_VERSION_NAME || code == LAY_RWX) { pass true; }
     if (code == REL_OVERFLOW || code == REL_DISCARDED || code == REL_SPLIT_STACK) { pass true; }

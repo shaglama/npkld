@@ -419,6 +419,8 @@ pub struct:DynTables = {
     int64:verdef_num;
     int64:verneed_num;
     int64:eh_listed;     // entries of .eh_frame_hdr
+    uint64:stub_frames_at; // where .eh_frame has the records of the linker's stubs,
+    int64:stub_cie;        // and the inputs' CIE that they use, or -1
 };
 
 // Parsed .eh_frame CIE & FDE records (WP-10, WP-28).

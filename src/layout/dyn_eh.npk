@@ -454,8 +454,8 @@ func:size_slots = NIL(Session->:s) never fails {
 // section that the linker makes.
 pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
     s.dyn_tbls.active = raw link_mode_has_dynamic(s.opts.mode);
-    drop plan_eh_frame(s);
     drop size_slots(s);
+    drop plan_eh_frame(s); // it has records for the stubs too
     if (s.opts.mode != LinkMode.FlatBinary) {
         drop set_made_size(s, Made.Property, raw property_note_size(s));
         drop set_made_size(s, Made.BuildId, raw build_id_size(s));

@@ -281,6 +281,8 @@ A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this ve
 | `--split-stack-adjust-size=SIZE` | How much more stack a function compiled with `-fsplit-stack` asks for if it calls code that wasn't. Default: 16384. |
 | `--eh-frame-hdr` | Add a table to the unwind information by which the record of a function is found: `.eh_frame_hdr`, with a `PT_GNU_EH_FRAME` header. Without it, exceptions only work in static programs at a fixed address. GCC and Clang pass this option. |
 | `--no-eh-frame-hdr` | The default. |
+| `--ld-generated-unwind-info` | If the inputs have unwind information, add some for the stubs of the PLT. By that, a profiler or debugger finds the caller even from inside a stub. The default. |
+| `--no-ld-generated-unwind-info` | Leave that out, as ld.lld always does. |
 | `--relax` | The default: load an address directly instead of from the GOT where the distance allows it. |
 | `--no-relax` | Leave these instructions as the compiler wrote them. |
 
@@ -450,7 +452,6 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
 | `--rosegment`, `--no-rosegment` | Constants and code always are in different loads. |
 | `--secure-plt` | The PLT is never writable. |
-| `--ld-generated-unwind-info`, `--no-ld-generated-unwind-info` | The PLT has no unwind information. |
 | `--no-gdb-index` | There is no `.gdb_index`. |
 | `--strip-discarded` | Sections that are left out have no symbols. |
 | `--discard-sframe` | `.sframe` sections are always left out. |

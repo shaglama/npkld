@@ -247,6 +247,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/target/tls_ifunc_plan.npk` | thread-local accesses and their shorter forms |
 | `src/target/slots.npk` | GOT slots, stubs, copies of library objects, dynamic relocations |
 | `src/target/plt_stubs.npk` | the machine code of the stubs |
+| `src/target/stub_frames.npk` | the unwind records of the stubs |
 | `src/target/target_ops.npk` | base address, and the limit for avoided slots |
 
 ### `layout`: places and tables

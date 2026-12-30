@@ -1,0 +1,123 @@
+// Unwind records for the stubs of plt_stubs.npk (plan doc 03 section 5.1). No compiler knows
+// about these. Without records, whoever looks at a stack from inside a stub, as a profiler may
+// do at any moment, would lose the way there.
+
+mod:stub_frames;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/cursor.npk".*;
+use "../io/sort.npk".*;
+use "../layout/made_secs.npk".*;
+use "../resolve/intern.npk".*;
+
+// The CIE that nearly all code has, so that the inputs mostly bring it: what the caller had on
+// its stack begins 8 bytes above rsp, and the return address stands just below that.
+fixed int64:CIE_SIZE = 24i64;
+fixed uint8[24]:PLAIN_CIE = [
+    20u8, 0u8, 0u8, 0u8,  0u8, 0u8, 0u8, 0u8,   // 20 bytes follow, and it's a CIE,
+    1u8, 07Ahexu8, 052hexu8, 0u8,               // of version 1 with the letters "zR",
+    1u8, 078hexu8, 16u8,                        // factors 1 and -8, column 16 for the return address
+    1u8, 01Bhexu8,                              // and addresses that are distances of 4 bytes
+    0Chexu8, 7u8, 8u8,                          // DW_CFA_def_cfa: rsp + 8
+    090hexu8, 1u8, 0u8, 0u8                     // DW_CFA_offset: rip at -8
+];
+
+// In .plt that isn't all. Its first 16 bytes are jumped to with the number of a function on the
+// stack, and add a word with their first instruction. Every other entry of 16 bytes pushes its
+// number, so what the caller had is 8 bytes further up from the end of that instruction on.
+fixed int64:STEPS_SIZE = 19i64;
+fixed uint8[19]:STEPS = [
+    0Ehexu8, 16u8,                              // DW_CFA_def_cfa_offset: 16
+    046hexu8, 0Ehexu8, 24u8,                    // from 6 bytes on: 24
+    04Ahexu8, 0Fhexu8, 11u8,                    // from 16 bytes on, DW_CFA_def_cfa_expression:
+    077hexu8, 8u8, 080hexu8, 0u8,               // rsp + 8, and rip,
+    03Fhexu8, 01Ahexu8, 03Bhexu8, 02Ahexu8,     // & 15, >= 11, which is 0 or 1,
+    033hexu8, 024hexu8, 022hexu8                // << 3, and added
+];
+fixed int64:PUSHED_AT = 14i64;                  // where that 11 is,
+fixed uint8:PUSHED_MARKED = 039hexu8;           // and the 9 for entries with ENDBR64
+
+// The sections with stubs, in the order of their records.
+fixed int64:HOMES = 4i64;
+func:home_of = Made(int64:k) pure never fails {
+    pick (k) {
+        (0i64) { pass Made.Plt; },
+        (1i64) { pass Made.PltGot; },
+        (2i64) { pass Made.PltSec; },
+        (*)    { pass Made.Iplt; }
+    }
+};
+
+func:record_size = uint64(Made:home) pure never fails {
+    pass is (home == Made.Plt) : 40u64 : 24u64;
+};
+
+// A CIE of the inputs that is just PLAIN_CIE, or -1.
+func:find_plain_cie = int64(Session->:s) never fails {
+    for (int64:i in 0i64...s.eh_cies.count) {
+        EhCie:c = s.eh_cies[i];
+        if (!c.live || c.canon_cie != i || c.length != (CIE_SIZE =>! uint64) || c.pers_rel >= 0i64) { continue; }
+        InputSec->:sec = @s.input_secs[c.sec.i - 1i64];
+        int64:at = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (c.offset =>! int64);
+        bool:same = true;
+        for (int64:k in 0i64...CIE_SIZE) {
+            if (s.raw_bytes[at + k] != PLAIN_CIE[k]) { same = false; }
+        }
+        if (same) { pass i; }
+    }
+    pass 0i64 - 1i64;
+};
+
+// Give the records their places in .eh_frame, from offset `off` on. Returns the end of the last.
+pub func:plan_stub_frames = uint64(Session->:s, uint64:off) never fails {
+    if (!s.opts.stub_frames) { pass off; }
+    uint64:size = 0u64;
+    for (int64:k in 0i64...HOMES) {
+        if (!(raw has_made(s, raw home_of(k)))) { continue; }
+        size = size + (raw record_size(raw home_of(k)));
+        s.dyn_tbls.eh_listed = s.dyn_tbls.eh_listed + 1i64;
+    }
+    if (size == 0u64) { pass off; }
+    s.dyn_tbls.stub_frames_at = off;
+    s.dyn_tbls.stub_cie = raw find_plain_cie(s);
+    if (s.dyn_tbls.stub_cie < 0i64) { size = size + (CIE_SIZE =>! uint64); }
+    pass off + size;
+};
+
+// Write them. .eh_frame is at `pos` in the file and has the address `vaddr`. A linker script can
+// put stubs more than 2 GiB away from it. Then a record is one for nothing.
+pub func:put_stub_frames = NIL(Session->:s, uint8[]:img, int64:pos, uint64:vaddr, List<SortItem>->:table) never fails {
+    if (!s.opts.stub_frames) { pass NIL; }
+    uint64:off = s.dyn_tbls.stub_frames_at;
+    uint64:cie = off;
+    bool:has_cie = s.dyn_tbls.stub_cie >= 0i64;
+    if (has_cie) { cie = s.eh_cies[s.dyn_tbls.stub_cie].out_offset; }
+    for (int64:k in 0i64...HOMES) {
+        Made:home = raw home_of(k);
+        if (!(raw has_made(s, home))) { continue; }
+        if (!has_cie) {
+            for (int64:i in 0i64...CIE_SIZE) { drop patch_u8(img, pos + (off =>! int64) + i, PLAIN_CIE[i]); }
+            off = off + (CIE_SIZE =>! uint64);
+            has_cie = true;
+        }
+        int64:at = pos + (off =>! int64);
+        uint64:start = raw made_vaddr(s, home);
+        uint64:distance = start -% (vaddr +% off +% 8u64);
+        drop patch_u32(img, at, ((raw record_size(home)) - 4u64) =>! uint32);
+        drop patch_u32(img, at + 4i64, ((off + 4u64) - cie) =>! uint32);
+        if (raw fits_i32s(distance)) {
+            drop patch_u32(img, at + 8i64, (distance & 0FFFFFFFFhexu64) =>! uint32);
+            drop patch_u32(img, at + 12i64, (raw made_size(s, home)) =>! uint32);
+            drop list_push(table, SortItem{ key: start, val: (vaddr +% off) =>! int64 });
+        }
+        if (home == Made.Plt) { // behind the length of the augmentation data, which is 0
+            for (int64:i in 0i64...STEPS_SIZE) { drop patch_u8(img, at + 17i64 + i, STEPS[i]); }
+            if (s.marked_stubs) { drop patch_u8(img, at + 17i64 + PUSHED_AT, PUSHED_MARKED); }
+        }
+        off = off + (raw record_size(home));
+    }
+    pass NIL;
+};

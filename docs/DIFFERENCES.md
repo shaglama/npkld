@@ -212,7 +212,7 @@ None of these changes what a program does. They matter if you compare files byte
 
 - The order of sections, and the padding between them, is npkld's own. Padding in code is `INT3`, as in ld.lld; only `.init` and `.fini` have NOPs, because control runs through them.
 - Code that a compiler marks as hot, cold, or for the start or the end of the program is grouped [in the order of GNU ld](OPTIONS.md#keywords-of--z). ld.lld keeps the order of the inputs. It also knows `--sort-section` only for linker scripts.
-- The stubs of the PLT are the same as in GNU ld and ld.lld, also those with `ENDBR64`, but an IFUNC of the program always has its stub in `.iplt`. There's no unwind information for them, as in ld.lld.
+- The stubs of the PLT are the same as in GNU ld and ld.lld, also those with `ENDBR64`, but an IFUNC of the program always has its stub in `.iplt`. They have unwind information, as with GNU ld, and here those in static programs too. ld.lld makes none.
 - The property note says what all objects say about IBT and shadow stacks, which level of the instruction set they need, and whether others may have copies of the output's objects. ld.lld leaves out the last two, and GNU ld adds a few more properties.
 - Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.

@@ -274,6 +274,7 @@ pub struct:Options = {
     bool:start_stop_gc;         // -z start-stop-gc
     uint8:start_stop_vis;       // -z start-stop-visibility: STV_*, for __start_x and __stop_x
     bool:eh_frame_hdr;          // --eh-frame-hdr
+    bool:stub_frames;           // --ld-generated-unwind-info
     bool:hash_gnu;              // --hash-style: which tables the loader finds symbols with
     bool:hash_sysv;
     bool:pack_relative;         // -z pack-relative-relocs, --pack-dyn-relocs=relr
@@ -652,6 +653,7 @@ pub func:options_default = Options() never fails {
         start_stop_gc: false,
         start_stop_vis: STV_PROTECTED,
         eh_frame_hdr: false,
+        stub_frames: true,
         hash_gnu: true,
         hash_sysv: false,
         pack_relative: false,
@@ -780,7 +782,7 @@ pub func:dyn_tables_empty = DynTables() pure never fails {
         active: false, dynsym_count: 0i64, symoffset: 1i64, nbuckets: 1i64,
         bloom_words: 1i64,
         tls_vaddr: 0u64, tls_filesz: 0u64, tls_memsz: 0u64, tls_align: 1u64, has_tls: false,
-        verdef_num: 0i64, verneed_num: 0i64, eh_listed: 0i64
+        verdef_num: 0i64, verneed_num: 0i64, eh_listed: 0i64, stub_frames_at: 0u64, stub_cie: 0i64 - 1i64
     };
 };
 

@@ -874,9 +874,12 @@ def follow_frames(output, followers, result):
         held = output.held(value) if way & 0x80 and value else output.behind_stub(value)
         return held[:2] if held else ("at", value)
 
+    stubs = {sh["sh_addr"]: sh["sh_size"] for name, sh in output.sections.items() if name in (".plt", ".plt.got", ".plt.sec", ".iplt")}
     left = collections.defaultdict(list)
     for position, where, *record in read_frames(raw, there):
-        left[where].append((position, record))
+        code, _ = elf.decode_eh_ptr(raw, position + 8, dict(record[-1][6])["R"], start + position + 8)
+        if stubs.get(code) != record[0]:  # otherwise it's one of the linker's own, about a section with its stubs
+            left[where].append((position, record))
     for follower in followers:
         obj = follower.object
         for table in obj.tables:

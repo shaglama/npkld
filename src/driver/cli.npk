@@ -70,8 +70,7 @@ func:takes_value = bool(string:name) pure never fails {
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("g EL no-ld-generated-unwind-info", name) ||
-         raw one_of("ld-generated-unwind-info sort-common no-icf-sections", name) ||
+    pass raw one_of("g EL sort-common no-icf-sections", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
@@ -478,6 +477,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
     if (raw str_eq(name, "eh-frame-hdr")) { s.opts.eh_frame_hdr = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-eh-frame-hdr")) { s.opts.eh_frame_hdr = false; pass Applied.Yes; }
+    if (raw str_eq(name, "ld-generated-unwind-info")) { s.opts.stub_frames = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-ld-generated-unwind-info")) { s.opts.stub_frames = false; pass Applied.Yes; }
     if (raw str_eq(name, "relax")) { s.opts.no_relax = false; pass Applied.Yes; }
     if (raw str_eq(name, "no-relax")) { s.opts.no_relax = true; pass Applied.Yes; }
     if (raw str_eq(name, "build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }

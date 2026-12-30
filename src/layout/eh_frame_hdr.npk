@@ -18,6 +18,7 @@ use "../input/eh_split.npk".*;
 use "../input/reloc_view.npk".*;
 use "../reloc/addresses.npk".*;
 use "../reloc/apply_x64.npk".*;
+use "../target/stub_frames.npk".*;
 use "../io/sort.npk".*;
 use "./made_secs.npk".*;
 use "./sec_group.npk".*;
@@ -137,12 +138,12 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
         s.eh_fdes[fi] = fde;
     }
 
-    off = off + (raw eh_end_size(s));
-    drop set_made_size(s, Made.EhFrame, off);
     s.dyn_tbls.eh_listed = listed;
-    if (s.opts.eh_frame_hdr && listed > 0i64) {
+    off = raw plan_stub_frames(s, off);
+    drop set_made_size(s, Made.EhFrame, off + (raw eh_end_size(s)));
+    if (s.opts.eh_frame_hdr && s.dyn_tbls.eh_listed > 0i64) {
         // 4B header (01 1B 03 3B) + 4B eh_frame_ptr + 4B count + 8B for each pair.
-        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((listed =>! uint64) * 8u64));
+        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((s.dyn_tbls.eh_listed =>! uint64) * 8u64));
     }
     pass NIL;
 };
@@ -268,6 +269,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
         drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr +% fde.out_offset) =>! int64 });
     }
+    drop put_stub_frames(s, img, eh_os.file_off =>! int64, eh_os.vaddr, @table);
 
     if (!(raw has_made(s, Made.EhFrameHdr))) { pass ok; }
     uint64:hdr_va = raw made_vaddr(s, Made.EhFrameHdr);

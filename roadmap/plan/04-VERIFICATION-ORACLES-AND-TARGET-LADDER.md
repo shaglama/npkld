@@ -1,6 +1,6 @@
 # 04 — How `npkld` Is Checked, & the Target Ladder
 
-[docs/TESTING.md](../../docs/TESTING.md) says how to run the tests and how to write one. This document says what they have to show. The numbers `AT-01` to `AT-31` are the gates of doc 05 §3.
+[docs/TESTING.md](../../docs/TESTING.md) says how to run the tests and how to write one. This document says what they have to show. The numbers `AT-01` to `AT-32` are the gates of doc 05 §3.
 
 ## 1. Pinned tools and inputs
 
@@ -41,6 +41,10 @@ It looks at the file only. Whether the kernel and the loader protect what they s
 **Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Together they raise every diagnostic code that can be raised.
 
 **Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them. Every fifth keeps its relocations, unless it's linked with `-s`, and then the audit looks at `npkld`'s output.
+
+**Every relocation of real programs** (`tests/relocations`, `AT-32`). A program in C and C++ has what compilers make relocations for: tables of strings, functions and code, thread-local variables, IFUNC, virtual tables, exceptions, common and absent symbols, large arrays. An assembly file adds the types and instructions that compilers write rarely. GCC and Clang compile it in 22 ways, and each is linked as a program and as a library with a program, with the C and C++ libraries inside or not, some through two steps of `-r`. Each program prints what is known.
+
+`checker.py` shares no code with `npkld`. It takes from the map where each section went, and follows each relocation of each input from there, those of the C library's members too: what the field holds, what the loader will put into a slot, whether a changed instruction does the same with the same register. That must be what the input names. Merged strings and constants are compared by their contents, and unwind records one by one. All types that assemblers write and all changes of instructions must come up. Then some 50 of the fields it has read are changed in each output, and it must find each. The same runs with `ld.lld` (`--linker lld`), so the rules aren't only `npkld`'s; what `ld.lld` does otherwise is named in `run_relocations.py`.
 
 **Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Each has 10 seconds and may write 256 MiB.
 

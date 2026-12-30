@@ -1,6 +1,6 @@
 # Differences from GNU ld and ld.lld
 
-npkld links what GNU ld and ld.lld link, and the programs behave the same. This page lists where it does something else, and where those two disagree, whom it follows. Its cosmetic differences come last.
+This page covers the main differences between npkld, GNU ld and ld.lld on x86-64 Linux. Check [what npkld lacks](#what-npkld-lacks) before switching an existing build.
 
 The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say what the output must mean, all three linkers have to pass them, and a case that one of the others doesn't pass names the reason. `python3 tests/semantics/run_semantics.py --linker lld` (or `bfd`) prints them as `[DIFF]`. The comparisons were made with GNU ld 2.46 and ld.lld 20.1.8.
 
@@ -77,6 +77,8 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - With `-b binary`, an archive is data like any other file, as with ld.lld. GNU ld takes members out of it all the same. It also leaves no room to align the data to 8 bytes, as the two others do.
 - With `--just-symbols`, what the link defines itself counts, wherever it stands. GNU ld prefers the other program's definition if its file stands in front, and ld.lld reports two definitions. It also takes `_end` and its like from the other program.
 - `--just-symbols` refuses files whose names have no fixed addresses, and those without a symbol table. ld.lld takes the names of any file, also local and thread-local ones, but doesn't find the hidden ones of a program that it has linked itself. Both others say nothing if a file has no names.
+- For `--defsym` chains with offsets, npkld and ld.lld use the final address of the target even when the target comes later. GNU ld can use an earlier address. npkld reports a cycle between aliases as `NPKLD-SCR-013`.
+- Like GNU ld, npkld allocates `.tls_common` symbols in the thread-local storage template. ld.lld 20 can reject a shared library whose only thread-local data comes from these declarations.
 - `-R FILE` means `--just-symbols`, as with GNU ld. For ld.lld it's always a run path.
 - `-l` passes over libraries for other processors, as with GNU ld. ld.lld takes the first one with the right name, and then complains about it.
 - `--remap-inputs` holds for all inputs, also those that `-l` finds, as with ld.lld. GNU ld only looks at the names of files behind the option. If several patterns fit, the first one counts, as with GNU ld.
@@ -96,6 +98,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - Libraries that an object asks for itself, as with Clang's `#pragma comment(lib, ...)`, are linked, as with ld.lld. GNU ld takes no notice of that.
 - `--unique` leaves sections with usual names together, as with GNU ld. ld.lld has it without patterns, and then joins no sections at all.
 - GNU ld adds a symbol for each version that a library has, called like the version. npkld and ld.lld don't.
+- Like GNU ld, npkld resolves a reference to `f@V1` against an object or archive member defining `f@@V1`. When a library supplies both `f` and `f@V1` through the same default definition, npkld writes one dynamic import. The pinned ld.lld rejects the first case and emits two imports in the second.
 - Relocations in the compact form that Clang writes with `--crel` are read, as by ld.lld. GNU ld refuses such objects.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word.
 
@@ -226,12 +229,12 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 - Names of Rust, in both of their forms, also look as with GNU ld, except that what a compiler adds to a symbol is shown as for C++: `core::fmt::write [clone .llvm.123]`. Constants have the digits that they have in Rust, where GNU ld leaves out the first one of numbers above 64 bits.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't. The table of `--cref` looks like GNU ld's, but leaves out names that only libraries have, and doesn't tell versions apart.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
-- `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.
+- `--dependency-file` lists the members of thin archives, which the others leave out. It quotes spaces, tabs, colons, `$` and `#` for Make. The pinned GNU ld and ld.lld both leave colons and tabs unescaped.
 - `-y` also names definitions in archives that weren't used.
 - `--warn-backrefs-exclude` also takes the path of the archive alone, as in `*/libc.a`. For ld.lld the pattern has to fit the member behind it too, as in `*/libc.a(*)`.
 - An object that asks for an executable stack gives a warning (`NPKLD-LAY-020`), which GNU ld gives unless its distribution turned it off.
 - `--noinhibit-exec` together with `--fatal-warnings` writes nothing if something is wrong, as with ld.lld. GNU ld does.
-- The archive of `--reproduce` has the arguments as they were given, behind a `--chroot` that leads to its files. So the link is done again in the directory that has the name of the one where it was done, and scripts and `@FILE`s needn't change. ld.lld changes the paths instead. An archive of one can't be used with the other.
+- `--reproduce` writes the expanded arguments to `response.txt` with a leading `--chroot` pointing to the saved inputs. The original response files are unnecessary. ld.lld rewrites paths instead. The two archive formats aren't interchangeable.
 - `-z report-relative-reloc` names the symbol for each slot of the GOT, and the output as its place. GNU ld names the object that needed the slot first.
 
 ## How the files look

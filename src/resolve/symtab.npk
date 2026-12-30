@@ -15,6 +15,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
+use "../io/sort.npk".*;
 
 pub func:sym_find = SymId(Session->:s, StrId:name) never fails {
     if (name.i <= 0i64) { pass NO_SYM; }
@@ -106,11 +107,28 @@ pub func:definition_place = Place(Session->:s, FileId:fid, SecId:sec, uint64:val
 
 // --- archives (doc 01 section 2.2) -------------------------------------------
 
+// An object already in the link may define foo@@V under the plain name.
+// In that case a reference to foo@V needs nothing from the next archive.
+func:has_default_definition = bool(Session->:s, StrId:key) never fails {
+    if (s.versioned.count == 0i64) { pass false; }
+    int64:at = raw str_at_sign(s, key);
+    if (at <= 0i64) { pass false; }
+    string:text = raw str_text(s, key);
+    SymId:id = raw sym_find(s, raw intern_str(s, raw str_slice_safe(text, 0i64, at)));
+    if (id.i <= 0i64) { pass false; }
+    Symbol->:g = @s.symbols[id.i - 1i64];
+    if (g.def == DefKind.SharedDef || g.version.i <= 0i64) { pass false; }
+    pass raw str_eq_lit(s, g.version, raw str_slice_safe(text, at + 1i64, text.len));
+};
+
 // The archive member that would give the symbol a definition it still lacks, or -1.
 pub func:wanted_member = int64(Session->:s, SymId:sid) never fails {
     Symbol->:g = @s.symbols[sid.i - 1i64];
     int64:member = s.strings[g.name.i].cand;
-    if (raw should_extract_archive(g.refs, g.def, member >= 0i64)) { pass member; }
+    if (raw should_extract_archive(g.refs, g.def, member >= 0i64)) {
+        if (raw has_default_definition(s, g.name)) { pass 0i64 - 1i64; }
+        pass member;
+    }
     // A common symbol has a definition, but takes the one of a member that has a value for it.
     pass is (s.opts.fortran_common && g.def == DefKind.CommonDef) : member : 0i64 - 1i64;
 };
@@ -173,18 +191,48 @@ func:define_from_library = NIL(Session->:s, SymId:sid, FileId:lib, int64:k) neve
     pass NIL;
 };
 
-// Look for foo@V, which an object named, in one library.
-func:bind_versioned = NIL(Session->:s, VersionedSym:want, FileId:lib) never fails {
+// Each interned name fits in 32 bits (resolve/intern.npk).
+func:version_key = uint64(StrId:name, StrId:version) pure never fails {
+    pass ((name.i =>! uint64) << 32u64) | (version.i =>! uint64);
+};
+
+// Look for foo@V. The first matching definition in the library wins.
+func:lookup_version = int64(LibraryVersions->:index, VersionedSym:want) never fails {
+    uint64:key = raw version_key(want.name, want.version);
+    int64:lo = 0i64;
+    int64:hi = index.defs.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        if (index.defs[mid].key < key) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    if (lo < index.defs.count && index.defs[lo].key == key) {
+        pass index.defs[lo].val;
+    }
+    pass 0i64 - 1i64;
+};
+
+func:bind_versioned = NIL(Session->:s, VersionedSym:want, int64:i) never fails {
+    int64:k = raw lookup_version(@s.version_indexes[i], want);
+    if (k >= 0i64) { drop define_from_library(s, want.sym, s.version_indexes[i].file, k); }
+    pass NIL;
+};
+
+// Build each index once, and only on links with explicit version requests.
+func:index_versions = NIL(Session->:s, FileId:lib) never fails {
     int64:first = s.files[lib.i - 1i64].first_sym;
     int64:count = s.files[lib.i - 1i64].sym_count;
+    LibraryVersions:index = LibraryVersions{ file: lib, defs: raw list_init::<SortItem>(16i64) };
     for (int64:k in first...(first + count)) {
-        if (s.input_syms[k].name.i != want.name.i) { continue; }
         InputSym:isym = s.input_syms[k];
-        if (isym.version.i != want.version.i) { continue; }
-        if (isym.shndx == SHN_UNDEF || isym.bind == STB_LOCAL) { continue; }
-        drop define_from_library(s, want.sym, lib, k);
-        pass NIL;
+        if (isym.version.i <= 0i64 || isym.shndx == SHN_UNDEF || isym.bind == STB_LOCAL) { continue; }
+        drop list_push(@index.defs, SortItem{ key: raw version_key(isym.name, isym.version), val: k });
     }
+    if (index.defs.count == 0i64) { pass NIL; }
+    drop sort_items(@index.defs);
+    int64:idx = s.version_indexes.count;
+    drop list_push(@s.version_indexes, move(index));
+    for (int64:i in 0i64...s.versioned.count) { drop bind_versioned(s, s.versioned[i], idx); }
     pass NIL;
 };
 
@@ -208,9 +256,7 @@ pub func:resolve_shared_symbols = NIL(Session->:s, FileId:fid) never fails {
         if (isym.version.i > 0i64 && !isym.ver_default) { continue; }
         drop define_from_library(s, raw sym_get_or_create(s, isym.name), fid, k);
     }
-    for (int64:i in 0i64...s.versioned.count) {
-        drop bind_versioned(s, s.versioned[i], fid);
-    }
+    if (s.versioned.count > 0i64) { drop index_versions(s, fid); }
     drop queue_wanted(s, fid);
     pass NIL;
 };
@@ -242,11 +288,62 @@ func:versioned_symbol = SymId(Session->:s, StrId:name, StrId:version) never fail
     if (known.i > 0i64) { pass known; }
     SymId:sid = raw sym_get_or_create(s, key);
     VersionedSym:want = VersionedSym{ name: name, version: version, sym: sid };
-    drop list_push(@s.versioned, want);
-    for (int64:fi in 0i64...s.files.count) {
-        if (s.files[fi].kind == InputFileKind.SharedFile) { drop bind_versioned(s, want, s.files[fi].id); }
+    if (s.versioned.count == 0i64) {
+        for (int64:fi in 0i64...s.files.count) {
+            if (s.files[fi].kind == InputFileKind.SharedFile) { drop index_versions(s, s.files[fi].id); }
+        }
     }
+    drop list_push(@s.versioned, want);
+    for (int64:i in 0i64...s.version_indexes.count) { drop bind_versioned(s, want, i); }
     pass sid;
+};
+
+// Options such as -u and --require-defined can name an exact version too.
+pub func:reference_symbol = SymId(Session->:s, StrId:key) never fails {
+    int64:at = raw str_at_sign(s, key);
+    if (at <= 0i64) { pass raw sym_get_or_create(s, key); }
+    string:text = raw str_text(s, key);
+    StrId:name = raw intern_str(s, raw str_slice_safe(text, 0i64, at));
+    StrId:version = raw intern_str(s, raw str_slice_safe(text, at + 1i64, text.len));
+    pass raw versioned_symbol(s, name, version);
+};
+
+// Once all definitions have competed, fold references to foo@V into foo when
+// foo@@V won. An explicit non-default definition or a different library that
+// supplied foo@V keeps its own identity. Bind local definitions before GC,
+// and imports once --as-needed has decided which libraries stay.
+pub func:bind_default_versions = NIL(Session->:s, bool:imports) never fails {
+    bool:changed = false;
+    for (int64:i in 0i64...s.versioned.count) {
+        VersionedSym:want = s.versioned[i];
+        SymId:id = raw sym_find(s, want.name);
+        if (id.i <= 0i64 || id.i == want.sym.i) { continue; }
+        Symbol->:base = @s.symbols[id.i - 1i64];
+        Symbol->:exact = @s.symbols[want.sym.i - 1i64];
+        if ((base.def == DefKind.SharedDef) != imports) { continue; }
+        if (base.version.i != want.version.i || base.def == DefKind.None) { continue; }
+        if (exact.def != DefKind.None && exact.def != DefKind.SharedDef) { continue; }
+        if (imports && (exact.def_file.i != base.def_file.i ||
+            exact.def_sec.i != base.def_sec.i || exact.def_value != base.def_value)) { continue; }
+        base.refs = raw ref_union(base.refs, exact.refs);
+        base.visibility = raw strictest_visibility(base.visibility, exact.visibility);
+        base.in_dynsym = base.in_dynsym || exact.in_dynsym;
+        if (base.first_ref_file.i == 0i64 || (exact.first_ref_file.i > 0i64 && exact.first_ref_file.i < base.first_ref_file.i)) {
+            base.first_ref_file = exact.first_ref_file;
+        }
+        s.strings[exact.name.i].sym = id;
+        drop forget_definition(exact);
+        exact.refs = raw ref_empty();
+        exact.in_dynsym = false;
+        changed = true;
+    }
+    if (!changed) { pass NIL; }
+    for (int64:k in 0i64...s.input_syms.len) {
+        SymId:id = s.input_syms[k].global_sym;
+        if (id.i <= 0i64 || s.input_syms[k].version.i <= 0i64) { continue; }
+        s.input_syms[k].global_sym = raw sym_find(s, s.symbols[id.i - 1i64].name);
+    }
+    pass NIL;
 };
 
 func:add_reference = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) never fails {
@@ -275,6 +372,22 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     pass NIL;
 };
 
+// --warn-common reports both inputs, before merging or replacing the old definition.
+func:note_common = NIL(Session->:s, Symbol->:g, DefKind:kind, InputSym:isym, FileId:fid) never fails {
+    string:what = "multiple common definitions";
+    if (g.def == DefKind.CommonDef && kind == DefKind.CommonDef) {
+        if (g.def_size < isym.size) { what = "larger common replaces smaller common"; }
+        if (g.def_size > isym.size) { what = "smaller common loses to larger common"; }
+    }
+    else if (g.def == DefKind.CommonDef && kind == DefKind.StrongDef) { what = "definition overrides common"; }
+    else if (g.def == DefKind.StrongDef && kind == DefKind.CommonDef) { what = "common overridden by definition"; }
+    else { pass NIL; }
+    DiagId:id = raw diag_record(s, SYM_COMMON, what, raw definition_place(s, fid, isym.sec, isym.value, isym.name));
+    drop diag_add_related(s, id, "previous definition",
+                          raw definition_place(s, g.def_file, g.def_sec, g.def_value, isym.name));
+    pass NIL;
+};
+
 // Whether all that is known of a symbol is its address in another program (--just-symbols).
 pub func:is_borrowed = bool(Session->:s, SymId:sid) never fails {
     int64:from = s.symbols[sid.i - 1i64].def_file.i;
@@ -294,6 +407,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     else if (isym.bind == STB_WEAK) { kind = DefKind.WeakDef; }
     DefOutcome:outcome = raw def_combine(s.symbols[sid.i - 1i64].def, kind);
     Symbol->:g = @s.symbols[sid.i - 1i64];
+    if (s.opts.warn_common) { drop note_common(s, g, kind, isym, fid); }
     bool:no_news = raw is_no_news(g, @isym);
     if (no_news && isym.version.i > 0i64) { g.version = isym.version; }
     if (outcome == DefOutcome.Keep) { pass NIL; }
@@ -380,7 +494,7 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
         if (s.opts.leave_common) {
             Symbol->:left = @s.symbols[i];
             drop forget_definition(left);
-            left.def_type = STT_OBJECT;
+            if (left.def_type != STT_TLS) { left.def_type = STT_OBJECT; }
             left.refs = raw ref_add(left.refs, REF_STRONG_OBJ);
             continue;
         }
@@ -392,6 +506,10 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
         sec.name = is (is_large) : large : small;
         sec.sh_type = SHT_NOBITS;
         sec.sh_flags = SHF_ALLOC | SHF_WRITE | (is (is_large) : SHF_X86_64_LARGE : 0u64);
+        if (g.def_type == STT_TLS) {
+            sec.name = raw intern_str(s, ".tcommon");
+            sec.sh_flags = SHF_ALLOC | SHF_WRITE | SHF_TLS;
+        }
         sec.sh_size = g.def_size;
         sec.sh_addralign = is (raw is_pow2_u64(g.def_align)) : g.def_align : 1u64;
         s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);

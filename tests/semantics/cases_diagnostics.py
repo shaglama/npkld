@@ -569,9 +569,11 @@ def back_references_that_are_known(t):
 @case
 def symbol_with_unknown_version(t):
     """.symver names a version that the version script doesn't have."""
-    a = t.obj("a.s", ".globl f_1\n.type f_1, @function\nf_1: ret\n.symver f_1, f@@V9\n")
     t.file("v.map", "V1 { global: g; };")
-    refuses(t, "NPKLD-SYM-009", "-shared", a, "--version-script=v.map", also="no such version: f@V9")
+    for name in ("f@@V9", "f@V9"):
+        a = t.obj("a.s", f".globl f_1\n.type f_1, @function\nf_1: ret\n.symver f_1, {name}\n")
+        result = refuses(t, "NPKLD-SYM-009", "-shared", a, "--version-script=v.map", also="no such version: f@V9")
+        expect_not_in("f@V9@V9", result.err)
 
 
 @case

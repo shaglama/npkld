@@ -159,11 +159,6 @@ pub func:apply_defsym = Applied(Session->:s, string:v) never fails {
         name: raw intern_str(s, raw str_slice_safe(v, 0i64, eq)), target: NO_STR, offset: 0u64, is_text: false,
         text: raw intern_str(s, string_concat(v, ";")), pos: s.opts.scripts.count
     };
-    int64:before = s.opts.defsyms.count;
-    while (before > 0i64) decreases before {
-        before = before - 1i64;
-        if (s.opts.defsyms[before].name.i == d.name.i) { discard(raw list_remove(@s.opts.defsyms, before)); }
-    }
     uint64:n = 0u64;
     if (raw parse_number(value, @n)) {
         d.offset = n;
@@ -189,7 +184,8 @@ pub func:apply_defsym = Applied(Session->:s, string:v) never fails {
         d.target = raw intern_str(s, target);
         d.offset = n;
     }
-    d.is_text = !is_name;
+    // A self-assignment uses the input value, as in a linker script.
+    d.is_text = !is_name || d.target.i == d.name.i;
     drop list_push(@s.opts.defsyms, d);
     pass Applied.Yes;
 };

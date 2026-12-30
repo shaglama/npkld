@@ -77,7 +77,7 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
-         raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
+         raw one_of("no-warn-mismatch rosegment no-rosegment secure-plt", name) ||
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
          raw one_of("strip-discarded discard-sframe Qy", name) ||
          raw one_of("no-use-android-relr-tags no-debug-names no-optimize-bb-jumps", name) ||
@@ -539,6 +539,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "warn-section-align")) { s.opts.warn_moved = true; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-common")) { s.opts.warn_common = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-common")) { s.opts.warn_common = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-archive-duplicates")) { s.opts.warn_dup_archive = false; pass Applied.Yes; }
     if (raw str_eq(name, "fatal-warnings")) { s.opts.fatal_warnings = true; pass Applied.Yes; }
@@ -596,11 +598,13 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
 // Split the text of a response file into arguments, as the shell would: blanks
 // separate them, quotes and backslashes keep them together.
 func:split_response = NIL(string:text, List<string>->:out) never fails {
+    // Keep one growable buffer and copy each completed word just once.
+    List<uint8>:word = raw list_init::<uint8>(128i64);
     int64:i = 0i64;
     while (i < text.len) decreases text.len - i {
         uint8:c = text.ptr[i];
         if (c == 32u8 || (c >= 9u8 && c <= 13u8)) { i = i + 1i64; continue; }
-        string:word = "";
+        drop list_clear(@word);
         uint8:quote = 0u8;
         while (i < text.len) decreases text.len - i {
             c = text.ptr[i];
@@ -609,9 +613,10 @@ func:split_response = NIL(string:text, List<string>->:out) never fails {
             if (quote == 0u8 && (c == 34u8 || c == 39u8)) { quote = c; continue; }
             if (quote != 0u8 && c == quote) { quote = 0u8; continue; }
             if (c == 92u8 && quote != 39u8 && i < text.len) { i = i + 1i64; }
-            word = string_concat(word, raw str_slice_safe(text, i - 1i64, i));
+            drop list_push(@word, text.ptr[i - 1i64]);
         }
-        drop list_push(out, move(word));
+        string:view = string_from_bytes(word[0i64...word.count].ptr =>! wild int8->, word.count);
+        drop list_push(out, raw str_copy(view));
     }
     pass NIL;
 };

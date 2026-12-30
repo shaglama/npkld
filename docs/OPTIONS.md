@@ -1,6 +1,6 @@
 # Options
 
-npkld takes the options of GNU ld and ld.lld, with the same meaning. This page lists all of them. Where the three linkers behave differently, [DIFFERENCES.md](DIFFERENCES.md) says how.
+This page lists npkld's options, including the GNU ld and ld.lld options it [accepts without effect](#accepted-without-effect) or [refuses](#refused). See [DIFFERENCES.md](DIFFERENCES.md) for compatibility notes.
 
 `tests/check_docs.py` compares this page with the option parser in [`src/driver/`](../src/driver), so neither has an option that the other lacks.
 
@@ -24,7 +24,7 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 - One dash or two make no difference: `-soname X` is `--soname X`. The exception is what begins with an `o`, because `-oformat` means `-o format`; write `--oformat`.
 - A value follows a `=` or is the next argument. Behind a single letter it may also follow directly: `-lm`, `-L/opt/lib`. Only `-f` needs the blank, as `-fPIC` is an option of compilers.
 - Values in square brackets are optional and must follow a `=`: `--build-id=sha1`, but not `--build-id sha1`.
-- `@FILE` stands for the arguments in that file. Blanks separate them; quotes and backslashes work as in a shell. Files may name further files, up to 8 deep.
+- `@FILE` reads arguments from a response file. Whitespace separates arguments outside single or double quotes. A backslash quotes the next byte except inside single quotes. Adjacent quoted and unquoted parts make one argument. Files can nest up to eight levels. Paths are relative to the working directory.
 - If an option is given twice, the last one counts. "Repeatable" marks those that add up instead.
 - An unknown option ends the link with exit code 2. npkld never skips what it doesn't understand, because the output would silently be something else than asked for.
 
@@ -41,7 +41,7 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `-shared`, `-Bshareable` | A shared library. It can't be combined with `-pie`. |
 | `-r`, `-i`, `--relocatable`, `-Ur` | One object made of all the inputs, to be linked again later. See [joined objects](#joined-objects). |
 | `--force-group-allocation` | With `-r`: turn section groups into ordinary sections. |
-| `-d`, `-dc`, `-dp` | With `-r`: give common symbols their place in `.bss`. Other outputs do that anyway. |
+| `-d`, `-dc`, `-dp` | Allocate common symbols during a relocatable link (`-r`). Ordinary commons go into `.bss`, large ones into `.lbss` and thread-local ones into `.tbss`. |
 | `-q`, `--emit-relocs` | Keep the relocations in the file, for tools that move a finished program or parts of it. See [kept relocations](#kept-relocations). |
 | `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). It counts more than what a linker script says. |
 | `-m EMULATION` | Only `elf_x86_64` is there. |
@@ -96,7 +96,7 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `-l NAME`, `--library=NAME` | Search for `libNAME.so` and `libNAME.a`. `-l:FILE` searches for just this file name. |
 | `-L DIR`, `--library-path=DIR` | Repeatable. Search here, before the usual directories. A leading `=` or `$SYSROOT` stands for the `--sysroot`. The position among the inputs doesn't matter. |
 | `-Y DIR` | Repeatable. The same, but these are searched behind all of `-L`. Several are separated by a `:`. |
-| `--sysroot=DIR` | Where the usual directories, and absolute names in linker scripts from there, are looked up. |
+| `--sysroot=DIR` | Prefix the standard library directories with `DIR`. For a script inside `DIR`, look up absolute inputs there first. A script in a sibling directory such as `/sdk2` is outside `--sysroot=/sdk`. |
 | `-nostdlib` | Search only the directories given with `-L` and `-Y`. |
 | `-T FILE`, `--script=FILE` | Repeatable. Lay out the output as this [linker script](LINKER-SCRIPTS.md) says. The file may be in a `-L` directory. Several scripts count as one. |
 | `-dT FILE`, `--default-script=FILE` | The same, but only if no `-T` replaces the layout. What a script [adds with `INSERT`](LINKER-SCRIPTS.md#adding-to-the-usual-layout) goes into this one. |
@@ -161,7 +161,7 @@ npkld -o add_on.bin add_on.o --just-symbols=host --oformat=binary -Ttext=0x20000
 | `-u SYMBOL`, `--undefined=SYMBOL` | Repeatable. Treat the symbol as referred to, so that an archive member that defines it is linked, and kept by `--gc-sections`. |
 | `--require-defined=SYMBOL` | Repeatable. The same, and it's an error if nothing defines it. |
 | `--undefined-glob=PATTERN` | Repeatable. The same as `-u` for every name of this form that an object defines or an archive offers. |
-| `--defsym=NAME=VALUE` | Repeatable. Define a symbol: as a number, another symbol, or any [expression](LINKER-SCRIPTS.md#expressions) of the script language. |
+| `--defsym=NAME=VALUE` | Repeatable. Define a symbol as a number, another symbol or a linker script [expression](LINKER-SCRIPTS.md#expressions). The last definition of each name wins. Aliases can refer forward. For example, `--defsym=next=base+4 --defsym=base=_start` sets `next` four bytes past `_start`. |
 | `--wrap=SYMBOL` | Repeatable. References to `SYMBOL` mean `__wrap_SYMBOL`, and those to `__real_SYMBOL` mean `SYMBOL`. |
 | `-init SYMBOL` | The function to run when the output is loaded, `DT_INIT`. Default: `_init`, if there is one. |
 | `-fini SYMBOL` | The function to run when it's unloaded, `DT_FINI`. Default: `_fini`, if there is one. |
@@ -267,7 +267,9 @@ V2 { global: seek; extern "C++" { store::*; "store::Buffer::fill(int)"; }; } V1;
 
 If one version has the name, or `*`, behind both `global:` and `local:`, the former counts. A name that occurs twice and would mean something else each time gives a warning (`NPKLD-SCR-022`).
 
-A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version. The block of the version can still hide it: if `open` matches something behind `local:` there and nothing behind `global:`.
+An object can use `.symver` to define `open@@V1` (the default version) or `open@V0` (a non-default version). This takes precedence over the script's choice of version for `open`. When building a shared library, declare each version in the script. A `local:` match in that version still hides the symbol unless a `global:` pattern there also matches it.
+
+A reference to `open` can bind to `open@@V1`. A reference to `open@V1` can bind to either `open@V1` or `open@@V1`, including in an archive. A partial link (`-r`) preserves unresolved version requests. A final dynamic link needs a provider for each versioned import, even with `--unresolved-symbols=ignore-all`. Otherwise it would lose the version requirement ([NPKLD-SYM-014](DIAGNOSTICS.md#symbols)).
 
 ## Addresses and layout
 
@@ -383,6 +385,8 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `--no-warn-ifunc-textrel` | The default. |
 | `--warn-archive-duplicates` | Warn if a symbol that an archive member was linked for is also defined by another member. |
 | `--no-warn-archive-duplicates` | The default. |
+| `--warn-common` | Warn when two objects declare the same common symbol or a strong definition overrides one (`NPKLD-SYM-013`). The warning names both files. |
+| `--no-warn-common` | The default. Merge commons silently, taking the largest size and strictest alignment. |
 | `--warn-section-align` | Warn if a section doesn't begin where a linker script puts it, because it has to be aligned (`NPKLD-SCR-023`). |
 | `--check-sections` | The default: it's an error if sections overlap. |
 | `--no-check-sections` | Let a linker script lay sections over each other. |
@@ -414,8 +418,8 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `--demangle[=HOW]` | Show the names of C++ and Rust in messages and in the map as the source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
-| `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |
-| `--reproduce=FILE` | Pack the arguments, and every file that is read, into an archive for `tar`, so that somebody else can do the same link. `version.txt` in it says how. The archive is there too if the link fails. |
+| `--dependency-file=FILE` | Write a Make rule for the output and its inputs, including linker scripts. Escape spaces, tabs, colons, `#` and `$` in paths. Response files expand into arguments before dependency tracking begins. |
+| `--reproduce=FILE` | Save the expanded arguments and link inputs in a tar archive, even if the link fails. Follow `version.txt` inside it to replay the link. |
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
 | `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `md5` (16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. With `uuid` it's a random number (16 bytes), so that each link gives another output. `none` takes the option back. |
 | `--package-metadata[=JSON]` | Add a `.note.package` with this text, which tells where a core dump's program came from. `%XX` stands for a byte. |
@@ -476,7 +480,7 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `-z sectionheader` | The default. |
 | `-z unique-symbol` | Put a number behind the name of each local symbol, as in `helper.0` and `helper.1`, so that no two of them have one name. Tools that change the code of running programs find a function by its name. |
 | `-z nounique-symbol` | The default. |
-| `-z common`, `-z nocommon` | With `-r`: give common symbols the type `STT_COMMON`, or `STT_OBJECT`. Without either, they keep theirs. |
+| `-z common`, `-z nocommon` | With `-r`, give ordinary common symbols the type `STT_COMMON` or `STT_OBJECT`. Thread-local commons always keep `STT_TLS`. |
 | `-z pack-relative-relocs` | Pack relative relocations into `.relr.dyn`, and let the program need glibc 2.36, which is the first that can read it. |
 | `-z nopack-relative-relocs` | The default. |
 | `-z report-relative-reloc` | List the words that have to be moved with the image (`R_X86_64_RELATIVE`): the address, the value, and the symbol and the section that they come from. |
@@ -526,7 +530,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--strip-discarded` | Sections that are left out have no symbols. |
 | `--discard-sframe` | `.sframe` sections are always left out. |
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
-| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
+| `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
 | `-A NAME`, `--architecture=NAME`, `-G SIZE`, `--gpsize=SIZE`, `--qmagic`, `--traditional-format`, `--embedded-relocs`, `--force-exe-suffix`, `--assert=TEXT` | They are for other processors, systems and kinds of files. |
 | `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files`, `--hash-size=N`, `--max-cache-size=N` | They are about the insides of other linkers. |
 | `-z combreloc`, `-z nocombreloc` | `.rela.dyn` is always sorted. |

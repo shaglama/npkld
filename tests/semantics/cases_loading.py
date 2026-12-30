@@ -2,7 +2,7 @@
 
 import struct
 
-from harness import STT_TLS, case, expect, expect_in, expect_not_in
+from harness import PT_TLS, SHN_COMMON, STT_TLS, case, expect, expect_in, expect_not_in
 
 R_X86_64_RELATIVE, R_X86_64_DTPMOD64, R_X86_64_TPOFF64, R_X86_64_TLSDESC = 8, 16, 18, 36
 DT_HASH, DT_RELASZ, DT_FLAGS, DT_RELRSZ, DT_RELR, DT_RELRENT, DT_GNU_HASH = 4, 8, 30, 35, 36, 37, 0x6FFFFEF5
@@ -44,6 +44,50 @@ LOADER = """
 
 
 # --- thread-local variables --------------------------------------------------
+
+@case(differs={"lld": "doesn't allocate a TLS segment for .tls_common"})
+def thread_local_common(t):
+    """A TLS common needs zeroed space in each thread, even when no other TLS section exists."""
+    a = t.obj("a.s", ".tls_common counter,4,32\n")
+    b = t.obj("b.s", ".tls_common counter,16,4\n")
+    lib = t.elf(t.ld("libcounters.so", "-shared", a, b))
+    symbol = lib.dynsym("counter")
+    expect((symbol["type"], symbol["size"], symbol["value"]), (STT_TLS, 16, 0), "TLS symbol")
+    expect(lib.home("counter"), ".tbss")
+    tls, = lib.segments(PT_TLS)
+    expect((tls["p_filesz"], tls["p_memsz"], tls["p_align"]), (0, 16, 32), "TLS template")
+    main = t.obj("main.c", """
+        #include <pthread.h>
+        #include <stdio.h>
+        extern __thread int counter[4];
+        void *worker(void *p) { printf("%d ", counter[3]); counter[3] = 5; return 0; }
+        int main(void) {
+            pthread_t id;
+            counter[3] = 7;
+            if (pthread_create(&id, 0, worker, 0) || pthread_join(id, 0)) return 1;
+            printf("%d\\n", counter[3]);
+        }""")
+    for inputs in (["-L.", "-lcounters"], [a, b]):
+        t.link("p", main, "-pthread", *inputs)
+        t.prints("p", "0 7")
+
+
+@case
+def thread_local_common_in_objects(t):
+    """An intermediate link must preserve the TLS type even when changing the type of ordinary commons."""
+    a = t.obj("a.s", ".tls_common counter,4,16\n")
+    for args in ([], ["-z", "common"], ["-z", "nocommon"]):
+        if t.linker == "lld" and args:
+            continue
+        s = t.elf(t.ld("part.o", "-r", a, *args)).sym("counter")
+        expect((s["type"], s["shndx"], s["value"]), (STT_TLS, SHN_COMMON, 16), str(args))
+    if t.npkld:
+        allocated = t.elf(t.ld("part.o", "-r", "-d", a))
+        expect(allocated.home("counter"), ".tbss")
+        expect(t.elf(t.ld("lib.so", "-shared", "part.o")).dynsym("counter")["value"], 0)
+        t.file("tls.ld", "SECTIONS { .locals : { *(.tcommon) } .bss : { *(COMMON) } }")
+        expect(t.elf(t.ld("p", "-Ttls.ld", a)).home("counter"), ".locals")
+
 
 @case
 def every_model_of_thread_locals(t):

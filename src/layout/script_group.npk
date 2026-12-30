@@ -178,8 +178,7 @@ func:report_orphans = NIL(Session->:s) never fails {
 // or a new one. Returned by output section.
 func:orphan_sections = List<SortItem>(Session->:s) never fails {
     List<SortItem>:items = raw list_init::<SortItem>(16i64);
-    StrId:common = raw intern_str(s, "COMMON");
-    StrId:large_common = raw intern_str(s, "LARGE_COMMON");
+    drop name_common_homes(s);
     List<int64>:named = raw list_init::<int64>(s.strings.len + 1i64); // by name: in Script.out_secs, or -1
     for (int64:i in 0i64...s.strings.len) { drop list_push(@named, NONE); }
     int64:k = s.script.out_secs.count;
@@ -191,7 +190,7 @@ func:orphan_sections = List<SortItem>(Session->:s) never fails {
     for (int64:i in 0i64...s.input_secs.len) {
         if (!(raw is_orphan(s, i)) || s.input_secs[i].body == SecBody.Records) { continue; }
         StrId:name = s.input_secs[i].name;
-        if (name.i == common.i || name.i == large_common.i) { name = raw home_of_commons(s, s.input_secs[i].sh_flags); }
+        if (raw is_common(@s.input_secs[i])) { name = raw home_of_commons(s, s.input_secs[i].sh_flags); }
         int64:to = named[name.i];
         if (raw is_unique(s, @s.input_secs[i])) { to = raw add_orphan(s, name); }
         else if (to == NONE) { to = raw add_orphan(s, name); named[name.i] = to; }

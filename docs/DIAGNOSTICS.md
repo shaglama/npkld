@@ -137,7 +137,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-009` | Error | linker script ASSERT failed | The details are the script's own words. |
 | `NPKLD-SCR-010` | Warning | the linker script has no place for this section | `--orphan-handling=warn`. With `error` it is an error. |
 | `NPKLD-SCR-011` | Error | version script syntax error | Also in a dynamic list, and for an unknown parent or a version that is declared twice. |
-| `NPKLD-SCR-013` | Error | linker script expression has no value | It divides by zero, names something undefined, or addresses never settle. |
+| `NPKLD-SCR-013` | Error | linker script expression has no value | Check for division by zero, undefined names, circular `--defsym` aliases or addresses that never settle. |
 | `NPKLD-SCR-014` | Error | output sections overlap | `--no-check-sections` allows it. |
 | `NPKLD-SCR-015` | Error | no MEMORY region for output section | The region that `>` names doesn't exist, or there are regions but none is for this kind of section. Empty sections need none. |
 | `NPKLD-SCR-016` | Error | PHDRS cannot be laid out | The headers in the script contradict the sections, for instance if they have no room in front of them. |
@@ -165,6 +165,8 @@ The details begin with the number of the line.
 | `NPKLD-SYM-010` | Error | undefined symbol of a shared library | A library among the inputs needs something that neither the program nor any other input has. `--allow-shlib-undefined` turns the check off. |
 | `NPKLD-SYM-011` | Error | a version script names a symbol that isn't defined | `--no-undefined-version`. |
 | `NPKLD-SYM-012` | Warning | an option names a symbol that isn't defined | `--keep-unique`, or a line in the file of `--symbol-ordering-file` or `--call-graph-ordering-file`. `--no-warn-symbol-ordering` turns it off for the files. |
+| `NPKLD-SYM-013` | Warning | conflicting common symbol | `--warn-common` found two common definitions or a common and a strong definition. Check that the declarations agree. In C, put one definition in a source file and an `extern` declaration in the header. |
+| `NPKLD-SYM-014` | Error | no provider for versioned import | An object requests a specific version such as `f@V2`. Use `readelf --dyn-syms --wide` to find a library exporting `f@V2` or `f@@V2` and include it in the link. A plain import could bind to an incompatible version. |
 
 ### Relocations
 

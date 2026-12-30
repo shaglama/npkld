@@ -374,6 +374,86 @@ def versions_of_a_joined_object(t):
         expect(t.versioned_names("lib.so"), {"f@V1", "f@@V2", "user@@V1", "g@G1"}, "names")
 
 
+VERSIONED_FUNCTION = """
+    .globl impl
+    .type impl, @function
+    .symver impl, f@@V1
+    impl: mov $42,%eax; ret
+"""
+VERSIONED_CALL = """
+    .globl _start
+    .symver wanted, f@V1
+    _start: call wanted@PLT; mov %eax,%edi; mov $60,%eax; syscall
+"""
+
+
+@case(differs={"lld": "doesn't bind f@V1 to f@@V1 in another object"})
+def explicit_reference_to_default_version(t):
+    """An explicit reference to the default version binds to its definition in an object or archive."""
+    a = t.obj("a.s", VERSIONED_FUNCTION)
+    b = t.obj("b.s", VERSIONED_CALL)
+    lib = t.ar("lib.a", a)
+    for inputs in ([a, b], [b, a], [b, lib], [a, b, lib]):
+        expect(t.run(t.ld("p", *inputs, "--gc-sections")).rc, 42, str(inputs))
+    part = t.elf(t.ld("part.o", "-r", b, a))
+    expect_in("f@@V1", part.sym_names())
+    expect_not_in("f@V1", part.sym_names())
+    expect(t.run(t.ld("p", "part.o")).rc, 42)
+    if t.npkld:
+        for inputs in ([lib, b], ["--start-lib", a, "--end-lib", b], [b, "--start-lib", a, "--end-lib"]):
+            expect(t.run(t.ld("p", *inputs)).rc, 42, str(inputs))
+        expect_in("f@@V1", t.elf(t.ld("wanted.o", "-r", "--require-defined=f@V1", lib)).sym_names())
+        wrong = t.obj("wrong.s", VERSIONED_CALL.replace("@V1", "@V2"))
+        t.refused(t.ld_try("-o", "p", wrong, a), "NPKLD-SYM-002", "f@V2")
+
+
+@case(differs={"lld": "uses two imports for f and f@V1"})
+def one_import_of_default_version(t):
+    """The plain and explicit names of the same library function need one dynamic symbol."""
+    t.file("v.map", "V1 { global: f; local: *; };")
+    lib = t.ld("libv.so", "-shared", t.obj("v.s", VERSIONED_FUNCTION), "--version-script=v.map")
+    user = t.obj("b.s", VERSIONED_CALL.replace("call wanted@PLT", "call f@PLT; call wanted@PLT"))
+    for inputs in ([user, lib], [lib, user]):
+        elf = t.elf(t.ld("p", *inputs, "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"))
+        expect(elf.dynsym_names().count("f"), 1, str(inputs))
+        expect(t.run("p").rc, 42)
+
+
+@case
+def distinct_versioned_imports(t):
+    """A request for an older ABI must stay separate from the current default."""
+    t.file("v.map", "V1 { global: f; local: *; }; V2 { global: f; } V1;")
+    source = VERSIONED_FUNCTION.replace("@@V1", "@@V2") + """
+        .globl old
+        .type old, @function
+        .symver old, f@V1
+        old: mov $7,%eax; ret
+    """
+    lib = t.ld("libv.so", "-shared", t.obj("v.s", source), "--version-script=v.map")
+    calls = "call f@PLT; mov %eax,%ebx; call wanted@PLT; add %ebx,%eax"
+    user = t.obj("b.s", VERSIONED_CALL.replace("call wanted@PLT", calls))
+    for inputs in ([user, "--as-needed", lib], [lib, user]):
+        t.ld("p", *inputs, "--gc-sections", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2")
+        expect(t.versioned_names("p"), {"f@V1", "f@V2"}, str(inputs))
+        expect(t.run("p").rc, 49)
+
+
+@case
+def missing_versioned_import(t):
+    """A shared library cannot silently import f when its object required f@V2."""
+    t.file("v.map", "V1 { global: f; local: *; };")
+    lib = t.ld("libv.so", "-shared", t.obj("v.s", VERSIONED_FUNCTION), "--version-script=v.map")
+    for binding in ("", ".weak wanted\n"):
+        user = t.obj("b.s", binding + VERSIONED_CALL.replace("@V1", "@V2"))
+        for extra in ([], [lib], ["--unresolved-symbols=ignore-all"]):
+            t.refused(t.ld_try("-shared", user, *extra, "-o", "bad.so"), "NPKLD-SYM-014", "f@V2")
+        if t.npkld:
+            t.ld("part.o", "-r", user)
+            expect_in("f@V2", t.elf("part.o").sym_names())
+            t.ld("clean.so", "-shared", "--gc-sections", t.obj("dead.s", VERSIONED_CALL.replace(".globl _start", "")))
+            expect_not_in("f", t.elf("clean.so").dynsym_names())
+
+
 @case(differs={"bfd": "calls the second name a duplicate, except with -r"})
 def two_names_for_one_place(t):
     """.symver f, f@@V1 gives the symbol a second name and leaves the first: that's no contradiction."""

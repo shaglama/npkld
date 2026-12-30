@@ -24,25 +24,64 @@ fixed int64:ADDED = -2i64;         // ScrStmt.insert for the sections of a scrip
 
 // --- symbols of the command line ---------------------------------------------
 
-// Whether a script assigns this symbol, and not only if nothing else defines it.
-func:is_assigned = bool(Session->:s, StrId:name) never fails {
-    for (int64:i in 0i64...s.script.items.count) {
-        ScrItem:it = s.script.items[i];
-        if (it.kind == ScrItemKind.ItemAssign && !it.provide && it.name.i == name.i) { pass true; }
+// Resolve chains in either order before asking archives for their targets. Each name
+// then points straight to the final symbol, including when layout asks for its value.
+func:flatten_aliases = bool(Session->:s, List<int64>->:by_name) never fails {
+    int64:visiting = 0i64 - 2i64;
+    List<int64>:path = raw list_init::<int64>(8i64);
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        StrId:target = s.opts.defsyms[i].target;
+        if (target.i <= 0i64 || (<-by_name)[target.i] == NONE) { continue; }
+        int64:at = i;
+        while (at >= 0i64) unbounded { // each alias visited leaves the index until the walk ends
+            DefSym:d = s.opts.defsyms[at];
+            (<-by_name)[d.name.i] = visiting;
+            drop list_push(@path, at);
+            target = d.target;
+            at = (<-by_name)[target.i];
+        }
+        if (at == visiting) {
+            discard(raw diag_simple(s, SCR_EXPR, string_concat("circular --defsym alias involving ", raw str_text(s, target))));
+            pass false;
+        }
+        uint64:offset = 0u64;
+        while (path.count > 0i64) decreases path.count {
+            at = raw list_pop(@path);
+            offset = offset +% s.opts.defsyms[at].offset;
+            s.opts.defsyms[at].target = target;
+            s.opts.defsyms[at].offset = offset;
+            (<-by_name)[s.opts.defsyms[at].name.i] = at;
+        }
     }
-    pass false;
+    pass true;
 };
 
 // A --defsym that only a script can express, or whose symbol a script assigns too, is an
 // assignment at its place among the scripts: the last one counts. `starts` tells where the
 // statements of each script begin.
 pub func:place_defsyms = bool(Session->:s, List<int64>->:starts) never fails {
+    if (s.opts.defsyms.count == 0i64) { pass true; }
+    List<int64>:last = raw list_init::<int64>(s.strings.len);
+    List<bool>:assigned = raw list_init::<bool>(s.strings.len);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@last, NONE); drop list_push(@assigned, false); }
+    for (int64:i in 0i64...s.opts.defsyms.count) { last[s.opts.defsyms[i].name.i] = i; }
+    for (int64:i in 0i64...s.script.items.count) {
+        ScrItem:it = s.script.items[i];
+        if (it.kind == ScrItemKind.ItemAssign && !it.provide) { assigned[it.name.i] = true; }
+    }
     List<DefSym>:others = raw list_init::<DefSym>(s.opts.defsyms.count + 1i64);
     List<ScrStmt>:own = raw list_init::<ScrStmt>(4i64);
     int64:placed = 0i64;
     for (int64:i in 0i64...s.opts.defsyms.count) {
         DefSym:d = s.opts.defsyms[i];
-        if (!d.is_text && !(raw is_assigned(s, d.name))) { drop list_push(@others, d); continue; }
+        if (last[d.name.i] != i) { continue; }
+        // Reuse the index for aliases only. Numbers and script assignments end a chain.
+        last[d.name.i] = NONE;
+        if (!d.is_text && !assigned[d.name.i]) {
+            if (d.target.i > 0i64) { last[d.name.i] = others.count; }
+            drop list_push(@others, d);
+            continue;
+        }
         int64:end_before = s.script.stmts.count;
         string:text = raw str_copy(raw str_text(s, d.text));
         if (!(raw parse_layout_script(s, "--defsym", text))) { pass false; }
@@ -55,7 +94,7 @@ pub func:place_defsyms = bool(Session->:s, List<int64>->:starts) never fails {
         }
     }
     s.opts.defsyms = move(others);
-    pass true;
+    pass raw flatten_aliases(s, @last);
 };
 
 // --- the built-in layout -----------------------------------------------------

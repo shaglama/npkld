@@ -683,6 +683,38 @@ def defsym_takes_expressions(t):
 
 
 @case
+def defsym_forward_aliases(t):
+    """An alias can name a later alias, including one whose target is in an archive."""
+    t.ar("lib.a", t.obj("start.s", RET))
+    aliases = ("--defsym=x=y", "--defsym=y=z", "--defsym=z=_start")
+    for order in (aliases, aliases[::-1]):
+        elf = t.elf(t.ld("p", *order, "lib.a"))
+        expect([elf.sym(n)["value"] for n in "xyz"], [elf.sym("_start")["value"]] * 3)
+    if t.npkld:
+        elf = t.elf(t.ld("p", "start.o", "--defsym=x=absent", *aliases, "--defsym=z=7"))
+        expect([elf.sym(n)["value"] for n in "xyz"], [7, 7, 7], "last definition wins")
+        t.refused(t.ld_try("start.o", "--defsym=x=y", "--defsym=y=x"), "NPKLD-SCR-013", "circular --defsym")
+
+
+@case(differs={"bfd": "uses provisional addresses for forward aliases with offsets"})
+def defsym_alias_offsets(t):
+    """A chain adds each offset once, including after a partial link and after script layout."""
+    a = t.obj("a.s", RET + ".zero 16\n")
+    args = ("--defsym=x=y+2", "--defsym=y=z-1", "--defsym=z=_start+4", "--defsym=w=y+5")
+    for order in (args, args[::-1]):
+        elf = t.elf(t.ld("p", a, *order))
+        start = elf.sym("_start")["value"]
+        expect([elf.sym(n)["value"] - start for n in "xyzw"], [5, 3, 4, 8])
+    if t.npkld:
+        t.ld("part.o", "-r", a, *args)
+        elf = t.elf(t.ld("p", "part.o"))
+        expect(elf.sym("x")["value"] - elf.sym("_start")["value"], 5)
+        t.file("place.ld", "SECTIONS { .text 0x400000 : { *(.text) end = .; } point = x + 2; }")
+        elf = t.elf(t.ld("p", "-Tplace.ld", a, "--defsym=x=y+1", "--defsym=y=end+4"))
+        expect(elf.sym("point")["value"] - elf.sym("end")["value"], 7)
+
+
+@case
 def wrapped_functions(t):
     """--wrap sends calls of f to __wrap_f, and those of __real_f to f."""
     a = t.obj("a.c", """
@@ -837,6 +869,30 @@ def where_libraries_are_found(t):
 
 
 @case
+def script_under_sysroot(t):
+    """Only a script inside the sysroot redirects an absolute input to that tree."""
+    host = t.obj("a.s", RET + ".globl x\n.set x, 1\n")
+    target = t.obj("b.s", RET + ".globl x\n.set x, 2\n")
+    path = t.dir / host
+    t.file(f"sdk{path}", (t.dir / target).read_bytes())
+    for folder, value in (("sdk", 2), ("sdk2", 1)):
+        script = t.file(f"{folder}/in.ld", f"INPUT({path})\n")
+        for suffix in ("", "/"):
+            elf = t.elf(t.ld("p", f"--sysroot={t.dir}/sdk{suffix}", str(t.dir / script)))
+            expect(elf.sym("x")["value"], value, f"script in {folder}, suffix {suffix!r}")
+
+
+@case(differs={"lld": "stops at a directory named like the library"})
+def directory_named_like_a_library(t):
+    """A directory named libx.so doesn't hide a library later in the search path."""
+    (t.dir / "one/libx.so").mkdir(parents=True)
+    (t.dir / "two").mkdir()
+    t.ar("two/libx.a", t.obj("x.s", ".globl x\n.set x, 42\n"))
+    a = t.obj("a.s", RET + ".quad x\n")
+    expect(t.elf(t.ld("p", a, "-Lone", "-Ltwo", "-lx")).sym("x")["value"], 42)
+
+
+@case
 def any_file_as_data(t):
     """-b binary: the bytes of a file, with symbols for their start, their end and their number."""
     text = t.file("sub/some-file.v1", "hello\n")
@@ -938,6 +994,17 @@ def response_files(t):
 
 
 @case
+def long_response_argument(t):
+    """Quoted and unquoted parts of one argument stay together across buffer growth."""
+    t.obj("a.s", RET)
+    stem = "ab cd" * 5000
+    t.file("args", f"""-shared --soname=lib"{stem}"' tail'\\ file.so a.o --defsym=last=7""")
+    elf = t.elf(t.ld("p", "@args"))
+    expect(elf.dynamic_strings(DT_SONAME) == [f"lib{stem} tail file.so"], True, "soname")
+    expect(elf.sym("last")["value"], 7)
+
+
+@case
 def inputs_are_listed(t):
     """--trace prints every file that takes part."""
     t.obj("m.s", ".globl m\nm: ret\n")
@@ -1002,6 +1069,21 @@ def files_read_become_a_rule_for_make(t):
     os.utime(t.dir / odd, (2**33, 2**33))
     expect_in("again", t.must(["make", "-r", "p"]).out, "an input has changed")
     t.refused(t.ld_try("-o", "p", *args, "--dependency-file=/no/such/place"), "NPKLD-OUT-001")
+
+
+@case(differs={"bfd": "doesn't escape colons or tabs in dependency files",
+               "lld": "doesn't escape colons or tabs in dependency files"})
+def make_special_characters(t):
+    """A colon or tab in a file name doesn't turn one Make dependency into several."""
+    obj = t.obj("a.s", RET)
+    t.file("Makefile", "p\\:out: ; @echo again\ninclude p.d\n")
+    for name in ("a:b.o", "a\tb.o", "a\\:b.o", "a\\#b.o", "a\\\tb.o"):
+        t.file(name, (t.dir / obj).read_bytes())
+        t.ld("p:out", name, "--dependency-file=p.d")
+        os.utime(t.dir / name, (1, 1))
+        expect_in("up to date", t.must(["make", "-r", "p:out"]).out, repr(name))
+        os.utime(t.dir / "p:out", (0, 0))
+        expect_in("again", t.must(["make", "-r", "p:out"]).out, repr(name))
 
 
 # --- the output file ---------------------------------------------------------

@@ -1,6 +1,6 @@
 # Performance
 
-npkld needs about 5 ms for a small program and less than a second for one with 57 MB. It takes a quarter of GNU ld's time for these, and between a third and three quarters of it if there is a lot of debug information. With one thread each, ld.lld is about a third faster than npkld on large links, and with all processors it is twice as fast.
+In the December 2026 measurements below, npkld linked a small C program in about 5 ms and a 57 MB LLVM program in 0.90 s. Startup costs dominate the small link. On the large link, the multithreaded ld.lld completed in 0.43 s and GNU ld took 3.85 s. Times depend on the machine, linker build and inputs.
 
 ## Results
 
@@ -14,7 +14,7 @@ npkld needs about 5 ms for a small program and less than a second for one with 5
 | `debug-to-zlib`, 27 MB | 1.05 s, 258 MB | 0.32 s, 300 MB | 0.77 s, 295 MB | 2.81 s, 170 MB |
 | `debug-to-zstd`, 21 MB | 0.70 s, 256 MB | 0.28 s, 319 MB | 0.45 s, 288 MB | 1.05 s, 170 MB |
 
-The first column has the size of the output, the others the median time and the peak memory.
+The first column gives npkld's output size. The other columns report the median elapsed time and the median of the peak resident memory across runs. The benchmark runs each linked program and checks both its output and exit status.
 
 - `hello` is a C program that prints a line, linked with the shared glibc.
 - `llvm` is a program with LLVM's optimizer and its x86 code generator, from 223 static libraries. About 1200 of their objects go into it.
@@ -22,7 +22,7 @@ The first column has the size of the output, the others the median time and the 
 
 They were measured in December 2026 on a virtual machine with 16 processors of a Xeon Gold 6146 at 3.2 GHz, with Ubuntu, GCC 15.2, ld.lld 20.1.8 and GNU ld 2.46. The arguments are those that `gcc` passes to its linker, `--build-id` included. The linkers took turns, so that whatever else the machine did slowed all of them down alike. All inputs were in the page cache.
 
-To measure on another machine:
+To repeat the measurements after [building npkld](../README.md#build-from-source), run
 
 ```bash
 python3 tests/bench.py                  # all of them, a few minutes
@@ -31,9 +31,27 @@ python3 tests/bench.py --rounds 3 llvm  # just one, and less precisely
 
 `llvm` needs the static libraries of LLVM, which are in the package `llvm-20-dev` on Debian and Ubuntu.
 
+## Large argument lists and versioned imports
+
+The optional `inputs` group keeps the C program small and varies the work needed to parse arguments or resolve symbols. Run it separately on each build you want to compare. Use the same toolchain and a quiet machine.
+
+```bash
+python3 tests/bench.py --rounds 7 inputs
+# To compare a second build, set NPKLD to its path.
+NPKLD=build/npkld-O0 python3 tests/bench.py --rounds 7 inputs
+```
+
+| Workload | Input | What it exercises |
+| --- | --- | --- |
+| `defsym` | 15,000 distinct `--defsym` assignments | A table indexed by interned name identifies the last assignment without scanning all earlier options. |
+| `response` | One quoted soname containing 25,000 repeated characters | The response parser reuses a byte buffer and copies each completed word once. |
+| `versions` | 10,000 explicit version requests against one shared library | The linker builds a sorted index on demand and searches it by name and version. Ordinary unversioned links skip this index. |
+
+These synthetic cases make scaling problems easier to reproduce. They do not predict speedups for everyday C or C++ builds. Preparing the inputs and running the programs are outside the measured link time.
+
 ## Small links
 
-These are decided by how long a linker takes to start. `--version` alone takes 28 ms with Ubuntu's `ld.lld`, which loads the shared library of all of LLVM, 1.8 ms with GNU ld and 0.9 ms with npkld. npkld is one static file of 0.8 MB, and it only reserves memory at the start: pages are mapped when something is written to them.
+In the same environment, `--version` alone took 28 ms with Ubuntu's `ld.lld`, which loads the LLVM shared library, 1.8 ms with GNU ld and 0.9 ms with npkld. npkld is a single static executable. It reserves virtual address space at startup and commits pages as it writes to them.
 
 ## Large links
 

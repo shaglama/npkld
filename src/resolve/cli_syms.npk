@@ -22,7 +22,7 @@ pub func:no_place_yet = string() pure never fails {
 // The command line, or a linker script, counts as an object with a strong reference
 // to the name.
 pub func:refer_to = NIL(Session->:s, StrId:name) never fails {
-    SymId:sid = raw sym_get_or_create(s, name);
+    SymId:sid = raw reference_symbol(s, name);
     if (sid.i <= 0i64) { pass NIL; }
     Symbol->:g = @s.symbols[sid.i - 1i64];
     g.refs = raw ref_add(g.refs, REF_STRONG_OBJ | REF_CLI);

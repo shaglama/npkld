@@ -9,6 +9,7 @@ use "./elf_raw.npk".*;
 use "./diag_catalog.npk".*;
 use "./ir_link.npk".*;
 use "../io/region.npk".*;
+use "../io/sort.npk".*;
 
 // Matches PlaceV1 in npkld-contracts.schema.json.
 #[derive(Copy)]
@@ -407,6 +408,7 @@ pub struct:Options = {
     bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
     bool:warn_backrefs;         // --warn-backrefs
+    bool:warn_common;           // --warn-common
     List<string>:backrefs_known; // --warn-backrefs-exclude=<pattern>
     bool:warn_dup_archive;      // --warn-archive-duplicates
     bool:fatal_warnings;        // --fatal-warnings
@@ -543,6 +545,12 @@ func:script_empty = Script() never fails {
     };
 };
 
+// The versioned definitions of one shared library, ordered by (name, version).
+pub struct:LibraryVersions = {
+    FileId:file;
+    List<SortItem>:defs;
+};
+
 // The single mutable linker state created in `main` and passed by pointer.
 pub struct:Session = {
     Options:opts;
@@ -576,6 +584,7 @@ pub struct:Session = {
     Region:sym_map;
     Symbol[]:symbols;
     List<VersionedSym>:versioned;
+    List<LibraryVersions>:version_indexes;
     List<SymId>:wanted;        // symbols that an archive member may still define
     List<SymId>:synth_syms;    // the linker's own symbols
     List<OutSec>:out_secs;
@@ -823,6 +832,7 @@ pub func:options_default = Options() never fails {
         gnu_unique: true,
         disable_new_dtags: false,
         warn_backrefs: false,
+        warn_common: false,
         backrefs_known: raw list_init::<string>(0i64),
         warn_dup_archive: false,
         fatal_warnings: false,
@@ -940,6 +950,7 @@ pub func:session_init = Session() never fails {
         sym_map: raw region_reserve(room / 32i64),
         symbols: raw no_table::<Symbol>(),
         versioned: raw list_init::<VersionedSym>(4i64),
+        version_indexes: raw list_init::<LibraryVersions>(0i64),
         wanted: raw list_init::<SymId>(16i64),
         synth_syms: raw list_init::<SymId>(16i64),
         out_secs: raw list_init::<OutSec>(32i64),

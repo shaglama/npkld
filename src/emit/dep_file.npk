@@ -10,14 +10,14 @@ use "../resolve/intern.npk".*;
 use "../io/out_file.npk".*;
 use "../io/text_buf.npk".*;
 
-// A path as make and ninja read it, by the rules that compilers follow: \# and $$, and a
-// blank behind a backslash, which doubles those that stand in front of it.
+// Make treats unescaped whitespace, # and : as syntax. Double a run of
+// backslashes before escaping one of those characters, and write $ as $$.
 func:put_path = NIL(TextBuf->:t, string:path) never fails {
     for (int64:i in 0i64...path.len) {
         uint8:c = path.ptr[i];
         if (c == 36u8) { drop text_byte(t, 36u8); }
-        if (c == 35u8 || c == 32u8) { drop text_byte(t, 92u8); }
-        if (c == 32u8) {
+        if (c == 32u8 || c == 9u8 || c == 35u8 || c == 58u8) {
+            drop text_byte(t, 92u8);
             int64:k = i;
             while (k > 0i64 && path.ptr[k - 1i64] == 92u8) decreases k {
                 drop text_byte(t, 92u8);

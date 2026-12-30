@@ -197,7 +197,7 @@ func:shown_name = string(Session->:s, Demangler->:names, string:text) never fail
 // begin with the name of a file.
 func:tells_symbol = bool(int64:code) pure never fails {
     if (code >= SYM_DUPLICATE && code <= SYM_VERSION_NAME) { pass true; }
-    pass code == SCR_VER_TWICE || code == ARC_DUP_MEMBER;
+    pass code == SYM_MISSING_VERSION || code == SCR_VER_TWICE || code == ARC_DUP_MEMBER;
 };
 
 func:shown_message = string(Session->:s, Demangler->:p, Diag:d) never fails {

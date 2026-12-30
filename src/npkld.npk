@@ -318,6 +318,7 @@ func:load_inputs = bool(Session->:s) never fails {
     if (!(raw load_asked_libs(s))) { pass false; }
     if (s.code_at < 0i64) { s.code_at = s.opts.inputs.count; } // what only the command line needs from an archive
     if (s.found.made_at == s.opts.inputs.count && !(raw load_made_objects(s))) { pass false; }
+    drop bind_default_versions(s, false);
     drop settle_mode(s);
     pass s.error_count == 0i64;
 };
@@ -379,6 +380,7 @@ func:link = bool(Session->:s) never fails {
     if (relocatable) { pass raw join_objects(s); }
     drop fold_sections(s);
     drop finalize_as_needed(s);
+    drop bind_default_versions(s, true);
     drop check_shared_libraries(s);
     drop add_made_sections(s);
     drop match_made_sections(s);

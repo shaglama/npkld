@@ -24,7 +24,9 @@ pub func:note_read = NIL(Session->:s, string:path) never fails {
 };
 
 func:is_readable = bool(Session->:s, string:path) never fails {
-    pass raw path_readable(raw rooted(s, path));
+    // A readable directory can have the name of a library. Keep searching.
+    string:file = raw rooted(s, path);
+    pass (raw path_readable(file)) && raw path_is_file(file);
 };
 
 // Read all of a file. False if that's impossible.
@@ -204,7 +206,10 @@ pub func:resolve_script_file = string(Session->:s, string:script_path, string:ta
         pass "";
     }
     if (raw str_starts(target, "/")) {
-        if (s.opts.sysroot.len > 0i64 && raw str_starts(script_path, s.opts.sysroot)) {
+        // Match a whole directory component. /sdk2 isn't under /sdk.
+        int64:n = s.opts.sysroot.len;
+        if (n > 0i64 && script_path.len > n && (raw str_starts(script_path, s.opts.sysroot)) &&
+            (s.opts.sysroot.ptr[n - 1i64] == 47u8 || script_path.ptr[n] == 47u8)) {
             string:under = string_concat(s.opts.sysroot, target);
             if (raw is_readable(s, under)) { pass under; }
         }

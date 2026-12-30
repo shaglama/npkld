@@ -290,6 +290,7 @@ func:failsafe = int32(Error:e) {
         (nfs.EFsIndex)           { exit 92i32; },
         (nfs.EFsRecord)          { exit 92i32; },
         (BadPath)                { exit 92i32; },
+        (nproc.EProcArgs, nproc.EProcSpawn, nproc.EProcWait, nproc.EProcDeadline, DeadlineExceeded) { exit 92i32; },
         (RequiresViolated)       { exit 93i32; },
         (EnsuresViolated)        { exit 93i32; },
         (IntOverflow)            { exit 93i32; },

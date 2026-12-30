@@ -869,6 +869,30 @@ def where_libraries_are_found(t):
 
 
 @case
+def script_under_sysroot(t):
+    """Only a script inside the sysroot redirects an absolute input to that tree."""
+    host = t.obj("a.s", RET + ".globl x\n.set x, 1\n")
+    target = t.obj("b.s", RET + ".globl x\n.set x, 2\n")
+    path = t.dir / host
+    t.file(f"sdk{path}", (t.dir / target).read_bytes())
+    for folder, value in (("sdk", 2), ("sdk2", 1)):
+        script = t.file(f"{folder}/in.ld", f"INPUT({path})\n")
+        for suffix in ("", "/"):
+            elf = t.elf(t.ld("p", f"--sysroot={t.dir}/sdk{suffix}", str(t.dir / script)))
+            expect(elf.sym("x")["value"], value, f"script in {folder}, suffix {suffix!r}")
+
+
+@case(differs={"lld": "stops at a directory named like the library"})
+def directory_named_like_a_library(t):
+    """A directory named libx.so doesn't hide a library later in the search path."""
+    (t.dir / "one/libx.so").mkdir(parents=True)
+    (t.dir / "two").mkdir()
+    t.ar("two/libx.a", t.obj("x.s", ".globl x\n.set x, 42\n"))
+    a = t.obj("a.s", RET + ".quad x\n")
+    expect(t.elf(t.ld("p", a, "-Lone", "-Ltwo", "-lx")).sym("x")["value"], 42)
+
+
+@case
 def any_file_as_data(t):
     """-b binary: the bytes of a file, with symbols for their start, their end and their number."""
     text = t.file("sub/some-file.v1", "hello\n")
@@ -1045,6 +1069,21 @@ def files_read_become_a_rule_for_make(t):
     os.utime(t.dir / odd, (2**33, 2**33))
     expect_in("again", t.must(["make", "-r", "p"]).out, "an input has changed")
     t.refused(t.ld_try("-o", "p", *args, "--dependency-file=/no/such/place"), "NPKLD-OUT-001")
+
+
+@case(differs={"bfd": "doesn't escape colons or tabs in dependency files",
+               "lld": "doesn't escape colons or tabs in dependency files"})
+def make_special_characters(t):
+    """A colon or tab in a file name doesn't turn one Make dependency into several."""
+    obj = t.obj("a.s", RET)
+    t.file("Makefile", "p\\:out: ; @echo again\ninclude p.d\n")
+    for name in ("a:b.o", "a\tb.o", "a\\:b.o", "a\\#b.o", "a\\\tb.o"):
+        t.file(name, (t.dir / obj).read_bytes())
+        t.ld("p:out", name, "--dependency-file=p.d")
+        os.utime(t.dir / name, (1, 1))
+        expect_in("up to date", t.must(["make", "-r", "p:out"]).out, repr(name))
+        os.utime(t.dir / "p:out", (0, 0))
+        expect_in("again", t.must(["make", "-r", "p:out"]).out, repr(name))
 
 
 # --- the output file ---------------------------------------------------------

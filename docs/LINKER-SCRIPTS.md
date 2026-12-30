@@ -155,7 +155,7 @@ A relative name is looked up in several places, one after the other:
 | `INPUT`, `GROUP`, `STARTUP` | beside the script, the current directory, the `-L` directories |
 | `INCLUDE`, patterns | the current directory, the `-L` directories, beside the script |
 
-An absolute name in a script under the `--sysroot` is one of the sysroot, and so is a name that begins with `=` or `$SYSROOT`.
+For a script inside `--sysroot=DIR`, npkld tries an absolute input path under `DIR` first, then at its original location. For example, `INPUT(/lib/start.o)` in `/sdk/app.ld` with `--sysroot=/sdk` tries `/sdk/lib/start.o` first. A script in `/sdk2` uses `/lib/start.o` directly. An input beginning with `=` or `$SYSROOT` explicitly selects the sysroot from any script.
 
 ## Output sections
 

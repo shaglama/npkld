@@ -229,7 +229,7 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 - Names of Rust, in both of their forms, also look as with GNU ld, except that what a compiler adds to a symbol is shown as for C++: `core::fmt::write [clone .llvm.123]`. Constants have the digits that they have in Rust, where GNU ld leaves out the first one of numbers above 64 bits.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't. The table of `--cref` looks like GNU ld's, but leaves out names that only libraries have, and doesn't tell versions apart.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
-- `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.
+- `--dependency-file` lists the members of thin archives, which the others leave out. It quotes spaces, tabs, colons, `$` and `#` for Make. The pinned GNU ld and ld.lld both leave colons and tabs unescaped.
 - `-y` also names definitions in archives that weren't used.
 - `--warn-backrefs-exclude` also takes the path of the archive alone, as in `*/libc.a`. For ld.lld the pattern has to fit the member behind it too, as in `*/libc.a(*)`.
 - An object that asks for an executable stack gives a warning (`NPKLD-LAY-020`), which GNU ld gives unless its distribution turned it off.

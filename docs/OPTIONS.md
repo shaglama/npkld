@@ -96,7 +96,7 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `-l NAME`, `--library=NAME` | Search for `libNAME.so` and `libNAME.a`. `-l:FILE` searches for just this file name. |
 | `-L DIR`, `--library-path=DIR` | Repeatable. Search here, before the usual directories. A leading `=` or `$SYSROOT` stands for the `--sysroot`. The position among the inputs doesn't matter. |
 | `-Y DIR` | Repeatable. The same, but these are searched behind all of `-L`. Several are separated by a `:`. |
-| `--sysroot=DIR` | Where the usual directories, and absolute names in linker scripts from there, are looked up. |
+| `--sysroot=DIR` | Prefix the standard library directories with `DIR`. For a script inside `DIR`, look up absolute inputs there first. A script in a sibling directory such as `/sdk2` is outside `--sysroot=/sdk`. |
 | `-nostdlib` | Search only the directories given with `-L` and `-Y`. |
 | `-T FILE`, `--script=FILE` | Repeatable. Lay out the output as this [linker script](LINKER-SCRIPTS.md) says. The file may be in a `-L` directory. Several scripts count as one. |
 | `-dT FILE`, `--default-script=FILE` | The same, but only if no `-T` replaces the layout. What a script [adds with `INSERT`](LINKER-SCRIPTS.md#adding-to-the-usual-layout) goes into this one. |
@@ -418,7 +418,7 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `--demangle[=HOW]` | Show the names of C++ and Rust in messages and in the map as the source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
-| `--dependency-file=FILE` | Write a Make rule for the output and its inputs, including linker scripts. Response files expand into arguments before dependency tracking begins. |
+| `--dependency-file=FILE` | Write a Make rule for the output and its inputs, including linker scripts. Escape spaces, tabs, colons, `#` and `$` in paths. Response files expand into arguments before dependency tracking begins. |
 | `--reproduce=FILE` | Save the expanded arguments and link inputs in a tar archive, even if the link fails. Follow `version.txt` inside it to replay the link. |
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
 | `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `md5` (16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. With `uuid` it's a random number (16 bytes), so that each link gives another output. `none` takes the option back. |

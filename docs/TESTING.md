@@ -72,7 +72,7 @@ The numbers `AT-01` to `AT-32` are those of [the plan](../roadmap/plan/05-MASTER
 | `relocations` | One program in C, C++ and assembly, which GCC and Clang compile in 25 ways: code models, forms of thread-local code, debug information, sanitizers. It becomes 79 programs and libraries, some with equal functions folded, each prints what it should, and `tests/relocations/checker.py` follows every relocation of every input: the field, the GOT slot or the changed instruction has to lead to what the input names. Then it has to find almost 4,000 fields that were changed on purpose. |
 | `unpack` | Compressed sections with random contents, and damaged ones. npkld must read what other programs have packed, and they must read what npkld packs. |
 | `versions` | 500 random version scripts whose names and patterns get in each other's way. The library has to export the same as from GNU ld. |
-| `demangle` | What 848 symbols of C++ and Rust stand for, and 20,000 made-up ones of Rust, and that 50,000 damaged ones do no harm. |
+| `demangle` | What 854 symbols of C++ and Rust stand for, and 20,000 made-up ones of Rust, and that 50,000 damaged ones do no harm. |
 | `seed`, `nikos` | The rules about ranges, alignment and hashes in `src/contracts`, tried out and proved, and the constants there, compared with those of `elf.h`. |
 | `thin` | The smallest programs there are. |
 | `stage1` | Options, archives, scripts, damaged headers. |

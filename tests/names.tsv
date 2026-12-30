@@ -17,8 +17,8 @@ _RINvC1a1fDINtC1a1TmEp1Ahp1BmEL_E	a::f::<dyn a::T<u32, A = u8, B = u32>>
 _RINvC1a1fDINtC1a1TmEp1AhpzEL_E	_RINvC1a1fDINtC1a1TmEp1AhpzEL_E
 _RINvC1a1fDNtC1a1TEL_E	a::f::<dyn a::T>
 _RINvC1a1fDNtC1a1TE_E	_RINvC1a1fDNtC1a1TE_E
-_RINvC1a1fDNtC1a1Tp1NKj7_p1AhEL_E	a::f::<dyn a::T<N = 7, A = u8>>
 _RINvC1a1fDNtC1a1TNtC1a1UEL_E	a::f::<dyn a::T + a::U>
+_RINvC1a1fDNtC1a1Tp1NKj7_p1AhEL_E	a::f::<dyn a::T<N = 7, A = u8>>
 _RINvC1a1fDNtC1a1Tp4ItemhEL_E	a::f::<dyn a::T<Item = u8>>
 _RINvC1a1fE	a::f::<>
 _RINvC1a1fFEuFhEmE	a::f::<fn(), fn(u8) -> u32>
@@ -89,8 +89,14 @@ _RNvC1au10999999999a	_RNvC1au10999999999a
 _RNvC1au30____7hkackfecea1cbdathfdh9hlq6y	a::საჭმელად_გემრიელი_სადილი
 _RNvC1au3id-	_RNvC1au3id-
 _RNvC1au3ida	a::ñ
+_RNvC1au4_0y0c	a::
+_RNvC1au4hb9b	a::퟿
+_RNvC1au4ib9b	_RNvC1au4ib9b
 _RNvC1au4ida	_RNvC1au4ida
+_RNvC1au4zy0c	_RNvC1au4zy0c
 _RNvC1au5bc3j7	_RNvC1au5bc3j7
+_RNvC1au5dn32g	a::􏿿
+_RNvC1au5en32g	_RNvC1au5en32g
 _RNvC6_123foo3bar	123foo::bar
 _RNvCs1234_7mycrate3foo	mycrate::foo
 _RNvCs1234_7mycrateu8gdel_5qa	mycrate::gödel

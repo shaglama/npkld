@@ -19,7 +19,11 @@ SPECIAL = {9: "\\t", 10: "\\n", 13: "\\r", 39: "\\'", 92: "\\\\"}
 # --- making something
 
 def identifier(rnd):
-    return rnd.choice([0, 0, 0, 1, 2, 12, 63, 64, 5000, 1 << 50]), rnd.choice(NAMES)
+    name = rnd.choice(NAMES)
+    if rnd.random() < .1: # letters from anywhere in Unicode
+        name = "".join(chr(rnd.choice([rnd.randrange(97, 123), rnd.randrange(0xa1, 0x250), rnd.randrange(0x4e00, 0xa000),
+                                       rnd.randrange(0xe000, 0x110000)])) for _ in range(rnd.randrange(1, 14)))
+    return rnd.choice([0, 0, 0, 1, 2, 12, 63, 64, 5000, 1 << 50]), name
 
 
 def path(rnd, depth, bound):

@@ -54,7 +54,7 @@ To see which linker ran, add `-Wl,--version` to the compiler's command line.
 - **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels and their modules, firmware, and the script that GNU ld has built in.
 - **Protection**: no memory is both writable and executable, tables of the loader are read-only after the start, and the stack isn't executable, unless you ask for it.
 - **Diagnostics** with a code, a place and all references to an undefined symbol, [as text or as JSON](docs/DIAGNOSTICS.md).
-- **The same bytes** from the same inputs, always.
+- **The same bytes** from the same inputs, unless you ask for a random build ID.
 
 What is missing, above all: link-time optimization, identical code folding, and other processors than x86-64.
 

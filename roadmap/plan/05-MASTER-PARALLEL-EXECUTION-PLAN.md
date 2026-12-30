@@ -52,7 +52,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-30` | `Stage 4 / Track D` | `src/reloc/tls_rewrite.npk` | `PORT-08, PORT-09 -> NONE` | The rewrites of doc 02 §4, each byte of the input checked (`AT-19`) |
 | `WP-31` | `Stage 4 / Track D` | `src/reloc/gotpcrelx.npk`, `src/reloc/split_stack.npk` | `PORT-08, PORT-09 -> NONE` | The changes of doc 02 §2.3 and §2.4 (`AT-20`, `AT-28`) |
 | `WP-32` | `Stage 4 / Track D` | `src/reloc/apply_x64.npk`, `src/reloc/addresses.npk` | `PORT-09, PORT-10, WP-30, WP-31 -> PORT-11` | The 42 accepted types, the refused ones by name, debug sections (`AT-19`, `AT-20`) |
-| `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, SHA-1 or SHA-256 (`AT-21`) |
+| `WP-33` | `Stage 4 / Track E` | `src/emit/build_id.npk`, `src/io/digest.npk` | `PORT-09 -> NONE` | `NT_GNU_BUILD_ID` from BLAKE2b, MD5, SHA-1 or SHA-256, or at random (`AT-21`) |
 | `WP-34` | `Stage 4 / Track E` | `src/emit/map_file.npk`, `src/emit/cross_table.npk`, `src/emit/memory_usage.npk`, `src/emit/dep_file.npk` | `PORT-09, PORT-10 -> NONE` | `-Map`, `--cref`, `--print-memory-usage`, `--dependency-file` (`AT-21`, `AT-28`) |
 | `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_syms.npk`, `src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), relocations that stay (doc 03 §9), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
 | `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 55 planted faults (`AT-22`) |
@@ -86,7 +86,7 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-18` | An exception and `backtrace()` through kept functions, with others dropped; records in long form | The expected names |
 | `AT-19` | Each row of doc 02 §4: the instruction bytes, then value and address of the variable in 8 threads, with alignments of 1, 16 and 64 | The table; the program checks itself |
 | `AT-20` | The absolute types with 8, 16 and 32 bits at both limits and one past each, the relative ones past a limit; all that count from the GOT; each refused and each reserved number; the changed loads and the reasons not to change one | Bytes by hand |
-| `AT-21` | Doc 04 §3, "the same bytes again" | `b2sum`, `sha1sum`, `sha256sum` |
+| `AT-21` | Doc 04 §3, "the same bytes again" | `b2sum`, `md5sum`, `sha1sum`, `sha256sum` |
 | `AT-22` | The audit on 135 outputs of all kinds, on 24 with their inputs, and its 55 planted faults | Doc 04 §2 |
 | `AT-23` | Rung 1's self-link: N1 and N2 are the same bytes, and N1 passes the thin path | Itself |
 | `AT-24` | 5,000 links as doc 04 §3 says | The generator, and `ld.lld` |

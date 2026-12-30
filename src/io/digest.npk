@@ -1,5 +1,6 @@
 // The digests that a build ID can be made of: BLAKE2b (RFC 7693, without a key), SHA-256 and SHA-1
-// (FIPS 180-4). Each takes the bytes in one piece and writes the digest into the slice it is given.
+// (FIPS 180-4), and MD5 (RFC 1321). Each takes the bytes in one piece and writes the digest into the
+// slice it is given.
 
 mod:digest;
 
@@ -286,5 +287,78 @@ pub func:sha1_of = NIL(uint8[]:data, uint8[]:out) never fails {
         tp = tp + 64i64;
     }
     for (int64:i in 0i64...5i64) { drop store_be32(out, i * 4i64, h[i]); }
+    pass NIL;
+};
+
+// ---- MD5 ----
+
+// The integer part of 2^32 * |sin(i + 1)|.
+fixed uint32[64]:MD5_K = [
+    0D76AA478hexu32, 0E8C7B756hexu32, 0242070DBhexu32, 0C1BDCEEEhexu32,
+    0F57C0FAFhexu32, 04787C62Ahexu32, 0A8304613hexu32, 0FD469501hexu32,
+    0698098D8hexu32, 08B44F7AFhexu32, 0FFFF5BB1hexu32, 0895CD7BEhexu32,
+    06B901122hexu32, 0FD987193hexu32, 0A679438Ehexu32, 049B40821hexu32,
+    0F61E2562hexu32, 0C040B340hexu32, 0265E5A51hexu32, 0E9B6C7AAhexu32,
+    0D62F105Dhexu32, 002441453hexu32, 0D8A1E681hexu32, 0E7D3FBC8hexu32,
+    021E1CDE6hexu32, 0C33707D6hexu32, 0F4D50D87hexu32, 0455A14EDhexu32,
+    0A9E3E905hexu32, 0FCEFA3F8hexu32, 0676F02D9hexu32, 08D2A4C8Ahexu32,
+    0FFFA3942hexu32, 08771F681hexu32, 06D9D6122hexu32, 0FDE5380Chexu32,
+    0A4BEEA44hexu32, 04BDECFA9hexu32, 0F6BB4B60hexu32, 0BEBFBC70hexu32,
+    0289B7EC6hexu32, 0EAA127FAhexu32, 0D4EF3085hexu32, 004881D05hexu32,
+    0D9D4D039hexu32, 0E6DB99E5hexu32, 01FA27CF8hexu32, 0C4AC5665hexu32,
+    0F4292244hexu32, 0432AFF97hexu32, 0AB9423A7hexu32, 0FC93A039hexu32,
+    0655B59C3hexu32, 08F0CCC92hexu32, 0FFEFF47Dhexu32, 085845DD1hexu32,
+    06FA87E4Fhexu32, 0FE2CE6E0hexu32, 0A3014314hexu32, 04E0811A1hexu32,
+    0F7537E82hexu32, 0BD3AF235hexu32, 02AD7D2BBhexu32, 0EB86D391hexu32
+];
+
+// By how much each of the four steps of a round turns its sum.
+fixed uint8[16]:MD5_TURNS = [
+    7u8, 12u8, 17u8, 22u8, 5u8, 9u8, 14u8, 20u8, 4u8, 11u8, 16u8, 23u8, 6u8, 10u8, 15u8, 21u8
+];
+
+func:md5_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
+    uint32[16]:w = [];
+    for (int64:i in 0i64...16i64) { w[i] = raw load_u32(blk, off + (i * 4i64)); }
+    uint32:a = h[0i64]; uint32:b = h[1i64]; uint32:c = h[2i64]; uint32:d = h[3i64];
+    // Four rounds, which differ in how they mix b, c and d, and in the order of the words.
+    for (int64:i in 0i64...64i64) {
+        int64:round = i / 16i64;
+        uint32:f = 0u32;
+        int64:word = i;
+        pick (round) {
+            (0i64) { f = d ^ (b & (c ^ d)); },
+            (1i64) { f = c ^ (d & (b ^ c)); word = (i * 5i64) + 1i64; },
+            (2i64) { f = b ^ c ^ d; word = (i * 3i64) + 5i64; },
+            (*)    { f = c ^ (b | (~d)); word = i * 7i64; }
+        }
+        uint32:sum = a +% f +% MD5_K[i] +% w[word % 16i64];
+        a = d; d = c; c = b;
+        b = b +% (raw rotl32(sum, MD5_TURNS[(round * 4i64) + (i % 4i64)] => uint32));
+    }
+    h[0i64] = h[0i64] +% a; h[1i64] = h[1i64] +% b;
+    h[2i64] = h[2i64] +% c; h[3i64] = h[3i64] +% d;
+    pass NIL;
+};
+
+// MD5 of `data`: 16 bytes. It is of no use against somebody who wants two files to have the same.
+pub func:md5_of = NIL(uint8[]:data, uint8[]:out) never fails {
+    uint32[4]:h = [067452301hexu32, 0EFCDAB89hexu32, 098BADCFEhexu32, 010325476hexu32];
+    int64:full = (data.len / 64i64) * 64i64;
+    int64:pos = 0i64;
+    while (pos < full) decreases full - pos {
+        drop md5_block(h[0i64...4i64], data, pos);
+        pos = pos + 64i64;
+    }
+    uint8[128]:tail = [];
+    int64:tail_len = raw pad_tail(data, full, tail[0i64...128i64]);
+    // Here the length is little-endian.
+    drop store_u64(tail[0i64...128i64], tail_len - 8i64, (data.len =>! uint64) * 8u64);
+    int64:tp = 0i64;
+    while (tp < tail_len) decreases tail_len - tp {
+        drop md5_block(h[0i64...4i64], tail[0i64...128i64], tp);
+        tp = tp + 64i64;
+    }
+    for (int64:i in 0i64...4i64) { drop store_u32(out, i * 4i64, h[i]); }
     pass NIL;
 };

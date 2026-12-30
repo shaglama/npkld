@@ -410,7 +410,7 @@ def build_ids(t):
     a, b = t.obj("a.s", RET), t.obj("b.s", RET + " nop\n")
     note = lambda obj, *args: t.elf(t.ld("p", obj, *args)).content(".note.gnu.build-id")[16:]
     own = [("--build-id", 16), ("--build-id=fast", 16), ("--build-id=sha256", 32)] if t.linker == "npkld" else [("--build-id", None)]
-    for how, size in [("--build-id=sha1", 20), ("--build-id=0x1234abcd", 4), *own]:
+    for how, size in [("--build-id=md5", 16), ("--build-id=sha1", 20), ("--build-id=0x1234abcd", 4), *own]:
         first = note(a, how)
         if size:
             expect(len(first), size, f"size with {how}")
@@ -419,6 +419,8 @@ def build_ids(t):
     if t.linker != "lld":
         expect(note(a, "--build-id=0x12-34:ab")[:3], b"\x12\x34\xab", "given number")
     expect(".note.gnu.build-id" in t.elf(t.ld("p", a, "--build-id=sha1", "--build-id=none")).section_names(), False, "--build-id=none")
+    first, second = note(a, "--build-id=uuid"), note(a, "--build-id=uuid")
+    expect((len(first), len(second), first == second), (16, 16, False), "sizes of two random numbers, and whether they're the same")
 
 
 @case

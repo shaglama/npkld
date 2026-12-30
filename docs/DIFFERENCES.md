@@ -44,7 +44,7 @@ The others have these, and npkld refuses to do without them silently:
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--icf`, `--gdb-index`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| `--icf`, `--gdb-index`, `--retain-symbols-file` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |
 
 Other machines than x86-64 and other systems than Linux aren't supported.

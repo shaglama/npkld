@@ -25,6 +25,7 @@ func:id_len = int64(Session->:s) never fails {
     pick (s.opts.build_id) {
         (BuildIdKind.BuildIdNone)   { pass 0i64; },
         (BuildIdKind.BuildIdFast)   { pass 16i64; },
+        (BuildIdKind.BuildIdMd5)    { pass 16i64; },
         (BuildIdKind.BuildIdSha1)   { pass 20i64; },
         (BuildIdKind.BuildIdSha256) { pass 32i64; },
         (BuildIdKind.BuildIdHex)    { pass s.opts.build_id_hex.len / 2i64; }
@@ -55,6 +56,7 @@ pub func:emit_and_patch_build_id = NIL(Session->:s, uint8[]:img) never fails {
     pick (s.opts.build_id) {
         (BuildIdKind.BuildIdNone)   { },
         (BuildIdKind.BuildIdFast)   { drop blake2b_128(img, made); },
+        (BuildIdKind.BuildIdMd5)    { drop md5_of(img, made); },
         (BuildIdKind.BuildIdSha1)   { drop sha1_of(img, made); },
         (BuildIdKind.BuildIdSha256) { drop sha256_of(img, made); },
         (BuildIdKind.BuildIdHex) {

@@ -160,7 +160,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## Rules the code keeps
 
-- **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs.
+- **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs. Only `--build-id=uuid` asks for a random number.
 - **One thread.** What this costs and why it is still fast is explained in [PERFORMANCE.md](PERFORMANCE.md).
 - **No library but Nitpick's own.** npkld is a static program without libc and talks to the kernel itself.
 - **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. All other code uses slices and lists, whose accesses the language checks.
@@ -311,7 +311,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/bit_sink.npk` | writing bits and Huffman codes, for both |
 | `src/io/deflate.npk` | packing as zlib |
 | `src/io/zstd_pack.npk` | packing as Zstandard |
-| `src/io/digest.npk` | BLAKE2b, SHA-256, SHA-1 |
+| `src/io/digest.npk` | BLAKE2b, SHA-256, SHA-1, MD5 |
 
 ## How to add something
 

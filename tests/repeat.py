@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AT-21: Reproducibility, --build-id=fast/sha1/sha256/0xHEX, and -Map verification (doc 04 §3)."""
+"""AT-21: Reproducibility, --build-id=fast/md5/sha1/sha256/0xHEX/uuid, and -Map verification (doc 04 §3)."""
 
 import os
 import pathlib
@@ -25,25 +25,31 @@ def run_cmd(cmd, **kw):
 
 
 # The size of the ID and the command that works out the same one.
-DIGESTS = {"fast": (16, ["b2sum", "-l", "128"]), "sha1": (20, ["sha1sum"]), "sha256": (32, ["sha256sum"])}
+DIGESTS = {"fast": (16, ["b2sum", "-l", "128"]), "md5": (16, ["md5sum"]), "sha1": (20, ["sha1sum"]),
+           "sha256": (32, ["sha256sum"])}
 
 
-def verify_build_id(path: pathlib.Path, kind: str, expected_hex=None):
+def without_build_id(path: pathlib.Path) -> tuple:
+    """The ID in this file, the file with zeros in its place, and the size of the note."""
     data = bytearray(path.read_bytes())
-    ef = elf_audit.ElfFile(bytes(data), str(path))
-    sh = ef.section_by_name(".note.gnu.build-id")
+    sh = elf_audit.ElfFile(bytes(data), str(path)).section_by_name(".note.gnu.build-id")
     assert sh is not None, f"missing .note.gnu.build-id in {path}"
     off = sh["sh_offset"]
     namesz, descsz, ntype = struct.unpack_from("<III", data, off)
     assert namesz == 4 and ntype == 3 and data[off + 12:off + 16] == b"GNU\x00"
     got = bytes(data[off + 16:off + 16 + descsz]).hex()
+    data[off + 16:off + 16 + descsz] = bytes(descsz)
+    return got, bytes(data), sh["sh_size"]
+
+
+def verify_build_id(path: pathlib.Path, kind: str, expected_hex=None):
+    got, data, note = without_build_id(path)
     if kind == "hex":
         assert got == expected_hex.lower(), f"--build-id=0x{expected_hex} gave {got}"
         return
     size, command = DIGESTS[kind]
-    assert descsz == size and sh["sh_size"] == 16 + size, f"--build-id={kind} has {descsz} bytes"
-    data[off + 16:off + 16 + size] = bytes(size)
-    want = subprocess.run(command, input=bytes(data), capture_output=True, check=True).stdout.split()[0].decode()
+    assert len(got) == 2 * size and note == 16 + size, f"--build-id={kind} has {len(got) // 2} bytes"
+    want = subprocess.run(command, input=data, capture_output=True, check=True).stdout.split()[0].decode()
     assert got == want, f"--build-id={kind} gave {got}, {command[0]} {want}"
 
 
@@ -77,6 +83,7 @@ int main(void) {
 
         for bid_flag, bid_kind, hex_val in [
             ("--build-id=fast", "fast", None),
+            ("--build-id=md5", "md5", None),
             ("--build-id=sha1", "sha1", None),
             ("--build-id=sha256", "sha256", None),
             ("--build-id=0xdeadbeef01234567", "hex", "deadbeef01234567"),
@@ -121,11 +128,20 @@ int main(void) {
             mtxt = map_a.read_text()
             assert "prog.o:(.text)" in mtxt and "main" in mtxt and "UNDEF weak_absent_sym" in mtxt
 
-        # Verify --build-id=uuid is refused (cannot be repeated)
-        r_uuid = run_cmd([NPKLD, "--build-id=uuid", "-o", str(dir_a / "bad"), str(dir_a / "prog.o")])
-        assert r_uuid.returncode == 2 and "NPKLD-CLI-" in r_uuid.stderr
+        # --build-id=uuid is another number each time, and all else stays the same.
+        ids, rest = set(), set()
+        for n in range(3):
+            out = dir_a / f"out_uuid{n}"
+            r = run_cmd([NPKLD, "--build-id=uuid", "-e", "main", "-r", "-o", str(out), str(dir_a / "prog.o")])
+            assert r.returncode == 0, f"--build-id=uuid: {r.stderr}"
+            got, data, _ = without_build_id(out)
+            assert len(got) == 32, f"--build-id=uuid has {len(got) // 2} bytes"
+            ids.add(got)
+            rest.add(data)
+        assert (len(ids), len(rest)) == (3, 1), f"--build-id=uuid: {len(ids)} IDs and {len(rest)} files without them from 3 links"
 
-    print("AT-21 pass: bit-identical across dirs/env/renamed inputs; build-id as b2sum/sha1sum/sha256sum give it & -Map verified; uuid refused")
+    print("AT-21 pass: bit-identical across dirs/env/renamed inputs; build-id as b2sum/md5sum/sha1sum/sha256sum give it, "
+          "random with uuid; -Map verified")
 
 
 if __name__ == "__main__":

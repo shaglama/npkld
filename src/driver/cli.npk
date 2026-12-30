@@ -15,6 +15,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
 use "../io/paths.npk".*;
 use "../io/text_buf.npk".*;
 
@@ -226,15 +227,31 @@ func:apply_sort_section = Applied(Session->:s, string:v) never fails {
     pass raw refuse(s, CLI_OPTION, string_concat("--sort-section=", v));
 };
 
+// An ID that has nothing to do with the output. Nothing else that npkld writes is random.
+func:take_random_id = Applied(Session->:s) never fails {
+    uint8[16]:bytes = [];
+    if (!(raw bytes_random(bytes[0i64...16i64]))) {
+        pass raw refuse(s, CLI_USAGE, "--build-id=uuid: the system has no random numbers");
+    }
+    string:digits = "";
+    for (int64:i in 0i64...16i64) {
+        int64:high = (bytes[i] >> 4u8) => int64;
+        int64:low = (bytes[i] & 15u8) => int64;
+        digits = string_concat(digits, raw str_slice_safe("0123456789abcdef", high, high + 1i64));
+        digits = string_concat(digits, raw str_slice_safe("0123456789abcdef", low, low + 1i64));
+    }
+    s.opts.build_id = BuildIdKind.BuildIdHex;
+    s.opts.build_id_hex = move(digits);
+    pass Applied.Yes;
+};
+
 func:apply_build_id = Applied(Session->:s, string:v) never fails {
     if (raw str_eq(v, "none")) { s.opts.build_id = BuildIdKind.BuildIdNone; pass Applied.Yes; }
     if (raw str_eq(v, "fast")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
     if (raw str_eq(v, "sha1")) { s.opts.build_id = BuildIdKind.BuildIdSha1; pass Applied.Yes; }
     if (raw str_eq(v, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdSha256; pass Applied.Yes; }
-    if (raw str_eq(v, "uuid")) {
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, "--build-id=uuid: the same inputs must give the same output");
-    }
-    if (raw str_eq(v, "md5")) { pass raw refuse(s, CLI_UNSUPPORTED_OPT, "--build-id=md5"); }
+    if (raw str_eq(v, "md5")) { s.opts.build_id = BuildIdKind.BuildIdMd5; pass Applied.Yes; }
+    if (raw str_eq(v, "uuid")) { pass raw take_random_id(s); }
     if (!(raw str_starts(v, "0x"))) { pass raw refuse(s, CLI_OPTION, string_concat("--build-id=", v)); }
     // Pairs of digits, which '-' and ':' may separate.
     string:digits = "";

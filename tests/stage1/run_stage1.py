@@ -217,7 +217,7 @@ def test_at03(td: Path):
         ],
         "NPKLD-CLI-003": [
             ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["--oformat=srec", "a.o"],
-            ["--pack-dyn-relocs=android", "a.o"], ["--build-id=uuid", "a.o"],
+            ["--pack-dyn-relocs=android", "a.o"], ["--compress-debug-sections=zlib-gnu", "a.o"],
         ],
         "NPKLD-CLI-006": [[], ["-static"]],
         "NPKLD-CLI-007": [["-shared", "-pie", "a.o"], ["-r", "-shared", "a.o"], ["-F", "libx.so", "a.o"]],

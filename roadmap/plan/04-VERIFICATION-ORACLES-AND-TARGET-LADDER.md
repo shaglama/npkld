@@ -69,7 +69,7 @@ Every tenth input is also joined with `-r`, by the same rules. If that gives an 
 - GDB stops at a stated line and prints a stated variable.
 - `dlopen` of libraries with each TLS model that a library can have.
 
-**The same bytes again** (`tests/repeat.py`, `AT-21`). The same link in two directories, with another environment, and with the inputs copied to other names, gives the same file. The build ID is the one that `b2sum`, `sha1sum` or `sha256sum` work out from the file.
+**The same bytes again** (`tests/repeat.py`, `AT-21`). The same link in two directories, with another environment, and with the inputs copied to other names, gives the same file. The build ID is the one that `b2sum`, `md5sum`, `sha1sum` or `sha256sum` work out from the file, and with `uuid` another one each time.
 
 **Proofs** (`AT-01`, `AT-02`). The range tests, `align_up`, the offsets of thread-local variables and the hash step are Nitpick functions whose `requires` states their domain. A seed program tries them at both ends of it. NIKOS shows that nothing in them can overflow, divide by zero or shift too far.
 

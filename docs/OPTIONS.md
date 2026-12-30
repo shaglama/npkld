@@ -325,7 +325,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
 | `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
-| `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. `none` takes the option back. |
+| `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `md5` (16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. With `uuid` it's a random number (16 bytes), so that each link gives another output. `none` takes the option back. |
 | `--package-metadata[=JSON]` | Add a `.note.package` with this text, which tells where a core dump's program came from. `%XX` stands for a byte. |
 | `-v`, `-V`, `--verbose` | Print the version, and stop if there are no inputs. |
 | `--version` | Print the version and stop. |
@@ -421,4 +421,4 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. |
 | `-EB` | Make a big-endian file. |
 
-`--build-id=uuid`, `--build-id=md5`, `--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: the same inputs always give the same output, MD5 has no use here, only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.
+`--pack-dyn-relocs=android`, `--pack-dyn-relocs=android+relr` and `--compress-debug-sections=zlib-gnu` are refused as well: only Android's loader reads its own format, and compressed sections called `.zdebug_*` are from before there was a standard for them. npkld still reads those.

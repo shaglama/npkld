@@ -80,7 +80,9 @@ func:put_global = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, Symbol:g) n
     if (g.def == DefKind.CommonDef) {
         e.shndx = g.def_shndx;
         e.value = g.def_align;
-        if (s.opts.common_type != STT_NOTYPE) { e.info = raw elf64_st_info(raw elf64_st_bind(e.info), s.opts.common_type); }
+        if (s.opts.common_type != STT_NOTYPE && g.def_type != STT_TLS) {
+            e.info = raw elf64_st_info(raw elf64_st_bind(e.info), s.opts.common_type);
+        }
     }
     drop put_symbol(s, o, names, raw full_name(s, @g), e, g.visibility);
     pass NIL;

@@ -165,6 +165,7 @@ The details begin with the number of the line.
 | `NPKLD-SYM-010` | Error | undefined symbol of a shared library | A library among the inputs needs something that neither the program nor any other input has. `--allow-shlib-undefined` turns the check off. |
 | `NPKLD-SYM-011` | Error | a version script names a symbol that isn't defined | `--no-undefined-version`. |
 | `NPKLD-SYM-012` | Warning | an option names a symbol that isn't defined | `--keep-unique`, or a line in the file of `--symbol-ordering-file` or `--call-graph-ordering-file`. `--no-warn-symbol-ordering` turns it off for the files. |
+| `NPKLD-SYM-013` | Warning | conflicting common symbol | `--warn-common` found two common definitions or a common and a strong definition. Check that the declarations agree. In C, put one definition in a source file and an `extern` declaration in the header. |
 
 ### Relocations
 

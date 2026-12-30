@@ -275,6 +275,22 @@ func:note_duplicate = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     pass NIL;
 };
 
+// --warn-common reports both inputs, before merging or replacing the old definition.
+func:note_common = NIL(Session->:s, Symbol->:g, DefKind:kind, InputSym:isym, FileId:fid) never fails {
+    string:what = "multiple common definitions";
+    if (g.def == DefKind.CommonDef && kind == DefKind.CommonDef) {
+        if (g.def_size < isym.size) { what = "larger common replaces smaller common"; }
+        if (g.def_size > isym.size) { what = "smaller common loses to larger common"; }
+    }
+    else if (g.def == DefKind.CommonDef && kind == DefKind.StrongDef) { what = "definition overrides common"; }
+    else if (g.def == DefKind.StrongDef && kind == DefKind.CommonDef) { what = "common overridden by definition"; }
+    else { pass NIL; }
+    DiagId:id = raw diag_record(s, SYM_COMMON, what, raw definition_place(s, fid, isym.sec, isym.value, isym.name));
+    drop diag_add_related(s, id, "previous definition",
+                          raw definition_place(s, g.def_file, g.def_sec, g.def_value, isym.name));
+    pass NIL;
+};
+
 // Whether all that is known of a symbol is its address in another program (--just-symbols).
 pub func:is_borrowed = bool(Session->:s, SymId:sid) never fails {
     int64:from = s.symbols[sid.i - 1i64].def_file.i;
@@ -294,6 +310,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     else if (isym.bind == STB_WEAK) { kind = DefKind.WeakDef; }
     DefOutcome:outcome = raw def_combine(s.symbols[sid.i - 1i64].def, kind);
     Symbol->:g = @s.symbols[sid.i - 1i64];
+    if (s.opts.warn_common) { drop note_common(s, g, kind, isym, fid); }
     bool:no_news = raw is_no_news(g, @isym);
     if (no_news && isym.version.i > 0i64) { g.version = isym.version; }
     if (outcome == DefOutcome.Keep) { pass NIL; }
@@ -380,7 +397,7 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
         if (s.opts.leave_common) {
             Symbol->:left = @s.symbols[i];
             drop forget_definition(left);
-            left.def_type = STT_OBJECT;
+            if (left.def_type != STT_TLS) { left.def_type = STT_OBJECT; }
             left.refs = raw ref_add(left.refs, REF_STRONG_OBJ);
             continue;
         }
@@ -392,6 +409,10 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
         sec.name = is (is_large) : large : small;
         sec.sh_type = SHT_NOBITS;
         sec.sh_flags = SHF_ALLOC | SHF_WRITE | (is (is_large) : SHF_X86_64_LARGE : 0u64);
+        if (g.def_type == STT_TLS) {
+            sec.name = raw intern_str(s, ".tcommon");
+            sec.sh_flags = SHF_ALLOC | SHF_WRITE | SHF_TLS;
+        }
         sec.sh_size = g.def_size;
         sec.sh_addralign = is (raw is_pow2_u64(g.def_align)) : g.def_align : 1u64;
         s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);

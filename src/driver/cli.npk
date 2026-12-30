@@ -77,7 +77,7 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
-         raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
+         raw one_of("no-warn-mismatch rosegment no-rosegment secure-plt", name) ||
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
          raw one_of("strip-discarded discard-sframe Qy", name) ||
          raw one_of("no-use-android-relr-tags no-debug-names no-optimize-bb-jumps", name) ||
@@ -539,6 +539,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "warn-section-align")) { s.opts.warn_moved = true; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-common")) { s.opts.warn_common = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-common")) { s.opts.warn_common = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-archive-duplicates")) { s.opts.warn_dup_archive = false; pass Applied.Yes; }
     if (raw str_eq(name, "fatal-warnings")) { s.opts.fatal_warnings = true; pass Applied.Yes; }

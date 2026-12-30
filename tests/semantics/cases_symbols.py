@@ -674,6 +674,29 @@ def equal_absolute_definitions_agree(t):
 
 
 @case
+def warn_common(t):
+    """--warn-common reports mergers and overrides without changing which definition wins."""
+    a = t.obj("a.s", ".comm counter,4,16\n")
+    b = t.obj("b.s", ".comm counter,16,4\n")
+    c = t.obj("c.s", ".data\n.balign 16\n.globl counter\ncounter: .long 7\n")
+    for first, second in ((a, b), (b, a), (a, a), (a, c), (c, a)):
+        args = ["-r", first, second, "-o", "part.o"]
+        quiet = t.must([t.ld_path, *args])
+        expect(quiet.err, "", "default")
+        before = t.elf("part.o").sym("counter")
+        r = t.must([t.ld_path, "--warn-common", *args])
+        expect_in("common", r.err)
+        expect_in("counter", r.err)
+        expect(t.elf("part.o").sym("counter"), before)
+        if t.npkld:
+            for word in ("NPKLD-SYM-013", "previous definition", first, second):
+                expect_in(word, r.err)
+            for mute in ("--no-warn-common", "-w"):
+                expect(t.must([t.ld_path, "--warn-common", mute, *args]).err, "", mute)
+    t.refused(t.ld_try("-r", a, b, "--warn-common", "--fatal-warnings"), "NPKLD-SYM-013", "counter")
+
+
+@case
 def common_symbols_merge(t):
     """Common symbols of one name become one, with the largest size and alignment."""
     a = t.obj("a.c", "int c[2]; int main(void){ return (int)((unsigned long)c % 64) + c[9]; }", "-fcommon")

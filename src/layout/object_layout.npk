@@ -68,8 +68,7 @@ func:is_homeless = bool(Session->:s, int64:i) never fails {
 };
 
 func:new_homes = Homes(Session->:s) never fails {
-    discard(raw home_of_commons(s, 0u64));            // so that no new names come up
-    discard(raw home_of_commons(s, SHF_X86_64_LARGE));
+    drop name_common_homes(s);
     int64:n = s.input_secs.len;
     Homes:h = Homes{
         list: raw list_init::<Home>(16i64), named: raw nones(s.strings.len),

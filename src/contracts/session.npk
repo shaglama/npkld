@@ -407,6 +407,7 @@ pub struct:Options = {
     bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
     bool:warn_backrefs;         // --warn-backrefs
+    bool:warn_common;           // --warn-common
     List<string>:backrefs_known; // --warn-backrefs-exclude=<pattern>
     bool:warn_dup_archive;      // --warn-archive-duplicates
     bool:fatal_warnings;        // --fatal-warnings
@@ -823,6 +824,7 @@ pub func:options_default = Options() never fails {
         gnu_unique: true,
         disable_new_dtags: false,
         warn_backrefs: false,
+        warn_common: false,
         backrefs_known: raw list_init::<string>(0i64),
         warn_dup_archive: false,
         fatal_warnings: false,

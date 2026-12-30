@@ -139,7 +139,7 @@ These stand outside of all braces:
 | `NOCROSSREFS(section ...)` | It's an error (`NPKLD-SCR-021`) if one of these output sections refers to another one of them, for instance because they are never in memory together. |
 | `NOCROSSREFS_TO(section other ...)` | The same if one of the others refers to the first. |
 | `FORCE_GROUP_ALLOCATION` | Like `--force-group-allocation`: with `-r`, section groups end. |
-| `FORCE_COMMON_ALLOCATION` | Like `-d`: with `-r`, common symbols get their place in `.bss`. |
+| `FORCE_COMMON_ALLOCATION` | Like `-d`, allocate common symbols even in a relocatable link (`-r`). |
 | `INHIBIT_COMMON_ALLOCATION` | Like `--no-define-common`: a library leaves its common symbols to the program. |
 
 `LD_FEATURE` is accepted and does nothing.
@@ -205,7 +205,7 @@ A section without contents is left out, unless the script gives it data or moves
 - `*`, `?`, `[a-z]` and `[!a-z]` are patterns, also in quotes, which let a name have blanks. A backslash makes the next character stand for itself. A lone file name takes all its sections.
 - A file is compared with its path as it is on the command line, and a member of an archive with its own name. So `*boot.o(.text)` finds both `build/boot.o` and a member `boot.o`. A file that a script names has that name too, wherever it was found.
 - `archive.a:member.o` means a member, `archive.a:` all of them, and `:file.o` a file that isn't in an archive. All three parts can have wildcards. `archive.a(.text)` without them stands for all members too, but `*archive.a(.text)` is only for files with such a name.
-- `COMMON` stands for common symbols, and `LARGE_COMMON` for those of the medium code model.
+- `COMMON` selects ordinary common symbols and `LARGE_COMMON` selects large ones. To place thread-local commons declared with the assembler's `.tls_common`, use `.tbss : { *(.tbss .tbss.*) *(.tcommon) }`.
 - `EXCLUDE_FILE(pattern ...)` in front of a section's pattern leaves out these files for that pattern. In front of the file's pattern it counts for all patterns in the brackets. Here `*archive.a` leaves out all members.
 - `INPUT_SECTION_FLAGS(flags)` in front of the file takes only sections with these flags. `INPUT_SECTION_FLAGS(SHF_ALLOC & !SHF_WRITE) *(*)` stands for all that is loaded and can't be written. The flags are `SHF_WRITE`, `SHF_ALLOC`, `SHF_EXECINSTR`, `SHF_MERGE`, `SHF_STRINGS`, `SHF_INFO_LINK`, `SHF_LINK_ORDER`, `SHF_GROUP`, `SHF_TLS`, `SHF_COMPRESSED`, `SHF_EXCLUDE`, `SHF_GNU_RETAIN`, `SHF_X86_64_LARGE`, and numbers.
 - `SORT_BY_NAME`, or `SORT`, `SORT_BY_ALIGNMENT` and `SORT_BY_INIT_PRIORITY` sort what a pattern takes. They may be nested once: the inner one sorts what the outer one leaves equal. If several patterns in the brackets have the same `SORT`, all that they take is sorted together. What has no `SORT`, or `SORT_NONE`, stands behind that.

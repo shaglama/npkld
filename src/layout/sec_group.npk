@@ -104,7 +104,16 @@ pub func:is_common = bool(InputSec->:sec) never fails {
 
 // Where common symbols go.
 pub func:home_of_commons = StrId(Session->:s, uint64:sh_flags) never fails {
+    if ((sh_flags & SHF_TLS) != 0u64) { pass raw intern_str(s, ".tbss"); }
     pass raw intern_str(s, is (raw is_large_data(sh_flags)) : ".lbss" : ".bss");
+};
+
+// Call before sizing any table that uses the name of a common's destination as an index.
+pub func:name_common_homes = NIL(Session->:s) never fails {
+    discard(raw home_of_commons(s, 0u64));
+    discard(raw home_of_commons(s, SHF_X86_64_LARGE));
+    discard(raw home_of_commons(s, SHF_TLS));
+    pass NIL;
 };
 
 // The output section for a section that no script has a place for.

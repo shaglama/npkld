@@ -41,7 +41,7 @@ Numbers may be decimal, or hexadecimal with `0x`.
 | `-shared`, `-Bshareable` | A shared library. It can't be combined with `-pie`. |
 | `-r`, `-i`, `--relocatable`, `-Ur` | One object made of all the inputs, to be linked again later. See [joined objects](#joined-objects). |
 | `--force-group-allocation` | With `-r`: turn section groups into ordinary sections. |
-| `-d`, `-dc`, `-dp` | With `-r`: give common symbols their place in `.bss`. Other outputs do that anyway. |
+| `-d`, `-dc`, `-dp` | Allocate common symbols during a relocatable link (`-r`). Ordinary commons go into `.bss`, large ones into `.lbss` and thread-local ones into `.tbss`. |
 | `-q`, `--emit-relocs` | Keep the relocations in the file, for tools that move a finished program or parts of it. See [kept relocations](#kept-relocations). |
 | `--oformat=FORMAT` | `elf64-x86-64`, the default, or `binary`: the bytes of the image without any headers, up to 1 GiB. See [flat images](LINKER-SCRIPTS.md#flat-images). It counts more than what a linker script says. |
 | `-m EMULATION` | Only `elf_x86_64` is there. |
@@ -383,6 +383,8 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `--no-warn-ifunc-textrel` | The default. |
 | `--warn-archive-duplicates` | Warn if a symbol that an archive member was linked for is also defined by another member. |
 | `--no-warn-archive-duplicates` | The default. |
+| `--warn-common` | Warn when two objects declare the same common symbol or a strong definition overrides one (`NPKLD-SYM-013`). The warning names both files. |
+| `--no-warn-common` | The default. Merge commons silently, taking the largest size and strictest alignment. |
 | `--warn-section-align` | Warn if a section doesn't begin where a linker script puts it, because it has to be aligned (`NPKLD-SCR-023`). |
 | `--check-sections` | The default: it's an error if sections overlap. |
 | `--no-check-sections` | Let a linker script lay sections over each other. |
@@ -476,7 +478,7 @@ Without `--plugin-opt`, the ordinary code of an object counts, and one that has 
 | `-z sectionheader` | The default. |
 | `-z unique-symbol` | Put a number behind the name of each local symbol, as in `helper.0` and `helper.1`, so that no two of them have one name. Tools that change the code of running programs find a function by its name. |
 | `-z nounique-symbol` | The default. |
-| `-z common`, `-z nocommon` | With `-r`: give common symbols the type `STT_COMMON`, or `STT_OBJECT`. Without either, they keep theirs. |
+| `-z common`, `-z nocommon` | With `-r`, give ordinary common symbols the type `STT_COMMON` or `STT_OBJECT`. Thread-local commons always keep `STT_TLS`. |
 | `-z pack-relative-relocs` | Pack relative relocations into `.relr.dyn`, and let the program need glibc 2.36, which is the first that can read it. |
 | `-z nopack-relative-relocs` | The default. |
 | `-z report-relative-reloc` | List the words that have to be moved with the image (`R_X86_64_RELATIVE`): the address, the value, and the symbol and the section that they come from. |
@@ -526,7 +528,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--strip-discarded` | Sections that are left out have no symbols. |
 | `--discard-sframe` | `.sframe` sections are always left out. |
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
-| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
+| `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
 | `-A NAME`, `--architecture=NAME`, `-G SIZE`, `--gpsize=SIZE`, `--qmagic`, `--traditional-format`, `--embedded-relocs`, `--force-exe-suffix`, `--assert=TEXT` | They are for other processors, systems and kinds of files. |
 | `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files`, `--hash-size=N`, `--max-cache-size=N` | They are about the insides of other linkers. |
 | `-z combreloc`, `-z nocombreloc` | `.rela.dyn` is always sorted. |

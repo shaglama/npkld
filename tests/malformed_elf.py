@@ -15,11 +15,12 @@ Every damaged input runs with bounded time and output size:
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
 Two of five are linked with compressed debug sections, one in each format, every third one
-with --emit-relocs, and a quarter with one of the options in RARE. Every tenth one is also joined with -r, by the same rules and in two of
-three cases with compression. The object that comes out must then link or fail as the input
-itself did. Another tenth is linked once more between --start-lib and --end-lib. And with
-another one, a damaged program gives its names to --just-symbols, by the same rules, and with
-one more, a damaged file says in which order the sections of an object stand.
+with --emit-relocs, and a quarter with one of the options in RARE. Every tenth one is also joined with -r, by the same rules
+and in two of three cases with compression. The object that comes out must then link or fail
+as the input itself did. Another tenth is linked once more between --start-lib and --end-lib.
+And with another one, a damaged program gives its names to --just-symbols, by the same rules,
+and with one more, a damaged file says in which order the sections of an object stand. Most
+objects with GCC's own code are linked with a program that stands for GCC and takes them all.
 """
 
 import argparse
@@ -119,6 +120,24 @@ int _start(int n)
   return absent(n + 1);
 }
 """
+# An object with GCC's own code, for link-time optimization. npkld only reads the names in it: name, COMDAT group,
+# kind, visibility, size and number.
+CODE_NAMES = [("_start", "", 0, 0, 0, 200), ("chosen", "", 1, 0, 0, 197), ("unseen", "", 0, 3, 0, 221),
+              ("_Z3addIiET_S0_S0_", "_Z3addIiET_S0_S0_", 1, 0, 0, 227), ("_Z3addIdET_S0_S0_", "_Z3addIdET_S0_S0_", 1, 0, 0, 235),
+              ("common", "", 4, 0, 4, 214), ("other", "", 4, 1, 400, 216), ("needed", "", 2, 0, 0, 240), ("absent", "", 3, 0, 0, 241),
+              ("fun@V1", "", 0, 0, 0, 250), ("fun@@V2", "", 0, 0, 0, 251)]
+CODE_OBJECT = "\n".join(
+    [".file \"code.cpp\"", ".comm __gnu_lto_slim,1,1", ".globl __gnu_lto_slim"]
+    + [f'.section {name},"e",@progbits\n.zero {size}' for name, size in (
+        (".gnu.lto_.lto.1f", 8), (".gnu.lto__start.4.1f", 70), (".gnu.lto_.decls.1f", 200), (".gnu.lto_.opts", 40))]
+    + [f'.section .gnu.lto_.symtab.{part},"e",@progbits\n' + "\n".join(
+        f'.asciz "{name}"\n.asciz "{group}"\n.byte {kind}, {seen}\n.quad {size}\n.long {slot}' for name, group, kind, seen, size, slot in names)
+       for part, names in (("1f", CODE_NAMES[:9]), ("2e", CODE_NAMES[4:]))]
+    + ['.section .note.GNU-stack,"",@progbits', ""])
+# Says that it has made ok.o of that.
+WRAPPER = "#!/bin/sh\necho ok.o\n"
+COMPILES = ["-plugin-opt=./lto-wrapper", "-plugin-opt=-fresolution=/dev/null", "--plugin-save-temps"]
+
 # What options may read to find out what comes first.
 ORDERS = [b"# names\ntwin2\n  step\nabsent\n\nfixed1 # the first one\n",
           b"_start twin1 20\ntwin1 step 300\nstep twin2 18446744073709551615\neven2 odd2 0x7 # and more\n",
@@ -285,6 +304,11 @@ _start:
     (cdir / "names.txt").write_bytes(ORDERS[0])
     subprocess.run([CC, "-c", "-O1", "-fPIC", "-Wa,--crel,--allow-experimental-crel", "rich.c", "-o", "crel.o"], cwd=cdir, check=True)
     crel_obj = (cdir / "crel.o").read_bytes()
+    (cdir / "code.s").write_text(CODE_OBJECT)
+    subprocess.run([CC, "-c", "code.s", "-o", "code.o"], cwd=cdir, check=True)
+    code_obj = (cdir / "code.o").read_bytes()
+    (cdir / "lto-wrapper").write_text(WRAPPER)
+    (cdir / "lto-wrapper").chmod(0o755)
     scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
 
     # A program, and an object that uses names of it.
@@ -293,7 +317,8 @@ _start:
                                  '.section .note.GNU-stack,"",@progbits\n')
     subprocess.run([CC, "-c", "user.s", "-o", "user.o"], cwd=cdir, check=True)
 
-    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, twins_obj, crel_obj, *scripts, ok_arc, thin_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, twins_obj, crel_obj, code_obj,
+             *scripts, ok_arc, thin_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
     return directed, seeds, (cdir / "program").read_bytes()
 
 
@@ -345,6 +370,8 @@ def damaged(seeds: list, number: int) -> tuple:
         options += rng.choice(RARE)
     if b"twin2" in base:
         options += FOLDING[number % 3] + ORDERING[number % 5]
+    if b".gnu.lto_" in base and number % 9:
+        options += COMPILES
     if number % 3 == 1 and not any(option in ("nosectionheader", "--oformat=binary") for option in options):
         options += ["--emit-relocs"]
     return bytes(base), options

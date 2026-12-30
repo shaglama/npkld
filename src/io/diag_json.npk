@@ -168,7 +168,8 @@ func:in_symbol = bool(uint8:c) pure never fails {
     pass c == 95u8 || c == 36u8 || c == 46u8 || c >= 128u8; // _ $ . and what isn't ASCII
 };
 
-func:symbol_length = int64(string:text) never fails {
+// How much of a text belongs to the symbol that it begins with.
+pub func:symbol_length = int64(string:text) never fails {
     int64:n = 0i64;
     while (n < text.len && raw in_symbol(text.ptr[n])) decreases text.len - n { n = n + 1i64; }
     pass n;

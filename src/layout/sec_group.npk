@@ -183,7 +183,7 @@ pub func:is_piece_of_one = bool(Session->:s, InputSec->:sec) never fails {
 // Whether an option may give a section another place in its output section. Constructors run in
 // the order in which they stand, and what describes other sections stands like those.
 pub func:is_movable = bool(Session->:s, InputSec->:sec) never fails {
-    if (sec.discarded || !sec.live || sec.file.i <= 0i64 || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass false; }
+    if (sec.discarded || sec.file.i <= 0i64 || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass false; }
     if (sec.body == SecBody.Pieces || sec.body == SecBody.Records || (sec.sh_flags & SHF_LINK_ORDER) != 0u64) { pass false; }
     string:name = raw str_text(s, sec.name);
     if ((raw in_family(name, ".init_array")) || (raw in_family(name, ".fini_array")) || (raw in_family(name, ".preinit_array"))) { pass false; }
@@ -219,7 +219,7 @@ func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
     if (t == SHT_GROUP) { pass s.opts.mode == LinkMode.Relocatable; }
     string:name = raw str_text(s, sec.name);
     if (raw is_for_linkers(name, sec) && s.opts.mode != LinkMode.Relocatable) { pass false; }
-    if (raw is_lto_name(name) || raw str_eq(name, ".note.GNU-stack")) { pass false; }
+    if (raw str_eq(name, ".note.GNU-stack") || (raw is_lto_name(name) && !s.keeps_code)) { pass false; }
     if (s.opts.strip_all || s.opts.strip_debug) { pass !(raw is_debug_name(name)); }
     pass true;
 };

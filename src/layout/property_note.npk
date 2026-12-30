@@ -173,7 +173,7 @@ func:isa_names = string(uint64:bits) never fails {
 
 // -z isa-level-report: say what an object needs or uses, whose claims begin with `first`.
 func:report_isa = NIL(Session->:s, FileId:file, List<Claim>->:claims, int64:first) never fails {
-    if (s.again) { pass NIL; }
+    if (s.found.unsuitable) { pass NIL; }
     for (int64:i in first...claims.count) {
         Claim:c = (<-claims)[i];
         bool:needed = s.opts.tell_isa_needed && c.kind == X86_ISA_1_NEEDED;

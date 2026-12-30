@@ -11,11 +11,11 @@
 | File | Scope & Engineering Purpose |
 | :--- | :--- |
 | [`00-ARCHITECTURE-AND-NITPICK-STRESS-MATRIX.md`](./00-ARCHITECTURE-AND-NITPICK-STRESS-MATRIX.md) | What Nitpick and `npkcee` ask of a linker, the pipeline, kinds of output, diagnostics, the **12 ports**, and known traps. |
-| [`01-ELF64-ARCHIVES-AND-LINKER-SCRIPT-INPUT-SPEC.md`](./01-ELF64-ARCHIVES-AND-LINKER-SCRIPT-INPUT-SPEC.md) | ELF objects and libraries with their limits, groups, mergeable sections, archives and which members are taken, scripts, flat output, versions. |
+| [`01-ELF64-ARCHIVES-AND-LINKER-SCRIPT-INPUT-SPEC.md`](./01-ELF64-ARCHIVES-AND-LINKER-SCRIPT-INPUT-SPEC.md) | ELF objects and libraries with their limits, groups, mergeable sections, archives and which members are taken, GCC's code for link-time optimization, scripts, flat output, versions. |
 | [`02-SYMBOL-RESOLUTION-RELOCATIONS-TLS-AND-IFUNC-SPEC.md`](./02-SYMBOL-RESOLUTION-RELOCATIONS-TLS-AND-IFUNC-SPEC.md) | What's kept for each name and how mentions combine, copies and function addresses, the 42 accepted relocations and the refused ones, changed GOT loads, functions that check their stack, IFUNC, TLS with exact bytes. |
 | [`03-SEGMENT-LAYOUT-DYNAMIC-TABLES-RELRO-AND-UNWIND-SPEC.md`](./03-SEGMENT-LAYOUT-DYNAMIC-TABLES-RELRO-AND-UNWIND-SPEC.md) | The loads with worked examples, dynamic tags, hash, packed relocations, GOT and PLT bytes, `--gc-sections`, unwind tables, debug sections, build ID, joined objects, compressed debug sections, relocations that stay. |
 | [`04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md`](./04-VERIFICATION-ORACLES-AND-TARGET-LADDER.md) | The audit of outputs, small links with known results, comparison with `ld.lld`, damaged inputs, loader and debugger, repeatability, and the **6-rung ladder**. |
-| [`05-MASTER-PARALLEL-EXECUTION-PLAN.md`](./05-MASTER-PARALLEL-EXECUTION-PLAN.md) | Stages, **40 work packages** with their files, 29 gates with their answers, dependencies, and the open points. |
+| [`05-MASTER-PARALLEL-EXECUTION-PLAN.md`](./05-MASTER-PARALLEL-EXECUTION-PLAN.md) | Stages, **40 work packages** with their files, 32 gates with their answers, dependencies, and what is left out. |
 | [`npkld-contracts.schema.json`](./npkld-contracts.schema.json) | JSON Schema (2020-12) with three entry points: `DiagnosticReportV1`, `ElfAuditReportV1` and `WorkspaceConfigV1`. The root accepts any of the three. |
 | [`npkld-workspace.toml`](./npkld-workspace.toml) | An example of a `WorkspaceConfigV1`. Nothing reads it; the versions that count are in `tests/tools.toml`. |
 

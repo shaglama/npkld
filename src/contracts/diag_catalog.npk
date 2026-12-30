@@ -62,6 +62,7 @@ pub fixed int64:CLI_LIB_NOT_FOUND   = CLI + 5i64;
 pub fixed int64:CLI_NO_INPUTS       = CLI + 6i64;
 pub fixed int64:CLI_CONFLICT        = CLI + 7i64;
 pub fixed int64:CLI_FOREIGN_LIBRARY = CLI + 8i64;
+pub fixed int64:CLI_ERROR_SCRIPT    = CLI + 9i64;
 
 // ELF input validation
 pub fixed int64:ELF_BAD_MAGIC       = ELF + 1i64;
@@ -76,6 +77,8 @@ pub fixed int64:ELF_BAD_RELOC_SEC   = ELF + 9i64;
 pub fixed int64:ELF_BAD_VERSION     = ELF + 10i64;
 pub fixed int64:ELF_LTO_ONLY        = ELF + 11i64;
 pub fixed int64:ELF_STATIC_LIBRARY  = ELF + 12i64;
+pub fixed int64:ELF_LTO_FAILED      = ELF + 13i64;
+pub fixed int64:ELF_LTO_MIXED       = ELF + 14i64;
 
 // Archives
 pub fixed int64:ARC_BAD_HEADER      = ARC + 1i64;
@@ -168,7 +171,8 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
         code == OUT_WRITE || code == OUT_RENAME || code == OUT_MAP_WRITE) {
         pass DiagSeverity.Fatal;
     }
-    if (code == CLI_FOREIGN_LIBRARY || code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
+    if (code == CLI_FOREIGN_LIBRARY || code == CLI_ERROR_SCRIPT || code == ELF_LTO_MIXED ||
+        code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
         code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SCR_MOVED || code == SYM_BACKREF ||
         code == SYM_NOT_THERE || code == REL_CHANGED_TEXT ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK || code == LAY_NO_FEATURE ||
@@ -188,6 +192,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == CLI_NO_INPUTS)       { pass "no input files"; }
     if (code == CLI_CONFLICT)        { pass "conflicting linker options"; }
     if (code == CLI_FOREIGN_LIBRARY) { pass "library is for another kind of processor, so the search goes on"; }
+    if (code == CLI_ERROR_SCRIPT)    { pass "the program for --error-handling-script failed"; }
     if (code == ELF_BAD_MAGIC)       { pass "invalid ELF magic"; }
     if (code == ELF_BAD_HEADER)      { pass "unsupported or invalid ELF header field"; }
     if (code == ELF_TRUNCATED)       { pass "truncated ELF structure"; }
@@ -198,8 +203,10 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == ELF_BAD_SYMBOL)      { pass "invalid symbol table entry"; }
     if (code == ELF_BAD_RELOC_SEC)   { pass "invalid relocation section"; }
     if (code == ELF_BAD_VERSION)     { pass "invalid GNU symbol version table"; }
-    if (code == ELF_LTO_ONLY)        { pass "the file holds code for link-time optimization only, which is not supported"; }
+    if (code == ELF_LTO_ONLY)        { pass "the file holds only code for link-time optimization, and nobody compiles it"; }
     if (code == ELF_STATIC_LIBRARY)  { pass "a shared library cannot be linked statically"; }
+    if (code == ELF_LTO_FAILED)      { pass "link-time optimization failed"; }
+    if (code == ELF_LTO_MIXED)       { pass "the output has no code for link-time optimization, because some of the inputs have none"; }
     if (code == ARC_BAD_HEADER)      { pass "invalid archive member header"; }
     if (code == ARC_NO_INDEX)        { pass "archive has object members but no symbol index"; }
     if (code == ARC_BSD_INDEX)       { pass "BSD archive index not supported; run ranlib"; }

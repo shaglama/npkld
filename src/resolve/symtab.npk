@@ -96,7 +96,7 @@ pub func:definition_place = Place(Session->:s, FileId:fid, SecId:sec, uint64:val
         p.file = s.files[fid.i - 1i64].path;
         p.member = s.files[fid.i - 1i64].member;
     }
-    if (sec.i > 0i64) {
+    if (sec.i > 0i64 && s.input_secs[sec.i - 1i64].name.i > 0i64) { // GCC's own code has none
         p.section = s.input_secs[sec.i - 1i64].name;
         p.offset = value =>! int64;
         p.input_sec = sec;
@@ -304,7 +304,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     // The value of a common symbol is the alignment it asks for.
     uint64:align = is (kind == DefKind.CommonDef && isym.value > 0u64) : isym.value : 1u64;
     if (outcome == DefOutcome.MergeCommon) {
-        if (isym.size > g.def_size) { g.def_size = isym.size; }
+        if (isym.size > g.def_size) { g.def_size = isym.size; g.def_file = fid; } // the largest one counts
         if (align > g.def_align) { g.def_align = align; }
         // Code that takes it for small data has to reach it.
         if (isym.shndx == SEC_COMMON) { g.def_shndx = SEC_COMMON; }

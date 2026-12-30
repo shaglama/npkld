@@ -21,6 +21,7 @@ use "../io/text_buf.npk".*;
 use "../input/name_list.npk".*;
 use "./option_values.npk".*;
 use "./z_keywords.npk".*;
+use "./lto.npk".*;
 
 // What later inputs are subject to; --push-state and --pop-state save it.
 #[derive(Copy)]
@@ -65,6 +66,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("compress-sections reproduce chroot", name) ||
          raw one_of("warn-backrefs-exclude keep-unique symbol-ordering-file section-ordering-file", name) ||
          raw one_of("call-graph-ordering-file call-graph-profile-sort print-symbol-order shuffle-sections", name) ||
+         raw one_of("error-handling-script", name) ||
          raw one_of("O plugin plugin-opt flto-partition fuse-ld error-limit A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
@@ -79,14 +81,14 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
          raw one_of("strip-discarded discard-sframe Qy", name) ||
          raw one_of("no-use-android-relr-tags no-debug-names no-optimize-bb-jumps", name) ||
-         raw one_of("no-ctf-variables no-accept-unknown-input-arch plugin-save-temps", name) ||
+         raw one_of("no-ctf-variables no-accept-unknown-input-arch", name) ||
          // For other kinds of files and other systems.
          raw one_of("qmagic traditional-format embedded-relocs force-exe-suffix flto", name) ||
          raw one_of("warn-constructors warn-multiple-gp warn-alternate-em", name);
 };
 
 func:is_ignored_value = bool(string:name) pure never fails {
-    pass raw one_of("plugin plugin-opt flto-partition fuse-ld rpath-link error-limit", name) ||
+    pass raw one_of("plugin flto-partition fuse-ld rpath-link error-limit", name) ||
          raw one_of("A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
@@ -323,6 +325,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "keep-unique")) { drop list_push(@s.opts.keep_unique, raw intern_str(s, v)); pass Applied.Yes; }
+    if (raw str_eq(name, "error-handling-script")) { s.opts.error_script = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "symbol-ordering-file")) { s.opts.order_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "call-graph-ordering-file")) { s.opts.call_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "call-graph-profile-sort")) {
@@ -331,6 +334,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         if (s.opts.sort_calls || raw str_eq(v, "none")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_USAGE, string_concat("--call-graph-profile-sort needs hfsort, cdsort or none: ", v));
     }
+    if (raw str_eq(name, "plugin-opt")) { drop take_plugin_option(s, v); pass Applied.Yes; }
     if (raw str_eq(name, "print-symbol-order")) { s.opts.call_order_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "section-ordering-file")) { s.opts.section_order_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "shuffle-sections")) { pass raw apply_shuffle(s, v); }
@@ -498,6 +502,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "print-gc-sections")) { s.opts.print_gc = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
     if (raw str_eq(name, "no-icf-sections")) { s.opts.fold = Folding.FoldNone; pass Applied.Yes; }
+    if (raw str_eq(name, "plugin-save-temps")) { s.opts.save_made = true; pass Applied.Yes; }
     if (raw str_eq(name, "print-icf-sections")) { s.opts.print_folded = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-print-icf-sections")) { s.opts.print_folded = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-symbol-ordering")) { s.opts.warn_order = true; pass Applied.Yes; }

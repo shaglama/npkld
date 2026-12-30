@@ -22,7 +22,7 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
 - Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section. `SHT_REL` is refused, except for what Clang says about who calls whom (doc 03 §1.1). `SHT_CREL`, the compact form, is unpacked behind the files (`src/input/crel.npk`): it has to fill its section exactly, and to have addends.
 - A section of an unknown type is refused if the type is one that all systems share, or one that belongs to programs and the section is loaded. Others are copied.
-- An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
+- An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`), unless GCC compiles it (§1.9). One with ordinary code beside it is an ordinary object then.
 - Libraries that an object names itself are inputs too (§1.8).
 - `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
 - Symbol, string and relocation tables are about the object and never contents, whatever their flags say.
@@ -77,6 +77,29 @@ Such a definition is weaker than any other in an object, a script or an option, 
 A section of the type `SHT_LLVM_DEPENDENT_LIBRARIES` (`0x6FFF4C04`), which Clang calls `.deplibs`, has names with a zero byte behind each. They are looked up when all inputs of the command line and the archive members they need are there, each name once, in the order of the objects: first as `-lNAME` would do it, then as a file NAME in the directories of `-L` or here. A name that leads nowhere is `NPKLD-CLI-005`. `-Bstatic` and `--as-needed` hold as they do at the end of the command line. What is found this way can take members and ask for more libraries in turn.
 
 A section that goes with a dropped group asks for nothing. With `-r` the names stay in the object, and with `--no-dependent-libraries` nobody looks at them.
+
+### 1.9 GCC's own code (`src/input/gcc_code.npk`, `src/driver/lto.npk`)
+
+Only with `-plugin-opt=…/lto-wrapper`. An object with a section `.gnu.lto_.symtab.ID` then counts for the names in it, whatever else it has. An entry is: the name with a zero byte behind it, that of its COMDAT group in the same way, one byte for the kind (0 defined, 1 weak, 2 undefined, 3 weak and undefined, 4 common), one for the visibility (0 default, 1 protected, 2 internal, 3 hidden), the size in 8 bytes, and the number of the symbol in 4. An entry that ends too early or has other numbers is `NPKLD-ELF-008`. An object that `ld -r` has made can have several such sections.
+
+These names resolve like those of any object, with groups and archives. When all is settled, before anything is dropped, the file of `-fresolution=` is written, if there is one: the number of objects, and for each a line with its name and the number of its symbols, then for each symbol its number, the ID in hexadecimal, what became of it, and its name:
+
+| Word | For a symbol that |
+| :--- | :--- |
+| `PREVAILING_DEF` | counts, and that ordinary code, an option or a script refers to, or a later link may (`-r`) |
+| `PREVAILING_DEF_IRONLY` | counts, and only GCC's code refers to it |
+| `PREVAILING_DEF_IRONLY_EXP` | the same, but the output exports it |
+| `PREEMPTED_REG`, `PREEMPTED_IR` | is defined better elsewhere: by ordinary code, an option or a script, or in GCC's code |
+| `RESOLVED_IR`, `RESOLVED_EXEC`, `RESOLVED_DYN` | is undefined here, but defined in GCC's code, elsewhere in the output, or in a library |
+| `UNDEF` | is defined nowhere |
+
+Of several definitions in one object the strongest counts: an ordinary one, the largest common one, a weak one.
+
+Then `lto-wrapper` gets `-fresolution=FILE`, `-flinker-output=` with `exec`, `pie`, `dyn` or `rel`, or `nolto-rel` if ordinary objects are among the inputs of `-r`, and the names: `PATH`, or `ARCHIVE@0xOFFSET` for a member, where OFFSET is that of its contents. `-linker-output-known` leaves out the second. If the arguments have more than 100,000 bytes, they stand in `FILE.args`, which is removed afterwards. On its standard output `lto-wrapper` names the objects that it has made, one on each line. If its exit code isn't 0, that's `NPKLD-ELF-013`.
+
+The link begins again with these objects behind the input that brought the first GCC's code. What was compiled has no names any more. If the link needs another member with GCC's code now, it's too late for it, and it counts as an ordinary object.
+
+Without `lto-wrapper`, `-r` copies GCC's sections if all objects have some. If only a few do, they are left out, and an object that has nothing else is an error.
 
 ## 2. Archives (`src/input/archive.npk`)
 

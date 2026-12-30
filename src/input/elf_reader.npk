@@ -39,6 +39,13 @@ pub func:load_fd_bytes = bool(Session->:s, int64:file, int64->:out_off, int64->:
 
 // Load a file by name. If that fails, the message is about `by`, which names the file.
 pub func:load_file_for = bool(Session->:s, string:path, Place:by, int64->:out_off, int64->:out_len) never fails {
+    if (!(raw load_unnoted(s, path, by, out_off, out_len))) { pass false; }
+    drop note_read(s, path);
+    pass true;
+};
+
+// The same for a file that isn't an input.
+pub func:load_unnoted = bool(Session->:s, string:path, Place:by, int64->:out_off, int64->:out_len) never fails {
     bool:ok = false;
     (<-out_off) = 0i64 - 2i64; // not read
     string:from = raw rooted(s, path);
@@ -51,7 +58,7 @@ pub func:load_file_for = bool(Session->:s, string:path, Place:by, int64->:out_of
             if (rc.is_error) { }
         }
     }
-    if (ok) { drop note_read(s, path); pass true; }
+    if (ok) { pass true; }
     string:why = raw why_unread(from, (<-out_off) == (0i64 - 1i64));
     discard(raw diag_record(s, CLI_INPUT_READ, string_concat(path, why), by));
     pass false;
@@ -138,6 +145,13 @@ struct:FileScan = {
 func:refuse = bool(Session->:s, FileScan->:fs, int64:code, string:why) never fails {
     discard(raw diag_record(s, code, why, fs.place));
     pass false;
+};
+
+// An object that has nothing but GCC's own code is of no use to anyone but GCC.
+pub func:refuse_code = NIL(Session->:s, Place:file) never fails {
+    string:why = is (s.found.is_compiled) : "only what GCC has made of the others needs it" : "link it with gcc, or compile it with -ffat-lto-objects";
+    discard(raw diag_record(s, ELF_LTO_ONLY, why, file));
+    pass NIL;
 };
 
 func:section_at = InputSec(Session->:s, FileScan->:fs, int64:shndx) never fails {
@@ -529,7 +543,8 @@ func:read_symbols = bool(Session->:s, FileScan->:fs) {
         if (!(raw locate_symbol(s, fs, xindex, k, value, size, @shndx, @sec))) { pass false; }
         if (shndx == SEC_COMMON || shndx == SEC_LARGE_COMMON) {
             if (raw str_eq_lit(s, nm, "__gnu_lto_slim")) { // GCC's mark for it
-                pass raw refuse(s, fs, ELF_LTO_ONLY, "compile it without -flto, or with -ffat-lto-objects");
+                if (s.opts.mode != LinkMode.Relocatable) { drop refuse_code(s, fs.place); pass false; }
+                drop list_push(@s.only_code, fs.place);
             }
             if (bind == STB_LOCAL || nm.i <= 0i64) {
                 pass raw refuse(s, fs, ELF_BAD_SYMBOL, "common symbol that is local or has no name");
@@ -711,6 +726,7 @@ func:parse_elf_inner = FileId(Session->:s, StrId:path_id, StrId:member_id,
     drop list_push(@s.files, InputFile{
         id: fs.fid,
         kind: is (fs.is_dso) : InputFileKind.SharedFile : InputFileKind.ObjFile, is_data: false, names_only: false,
+        is_code: false,
         path: path_id,
         given: s.input_given,
         member: is (fs.is_dso) : NO_STR : member_id,

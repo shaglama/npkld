@@ -12,6 +12,7 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 - [Addresses and layout](#addresses-and-layout)
 - [The order of sections](#the-order-of-sections)
 - [What is left out or compressed](#what-is-left-out-or-compressed)
+- [Link-time optimization](#link-time-optimization)
 - [Errors and warnings](#errors-and-warnings)
 - [Reports](#reports)
 - [Keywords of -z](#keywords-of--z)
@@ -336,6 +337,29 @@ With `-r` the order is left to the next link, and all but `--call-graph-profile-
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
 | `--discard-none` | Keep all local symbols. By default those with `.L` in mergeable sections are left out. |
 
+## Link-time optimization
+
+With `-flto`, GCC writes its own form of the program into the objects and compiles it during the link, when it can see all of it. Nothing has to be done for that but to link with `gcc`:
+
+```
+gcc -O2 -flto -c one.c two.c
+gcc -O2 -flto -B/opt/npkld one.o two.o -o program
+```
+
+GCC passes these on:
+
+| Option | Effect |
+|---|---|
+| `--plugin-opt=TEXT` | Repeatable. `PATH/lto-wrapper` names GCC's program that compiles its own code, and turns link-time optimization on. `-fresolution=FILE` is where to tell it what became of each symbol. `-linker-output-known` says that it knows what kind of output is wanted. Everything else has no effect, as it's for a library of GCC's or for LLVM. |
+| `--plugin-save-temps` | Keep the objects that GCC makes on the way. `gcc -v` shows their names. `gcc -save-temps` does the same and puts them beside the output. |
+
+npkld first finds out what each symbol means, with all inputs and all members of archives that are needed. Then it calls `lto-wrapper`, with the environment that it has itself, and links the objects that this makes instead of those with GCC's code, in the place of the first of them. All other options work as usual. Two things to know:
+
+- `--wrap` and `--defsym` change which symbol a call goes to. GCC doesn't know that, so a call of a function that stands in GCC's code too may go there directly, or even have the function in its place. It's the same with GNU ld.
+- With `-r`, GCC joins its code into one object that a later link can still optimize. If there is ordinary code among the inputs, it makes ordinary code of all, and there is a warning (`NPKLD-ELF-014`). `gcc -flinker-output=nolto-rel` asks for that. Without `gcc`, `npkld -r` puts GCC's code from all inputs into the output as it is, if all of them have some.
+
+Without `--plugin-opt`, the ordinary code of an object counts, and one that has none is refused (`NPKLD-ELF-011`). So is LLVM's bitcode, which `clang -flto` writes: only LLVM's libraries can compile that.
+
 ## Errors and warnings
 
 [DIAGNOSTICS.md](DIAGNOSTICS.md) lists the messages by their codes.
@@ -346,6 +370,7 @@ With `-r` the order is left to the next link, and all but `--call-graph-profile-
 | `--no-fatal-warnings` | The default. |
 | `-w`, `--no-warnings` | Leave out warnings. |
 | `--noinhibit-exec` | Write the output in spite of errors if there may be some use in it, and only warn about them: missing symbols and those with several definitions, values that don't fit, references to what was left out, and what a linker script checks. With `--fatal-warnings` they stay errors. |
+| `--error-handling-script=FILE` | Call this program for each library that isn't found, with `missing-lib` and its name, and for each symbol that nothing defines, with `undefined-symbol` and the symbol. It may know what to install, for example. What it says comes before the messages. |
 | `--warn-backrefs` | Warn if a linker that reads archives in order, such as GNU ld, would need another order or a group. |
 | `--no-warn-backrefs` | The default. |
 | `--warn-backrefs-exclude=PATTERN` | Repeatable. Don't warn about these: a pattern for the path of an archive, such as `*/libc.a`, or for path and member, such as `*/libc.a(*.o)`. |
@@ -489,7 +514,7 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `-g`, `-EL`, `-Qy`, `--no-debug-names`, `--no-optimize-bb-jumps`, `--no-use-android-relr-tags`, `--no-accept-unknown-input-arch`, `--no-ctf-variables` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
-| `--plugin=FILE`, `--plugin-opt=TEXT`, `--plugin-save-temps`, `--flto[=HOW]`, `--flto-partition=HOW`, `--fuse-ld=NAME`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
+| `--plugin=FILE`, `--flto[=HOW]`, `--flto-partition=HOW`, `--fuse-ld=NAME`, `--no-fat-lto-objects` | GCC passes these. npkld needs no library of GCC's for [link-time optimization](#link-time-optimization), and the rest is for GCC itself. |
 | `--threads[=N]`, `--no-threads` | npkld uses one thread. |
 | `--color-diagnostics[=WHEN]`, `--no-color-diagnostics` | Messages have no colors. |
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
@@ -524,7 +549,7 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--optimize-bb-jumps` | Take out jumps to the next instruction. | npkld never changes how long the code is. |
 | `--no-strip-discarded` | Keep the symbols of sections that were left out. | They have no address. |
 | `--ctf-variables`, `--ctf-share-types=HOW` | Say how to join the type information in `.ctf` sections. | They aren't joined but stand behind each other. |
-| `--fat-lto-objects` | Link what LLVM's link-time optimization needs, if an object has ordinary code too. | npkld takes the ordinary code. |
+| `--fat-lto-objects` | Link LLVM's own code, if an object has ordinary code too. | npkld takes the ordinary code. |
 | `--time-trace=FILE`, `--time-trace-granularity=TIME` | Write how long the parts of the link take. | `perf` shows the same and more. |
 | `--accept-unknown-input-arch`, `--execute-only`, `--out-implib=FILE`, `--use-android-relr-tags`, `-EB` | Things for other processors and systems. | npkld is for x86-64 and Linux. |
 | `-z rel` | Put the numbers to add into the places that they are added to, and not into the relocations. | The ABI of x86-64 has them in the relocations. |

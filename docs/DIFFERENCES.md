@@ -25,7 +25,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - **Text relocations need `-z notext`**, as with ld.lld. GNU ld only warns when the loader has to change code or constants.
 - **A common symbol doesn't take a member out of an archive** that defines it with a value, unless `--fortran-common` is given. It's the same with ld.lld.
 - **Functions are bound at the start**, unless `-z lazy` is given.
-- **Link-time optimization isn't there.** GCC's plugin isn't loaded.
+- **Link-time optimization needs no plugin.** npkld calls GCC's `lto-wrapper` itself and doesn't load GCC's library. Other plugins, such as LLVM's, have no effect.
 
 ## Coming from ld.lld
 
@@ -34,22 +34,24 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - **`__start_NAME` and `__stop_NAME` keep their sections** under `--gc-sections`, as with GNU ld. Give `-z start-stop-gc` for ld.lld's behavior.
 - **Version scripts may name symbols that don't exist**, as with GNU ld. Give `--no-undefined-version` for ld.lld's check. It looks at the exports only, not at names behind `local:`.
 - **Permitted undefined symbols become weak in programs.** ld.lld leaves them strong, so that under `-z now` the loader refuses to start the program.
+- **Link-time optimization is GCC's**, as with GNU ld, and not LLVM's.
 - **One thread.** ld.lld uses all processors. [PERFORMANCE.md](PERFORMANCE.md) compares them.
 
 ## What npkld lacks
 
-The others have these, and npkld refuses to do without them silently:
+The others have these. npkld leaves them out on purpose, and says so if something needs them:
 
-| Missing | What happens |
-|---|---|
-| Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
-| Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
-| Flat images above 1 GiB | `NPKLD-LAY-002` |
-| An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--gdb-index` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
-| Any option that isn't on that page | `NPKLD-CLI-002` |
-
-Other machines than x86-64 and other systems than Linux aren't supported.
+| Missing | What happens | Why |
+|---|---|---|
+| Link-time optimization with LLVM | `NPKLD-ELF-011` for bitcode | Only LLVM's libraries can read bitcode. GCC has a separate program that compiles its own code for any linker; LLVM's part for that is in ld.lld. |
+| 32-bit code (`-m elf_i386`) and other processors | `NPKLD-CLI-003`, or `NPKLD-ELF-002` for an object | npkld is for x86-64 and Linux. |
+| Several threads | `--threads` has no effect | They would save a third of the time at most, see [PERFORMANCE.md](PERFORMANCE.md#large-links). |
+| Flat images above 1 GiB | `NPKLD-LAY-002` | Such an image is nearly all zeros, because a script has put two sections far apart. |
+| An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` | Linux maps whole pages only, so it couldn't start the program. |
+| `.sframe` in the output | It's left out | Its format still changes with GNU's assembler. Whoever walks the stack has `.eh_frame`, which is always there. |
+| Two script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) | No manual describes them. |
+| `--gdb-index` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) | The list has a reason for each. |
+| Any option that isn't on that page | `NPKLD-CLI-002` | |
 
 ## Defaults
 

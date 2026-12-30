@@ -86,6 +86,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
 | `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` or `--no-define-common` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections, or `--compress-sections` with one that is loaded. |
 | `NPKLD-CLI-008` | Warning | library is for another kind of processor, so the search goes on | `-l` has found a library for another processor, or for programs of 32 bits, and takes the next one of this name. If there is none, you have only the wrong one. `--no-warn-search-mismatch` turns this off. |
+| `NPKLD-CLI-009` | Warning | the program for --error-handling-script failed | It can't be started, or ended with an error. It's said once. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, a report, the dependency file or the archive of `--reproduce` can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
@@ -104,8 +105,10 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-ELF-008` | Error | invalid symbol table entry | A symbol table is damaged, or there are several. Or a program that `-R` names has none, as it's stripped. |
 | `NPKLD-ELF-009` | Error | invalid relocation section | Its entries have the wrong size or are damaged, or it is for a section that doesn't exist. |
 | `NPKLD-ELF-010` | Error | invalid GNU symbol version table | The versions of a shared library's symbols can't be read. |
-| `NPKLD-ELF-011` | Error | the file holds code for link-time optimization only, which is not supported | Compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. |
+| `NPKLD-ELF-011` | Error | the file holds only code for link-time optimization, and nobody compiles it | GCC compiles its own code if you [link with `gcc`](OPTIONS.md#link-time-optimization). Otherwise compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. That's also what to do about code of `clang -flto`. |
 | `NPKLD-ELF-012` | Error | a shared library cannot be linked statically | It stands behind `-static` or `-Bstatic`, or the output is a flat image or an object (`-r`). |
+| `NPKLD-ELF-013` | Error | link-time optimization failed | GCC says why, right in front of this message. The details have the program that npkld has called, and how it ended. |
+| `NPKLD-ELF-014` | Warning | the output has no code for link-time optimization, because some of the inputs have none | With `-r`: objects with and without such code can't become one that has both. The output is all right, but a later link can't optimize it. |
 
 ### Archives
 

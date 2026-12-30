@@ -252,6 +252,36 @@ pub enum:LocalSyms = {
 };
 
 // Parsed CLI options covering doc 00 section 1 and docs 01..03.
+// What one attempt at a link leaves to the next one (npkld.npk).
+pub struct:Findings = {
+    bool:unsuitable;            // the layout doesn't suit what is decided before it
+    bool:is_compiled;           // link-time optimization is done (driver/lto.npk):
+    List<string>:used;          // it has made these files, PATH or ARCHIVE@0xOFFSET,
+    List<string>:made;          // into these objects,
+    int64:made_at;              // which stand behind this one of Options.inputs
+    bool:keeps_made;            // and aren't removed at the end
+    bool:is_mixed;              // -r: others had no code for it, so that none is left
+};
+
+pub func:no_findings = Findings() never fails {
+    pass Findings{
+        unsuitable: false, is_compiled: false, used: raw list_init::<string>(0i64), made: raw list_init::<string>(0i64),
+        made_at: 0i64 - 1i64, keeps_made: false, is_mixed: false
+    };
+};
+
+// Hand them on from one attempt to the next. `to` has none so far, or only the same ones.
+pub func:hand_on = NIL(Findings->:from, Findings->:to) never fails {
+    to.unsuitable = from.unsuitable;
+    to.is_compiled = from.is_compiled;
+    to.made_at = from.made_at;
+    to.keeps_made = from.keeps_made;
+    to.is_mixed = from.is_mixed;
+    for (int64:i in to.used.count...from.used.count) { drop list_push(@to.used, string_concat(from.used[i], "")); }
+    for (int64:i in to.made.count...from.made.count) { drop list_push(@to.made, string_concat(from.made[i], "")); }
+    pass NIL;
+};
+
 pub struct:Options = {
     LinkMode:mode;
     string:output;
@@ -303,8 +333,13 @@ pub struct:Options = {
     Folding:fold;               // --icf
     bool:fold_data;             // --ignore-data-address-equality
     bool:print_folded;          // --print-icf-sections
+    string:compiler;            // -plugin-opt=.../lto-wrapper: GCC's program for link-time optimization
+    string:compiler_notes;      // -plugin-opt=-fresolution=FILE: what it's told about symbols
+    bool:save_made;             // --plugin-save-temps
+    bool:knows_output;          // -plugin-opt=-linker-output-known: it needn't be told what is made
     List<StrId>:keep_unique;    // --keep-unique=<symbol>
     bool:own_addresses;         // --ignore-function-address-equality
+    string:error_script;        // --error-handling-script
     string:order_file;          // --symbol-ordering-file
     string:call_file;           // --call-graph-ordering-file
     bool:sort_calls;            // --call-graph-profile-sort, unless it's none
@@ -592,8 +627,15 @@ pub struct:Session = {
     int64:input_format;        // its InputArg.format, unless that is -1
     bool:input_in_lib;         // and its InputArg.in_lib
     SlotPlan:slot_plan;
-    bool:start_over;           // the layout doesn't allow what the scan has decided (npkld.npk)
-    bool:again;                // and so this is the second attempt. What options print has been said
+    bool:start_over;           // it has to be done again with what is in `found` now (npkld.npk)
+    bool:again;                // this isn't the first attempt. What options print has been said
+    Findings:found;            // by the attempts before
+    List<CodeFile>:code_files; // the objects that are still to be compiled
+    List<CodeName>:code_names;
+    int64:code_at;             // the first of Options.inputs that has brought one, or -1
+    int64:next_used;           // where to look first in found.used
+    List<Place>:only_code;     // -r: objects that have nothing but GCC's code
+    bool:keeps_code;           // -r: all inputs have such code, and so will the output
     DynTables:dyn_tbls;
     List<DynSymItem>:dynsym_items;
     List<uint8>:dynstr_bytes;
@@ -704,8 +746,13 @@ pub func:options_default = Options() never fails {
         fold: Folding.FoldNone,
         fold_data: false,
         print_folded: false,
+        compiler: "",
+        compiler_notes: "",
+        save_made: false,
+        knows_output: false,
         keep_unique: raw list_init::<StrId>(0i64),
         own_addresses: false,
+        error_script: "",
         order_file: "",
         call_file: "",
         sort_calls: true,
@@ -944,6 +991,13 @@ pub func:session_init = Session() never fails {
         slot_plan: raw slot_plan_empty(),
         start_over: false,
         again: false,
+        found: raw no_findings(),
+        code_files: raw list_init::<CodeFile>(0i64),
+        code_names: raw list_init::<CodeName>(0i64),
+        code_at: 0i64 - 1i64,
+        next_used: 0i64,
+        only_code: raw list_init::<Place>(0i64),
+        keeps_code: false,
         dyn_tbls: raw dyn_tables_empty(),
         dynsym_items: raw list_init::<DynSymItem>(32i64),
         dynstr_bytes: raw list_init::<uint8>(256i64),

@@ -22,6 +22,7 @@ pub struct:InputFile = {
     InputFileKind:kind;
     bool:is_data;        // of the kind ObjFile, but no compiler made it: -b binary, or names_only
     bool:names_only;     // the names of another program, for --just-symbols
+    bool:is_code;        // GCC's own code, which GCC makes other objects of (input/gcc_code.npk)
     StrId:path;          // path as written or resolved
     StrId:given;         // how a linker script names it or its archive, if one does, or NO_STR
     StrId:member;        // archive member name, or NO_STR
@@ -52,7 +53,7 @@ pub struct:InputFile = {
 
 pub func:no_input_file = InputFile() pure never fails {
     pass InputFile{
-        id: NO_FILE, kind: InputFileKind.ObjFile, is_data: false, names_only: false, path: NO_STR, given: NO_STR,
+        id: NO_FILE, kind: InputFileKind.ObjFile, is_data: false, names_only: false, is_code: false, path: NO_STR, given: NO_STR,
         member: NO_STR, soname: NO_STR, audit: NO_STR, data_off: 0i64, data_len: 0i64, order: 0i64, pos: 0i64,
         first_sec: 0i64, sec_count: 0i64, first_sym: 0i64, sym_count: 0i64, local_sym_end: 0i64,
         as_needed: false, needed: false, has_gnu_stack: false, gnu_stack_exec: false, has_code: false,
@@ -143,6 +144,23 @@ pub struct:Piece = {
     int64:to;            // its offset in the pool, or -1 - N if piece N is the same
     uint32:hash;
     bool:live;
+};
+
+// An object with code for GCC's link-time optimization (input/gcc_code.npk).
+#[derive(Copy)]
+pub struct:CodeFile = {
+    FileId:file;
+    StrId:name;          // for the compiler: PATH, or ARCHIVE@0xOFFSET
+    int64:first_sym;     // the symbols it defines or needs, in Session.input_syms,
+    int64:first_name;    // and what the compiler calls them, in Session.code_names
+    int64:name_count;
+};
+
+#[derive(Copy)]
+pub struct:CodeName = {
+    uint64:part;         // `ld -r` can make one object of several. Each keeps its number,
+    StrId:name;          // with its version, name@V or name@@V
+    uint32:slot;         // and in it, every symbol has one.
 };
 
 // One SHT_GROUP record.
@@ -480,6 +498,7 @@ pub struct:ArchiveMember = {
     int64:file_off;      // offset of member header inside archive raw_bytes
     int64:data_off;      // offset of member payload in Session.raw_bytes (or -1 for unextracted thin)
     int64:data_len;
+    int64:data_at;       // the offset of the payload inside the file that has it
     int64:inside;        // in a thin archive: `name` is an archive, which has this member's header here; or 0
     bool:extracted;
 };

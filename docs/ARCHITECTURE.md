@@ -13,6 +13,7 @@ What a linker has to do, down to single bytes, is written down in [the specifica
 - [Layout](#layout)
 - [Joined objects](#joined-objects)
 - [When a link runs twice](#when-a-link-runs-twice)
+- [Other programs](#other-programs)
 - [Errors](#errors)
 - [Rules the code keeps](#rules-the-code-keeps)
 - [The source files](#the-source-files)
@@ -154,6 +155,14 @@ Some decisions are made before the layout and can turn out not to suit it:
 
 Then `Session.start_over` is set, and `main` runs the link once more without the two. That's rare. A linker script can put anything anywhere, but without one, slots are only avoided if the sizes of all sections leave room for it, so the image has to come very close to 2 GiB.
 
+Link-time optimization always takes two runs. In the first, `src/input/gcc_code.npk` enters objects with GCC's own code with nothing but the names that they define and need, which is enough to resolve all symbols and to take members from archives. Then `src/driver/lto.npk` writes down for GCC what became of each symbol, calls its `lto-wrapper`, and notes the names of the objects that this has made. In the second run, these stand in the place of the first object with GCC's code, and those with GCC's code are there without names, sections or symbols.
+
+What one run finds out for the next is in `Session.found`. Everything else begins from nothing, so that the second run can't depend on the first in ways that nobody knows of.
+
+## Other programs
+
+npkld starts other programs in two cases, and only if an option names them: GCC's `lto-wrapper`, and the one for `--error-handling-script`. `src/io/child.npk` starts them without a shell, with npkld's own environment, and waits until they are done. This is also the only place where npkld looks at its environment: with `-save-temps` among GCC's options in `COLLECT_GCC_OPTIONS`, the objects that GCC makes are kept.
+
 ## Errors
 
 `src/io/diag_json.npk` records what is wrong and goes on, so that one run reports as much as possible. Each message has a code from `src/contracts/diag_catalog.npk`, a severity, and a place in the inputs if there is one. All codes are explained in [DIAGNOSTICS.md](DIAGNOSTICS.md). At the end, `src/input/source_lines.npk` goes over the files that messages name, once for each file, and finds out in which functions and on which lines of the source the places are.
@@ -165,13 +174,13 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 - **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs. Only `--build-id=uuid` asks for a random number.
 - **One thread.** What this costs and why it is still fast is explained in [PERFORMANCE.md](PERFORMANCE.md).
 - **No library but Nitpick's own.** npkld is a static program without libc and talks to the kernel itself.
-- **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. All other code uses slices and lists, whose accesses the language checks.
+- **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. `src/io/child.npk` has pointers for what the kernel needs to start a program. All other code uses slices and lists, whose accesses the language checks.
 - **No code made at run time**: npkld is compiled with `--extra-picky=no-wildx`, which refuses that.
 - **Unknown things are refused**, never skipped: options, relocation types, statements of scripts. A link that works has done what was asked.
 
 ## The source files
 
-About 32,000 lines, all in `src/`. Every file begins with a comment that says more.
+About 33,500 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -199,6 +208,8 @@ About 32,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/driver/z_keywords.npk` | the keywords of `-z` |
 | `src/driver/search_paths.npk` | where libraries and scripts are looked for, and which files take the place of others |
 | `src/driver/trace.npk` | `-y`, which tells where a symbol is defined and used |
+| `src/driver/lto.npk` | link-time optimization: what GCC has to know, and starting it |
+| `src/driver/error_script.npk` | `--error-handling-script` |
 | `src/driver/reproduce.npk` | `--reproduce`, which packs all that is needed to do a link again |
 
 ### `input`: reading
@@ -207,6 +218,7 @@ About 32,000 lines, all in `src/`. Every file begins with a comment that says mo
 | --- | --- |
 | `src/input/archive.npk` | archives, taking members, and what kind of file an input is |
 | `src/input/elf_reader.npk` | objects and shared libraries |
+| `src/input/gcc_code.npk` | objects with GCC's own code: their names |
 | `src/input/elf_validate.npk` | the ELF header and the bounds of the section table |
 | `src/input/crel.npk` | relocations in compact form, unpacked |
 | `src/input/unpack.npk` | compressed sections |
@@ -321,6 +333,7 @@ About 32,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/region.npk` | memory: regions, copying, comparing, loading and storing numbers |
 | `src/io/cursor.npk` | reading inputs with checks |
 | `src/io/out_file.npk` | writing files |
+| `src/io/child.npk` | starting another program |
 | `src/io/tar_file.npk` | writing archives for `tar` |
 | `src/io/paths.npk` | names of files, and why one can't be read or written |
 | `src/io/diag_json.npk` | messages, as text and as JSON |

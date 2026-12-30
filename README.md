@@ -50,13 +50,15 @@ To see which linker ran, add `-Wl,--version` to the compiler's command line.
 - **Inputs**: objects, archives of all common kinds (thin ones too), shared libraries, the linker scripts that stand for libraries such as glibc's `libc.so`, compressed debug sections, any file as data, and the names of a program that is linked already.
 - **Symbols**: weak, common, hidden, protected, unique and versioned symbols, version scripts, `--wrap`, `--defsym`, `-Bsymbolic`, and duplicates resolved as the other linkers do.
 - **Relocations**: all that GCC and Clang produce for x86-64, whatever the code model and with APX instructions too: shortened GOT loads, all four models of thread-local variables, descriptors, and IFUNC. They can stay in the output, for tools that move it (`-q`).
-- **Smaller outputs**: `--gc-sections`, equal strings and constants once, unwind records without those of dropped code, packed relocations, debug sections compressed with zlib or Zstandard.
-- **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels and their modules, firmware, and the script that GNU ld has built in.
+- **Link-time optimization** with GCC: `gcc -flto` works as it does with GNU ld.
+- **Order**: functions and data stand as a list, a profile of calls, or a script wants them.
+- **Smaller outputs**: `--gc-sections`, equal functions, strings and constants once, unwind records without those of dropped code, packed relocations, debug sections compressed with zlib or Zstandard.
+- **Linker scripts**: `SECTIONS`, `MEMORY`, `PHDRS`, expressions, and so on, [as described here](docs/LINKER-SCRIPTS.md). They are enough for kernels such as Linux and their modules, firmware, and the script that GNU ld has built in.
 - **Protection**: no memory is both writable and executable, tables of the loader are read-only after the start, and the stack isn't executable, unless you ask for it.
 - **Diagnostics** with a code, a place and all references to an undefined symbol, [as text or as JSON](docs/DIAGNOSTICS.md).
 - **The same bytes** from the same inputs, unless you ask for a random build ID.
 
-What is missing, above all: link-time optimization, identical code folding, and other processors than x86-64.
+What is left out, above all: link-time optimization with LLVM, several threads, and other processors than x86-64. [Here is all of it, with the reasons](docs/DIFFERENCES.md#what-npkld-lacks).
 
 ## How fast it is
 

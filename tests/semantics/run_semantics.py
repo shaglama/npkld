@@ -25,7 +25,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import harness  # noqa: E402
 
 TOPICS = ["symbols", "names", "loading", "output", "options", "rare", "scripts", "models", "objects", "folding", "ordering",
-          "diagnostics"]
+          "lto", "diagnostics"]
 
 
 def run_case(case, linker, keep):

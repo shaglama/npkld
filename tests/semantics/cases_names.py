@@ -226,7 +226,10 @@ def messages_show_names_of_rust(t):
 @case
 def map_shows_names_of_cpp(t):
     """The map has what the symbols are in C++, and the names of sections as they are."""
-    a = t.obj("a.s", '.section .text._ZN2ns3Foo3barEi,"ax",@progbits\n' + functions("_ZN2ns3Foo3barEi", "_start"))
+    a = t.obj("a.s", '.section .text._ZN2ns3Foo3barEi,"ax",@progbits\n' + functions("_ZN2ns3Foo3barEi", "_RNvC1a1f", "_start"))
+    t.ld("p", a, "-Map=p.map")
+    lines = (t.dir / "p.map").read_text().splitlines()
+    expect(sum(line.endswith(" a::f") for line in lines), 1, "lines with a function of Rust in the map")
     for options, there, not_there in (([], "ns::Foo::bar(int)", None), (["--no-demangle"], "_ZN2ns3Foo3barEi", "ns::Foo::bar(int)")):
         t.ld("p", a, "-Map=p.map", *options)
         text = (t.dir / "p.map").read_text()

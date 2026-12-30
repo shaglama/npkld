@@ -268,7 +268,7 @@
         },
         "checks": {
           "type": "array",
-          "minItems": 11,
+          "minItems": 12,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -286,6 +286,7 @@
                   "Relro",
                   "Exports",
                   "GnuHash",
+                  "Versions",
                   "DynamicTags",
                   "Relocations",
                   "KeptRelocations",

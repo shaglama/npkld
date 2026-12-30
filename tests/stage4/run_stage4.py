@@ -745,7 +745,7 @@ for r in json.load(open({str(sample_file)!r})):
 """])
     assert sv.returncode == 0, f"ElfAuditReportV1 schema validation failed: {sv.stderr}"
 
-    # 2. 55 planted-fault outputs — each must be caught by its EXACT named check!
+    # 2. Outputs with one planted fault each, which its named check has to find.
     base_pie = (d / "p_0").read_bytes()
     base_dso = (d / "lib_0.so").read_bytes()
     base_static = (d / "s_0").read_bytes()
@@ -1002,8 +1002,43 @@ words: .quad f, g
     fault_in_stub("54_stub_without_endbr64", ef_marked, ".plt.sec", 0, "<I", lambda v: 0x90909090)
     fault_in_stub("55_branch_tracking_claimed", ef_pie, ".note.gnu.property", 16, "<I", lambda v: v & ~0x8000)
 
+    # --- An address where the loader won't change it ---
+    # The one of a routine for exceptions. It stood there as a distance.
+    (d / "routine.s").write_text(".globl _start\n_start: .cfi_startproc\n.cfi_personality 0x1b, routine\nret\n.cfi_endproc\n"
+                                 '.globl routine\nroutine: ret\n.section .note.GNU-stack,"",@progbits\n')
+    subprocess.run([CC, "-c", d / "routine.s", "-o", d / "routine.o"], check=True)
+    assert run_cmd([NPKLD, "-pie", "--eh-frame-hdr", "-o", str(d / "routine"), str(d / "routine.o")]).returncode == 0
+    base_routine = (d / "routine").read_bytes()
+    records = elf_audit.ElfFile(base_routine, "routine").section_by_name(".eh_frame")["sh_offset"]
+    assert base_routine[records + 9:records + 18] == b"zPR\0\x01\x78\x10\x06\x1b", base_routine[records:records + 32]
+    mutate_and_check("56_eh_address_that_moves", base_routine, "PieExec", [], [], "UnwindTable",
+                     lambda b: struct.pack_into("<B", b, records + 17, 0x0B))
+
+    # --- 5 faults in versions ---
+    # A library with two of its own, the second one after the first, and one of the C library's.
+    (d / "versioned.map").write_text("V1 { global: f; local: *; };\nV2 { global: g; } V1;\n")
+    (d / "versioned.c").write_text('int puts(const char *); int f(void) { return puts(""); } int g(void) { return f(); }\n')
+    subprocess.run([CC, "-fPIC", "-c", d / "versioned.c", "-o", d / "versioned.o"], check=True)
+    r = run_cmd([NPKLD, "-shared", "-soname", "versioned.so", "--version-script", str(d / "versioned.map"),
+                 "-o", str(d / "versioned.so"), str(d / "versioned.o"), *LIB_DIRS, "-lc"])
+    assert r.returncode == 0, r.stderr
+    ef_versioned = elf_audit.ElfFile((d / "versioned.so").read_bytes(), "versioned.so")
+    whole = elf_audit.check_versions(ef_versioned)
+    assert (whole["result"], whole["examined"]) == ("Passed", 3 + 1 + 4), whole
+
+    def fault_in_version(name: str, kind: int, at: int, fmt: str, change):
+        where = ef_versioned.section_by_type(kind)["sh_offset"] + at
+        mutate_and_check(name, ef_versioned.data, "SharedDso", [], [], "Versions",
+                         lambda b: struct.pack_into(fmt, b, where, change(struct.unpack_from(fmt, b, where)[0])))
+
+    fault_in_version("57_library_with_other_hash", elf_audit.SHT_GNU_VERDEF, 8, "<I", lambda v: v + 1)
+    fault_in_version("58_version_with_other_hash", elf_audit.SHT_GNU_VERDEF, 28 + 8, "<I", lambda v: v ^ 16)
+    fault_in_version("59_two_versions_of_one_number", elf_audit.SHT_GNU_VERDEF, 28 + 4, "<H", lambda v: v + 1)
+    fault_in_version("60_version_of_other_library", elf_audit.SHT_GNU_VERNEED, 4, "<I", lambda v: v + 1)
+    fault_in_version("61_name_with_missing_version", elf_audit.SHT_GNU_VERSYM, 2 * 3, "<H", lambda v: 9)
+
     print("AT-22 pass: 135 outputs across all 5 LinkModes audited & schema-validated + 24 outputs with their inputs "
-          "+ all 55/55 planted faults caught by exact named check")
+          "+ all 61/61 planted faults caught by exact named check")
 
 
 def main():

@@ -75,9 +75,10 @@ func:cie_hash = uint64(Session->:s, EhCie->:c) never fails {
 // header without a table does that much for records that are copied as they are.
 fixed uint64:HDR_WITHOUT_TABLE = 8u64;
 
-// .eh_frame sections that hold something this linker can't take apart are
-// copied whole.
+// If something in an .eh_frame section can't be taken apart, all of them are copied whole.
+// They're worth a header unless a linker script drops them.
 func:has_copied_records = bool(Session->:s) never fails {
+    if (!s.eh_fallback_raw) { pass false; }
     for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || sec.body != SecBody.FromFile || sec.sh_size == 0u64) { continue; }

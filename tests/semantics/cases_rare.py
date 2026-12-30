@@ -88,8 +88,9 @@ def objects_that_ask_for_no_copies(t):
     elf = t.elf(t.link("p", direct, asks, "-no-pie", "lib.so"))
     expect(properties(elf).get(NEEDED, 0), 0, "the property of a program with a copy")
     expect(t.run("p").rc, 7, "exit code of the program with a copy")
-    elf = t.elf(t.link("p", t.obj("m.c", user, "-fPIE", "-mno-direct-extern-access"), "-pie", "lib.so"))
+    elf = t.elf(t.link("p", t.obj("n.c", user, "-fPIE", "-mno-direct-extern-access"), "-pie", "lib.so"))
     expect((properties(elf).get(NEEDED), t.run("p").rc), (1, 7), "property and exit code of a program without")
+    t.refused(t.cc_link("p", direct, "-no-pie", "lib.so", "-Wl,-z,indirect-extern-access"), "NPKLD-SYM-004", "value")
 
 
 @case(differs={"lld": "knows no such keyword"})
@@ -363,8 +364,9 @@ def libraries_that_objects_ask_for(t):
     t.obj("lib/plain.c", "int two(void){ return 5; }")
     calls = "int chain(void), two(void); int main(void){ return chain() * 10 + two(); }"
     by_name = t.obj("a.c", asks_for("chain", "two") + calls)
+    # What was asked for twice is there once. For ld.lld that holds only for archives.
     for asked, value in (("chain", "two"), 42), (("chain", "plain.o"), 45), (("chain", "lib/libtwo.a"), 42), (
-            ("two", "chain", "two"), 42):
+            ("two", "chain", "two"), 42), *[(("chain", "plain.o", "plain.o"), 45)][:t.linker != "lld"]:
         main = t.obj("m.c", asks_for(*asked) + calls)
         for more in [], ["-static"]:
             expect(t.run(t.link("p", main, "-Llib", *more)).rc, value, f"an object that asks for {asked} {more}")
@@ -609,6 +611,8 @@ def sections_that_move_to_be_aligned(t):
         t.file("s.ld", f"SECTIONS {{ . = 0x401000; .text : {{ *(.text) }} . = {address}; .data : {{ *(.data) }} }}")
         r = t.ld_try("-o", "p", a, "-T", "s.ld", "--warn-section-align")
         expect((r.rc, ".data" in r.err, ".text" in r.err), (0, moves, False), f"exit code and warnings with {address}")
+        if t.npkld:
+            expect(r.err.count(".data from"), int(moves), "how often it says so")
         expect(t.ld_try("-o", "p", a, "-T", "s.ld").err, "", "without the option")
     t.refused(t.ld_try("-o", "p", a, "-T", "s.ld", "--warn-section-align", "--fatal-warnings"), "NPKLD-SCR-023", ".data")
 
@@ -639,6 +643,7 @@ def outputs_in_spite_of_errors(t):
         expect((t.dir / "p").exists(), False, f"an output without the option for {what}")
         if t.npkld:
             t.refused(link("--noinhibit-exec", "--fatal-warnings"), code, what)
+            expect((t.dir / "p").exists(), False, f"an output with --fatal-warnings for {what}")
         r = link("--noinhibit-exec")
         expect(r.rc, 0, f"exit code of the link for {what} ({r.err})")
         expect_in(what, r.err, "what is wrong")
@@ -701,8 +706,30 @@ def absolute_names_from_somewhere_else(t):
     for file in "/some/where/a.o", "/some/s.ld":
         t.refused(t.ld_try("-o", "p", file), "NPKLD-CLI-004", file)
         t.ld("p", "--chroot", "root", file)
-    if t.npkld:  # for ld.lld, directories stay where they are
+    t.file("root/some/t.ld", "SECTIONS { . = 0x700000; .text : { *(.text) } }")
+    t.file("root/some/names", "_start")
+    if t.npkld:  # for ld.lld, directories stay where they are, and so do the scripts of -T
         t.ld("p", "--chroot", "root", "-L/some/where", "-l:a.o")
+        elf = t.elf(t.ld("p", "--chroot", "root", "-T", "/some/t.ld", "/some/where/a.o", "--retain-symbols-file=/some/names"))
+        expect((elf.section(".text")["sh_addr"], elf.sym_names()), (0x700000, ["_start"]), "what the files say")
+
+
+@case(differs={"bfd": "has no such option"})
+def names_of_all_lengths_in_an_archive(t):
+    """--reproduce: a name of more than 100 bytes stands in two parts or in a record of its own. All come back."""
+    before = len(f"case{t.dir}/")
+    any_of_them = (t.dir / t.obj("b.s", 'nop\n.ascii "which"')).read_bytes()
+    files = {}
+    for length in range(max(150, before + 1), 160):
+        for rest in range(98, 104):
+            path = f"{'d' * (length - before)}/{'f' * (rest - 2)}.o"
+            files[path] = any_of_them.replace(b"which", f"{len(files):5}".encode())
+            t.file(path, files[path])
+    t.ld("p", t.obj("a.s", RET), *files, "--reproduce=case.tar")
+    with tarfile.open(t.dir / "case.tar") as tar:
+        found = {name.removeprefix(f"case{t.dir}/"): tar.extractfile(name).read() for name in tar.getnames() if name.endswith("ff.o")}
+    expect(list(found), list(files), "names in the archive")
+    expect(found, files, "files in the archive")
 
 
 @case

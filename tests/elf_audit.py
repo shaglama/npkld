@@ -2,9 +2,8 @@
 """Independent ELF64 output auditor for npkld (doc 04 section 2, WP-36).
 
 Shares zero code with npkld. Parses an output ELF64 file and optional input
-object files, verifies all 10 checks (Mapping, Sections, Relro, Exports, GnuHash, DynamicTags,
-Relocations, KeptRelocations, Stubs, UnwindTable,
-Compressed), and emits ElfAuditReportV1 JSON.
+object files, makes its checks (Mapping, Sections, Relro, Exports, GnuHash, Versions, DynamicTags,
+Relocations, KeptRelocations, Stubs, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
 """
 
 import argparse
@@ -21,7 +20,7 @@ try:
 except ImportError:
     zstd = None  # it came with Python 3.14
 
-AUDIT_VERSION = "1.3.0"
+AUDIT_VERSION = "1.4.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
@@ -795,6 +794,96 @@ def check_gnu_hash(elf: ElfFile) -> dict:
 
     res = "Passed" if not findings else "Failed"
     out = {"name": "GnuHash", "result": res, "examined": examined}
+    if findings:
+        out["findings"] = findings[:20]
+    return out
+
+
+def chain(raw: bytes, at: int, layout: str, count: int):
+    """`count` records from `at` on. Each one ends with the distance to the next, and the last one with 0."""
+    for left in range(count - 1, -1, -1):
+        if at < 0 or at + struct.calcsize(layout) > len(raw):
+            raise ValueError(f"a record at {at:#x} isn't inside its section")
+        record = struct.unpack_from(layout, raw, at)
+        if bool(record[-1]) != bool(left):
+            raise ValueError(f"the record at {at:#x} says that the next one is {record[-1]} bytes on, and {left} are left")
+        yield at, record[:-1]
+        at += record[-1]
+
+
+def check_versions(elf: ElfFile) -> dict:
+    """The versions that a library defines (.gnu.version_d), those that the image needs of its libraries
+    (.gnu.version_r), and which of all of them each name has (.gnu.version)."""
+    defined, needed, names = (elf.section_by_type(t) for t in (SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_GNU_VERSYM))
+    if not (defined or needed or names):
+        return {"name": "Versions", "result": "DoesNotApply", "examined": 0}
+    findings, examined = [], 0
+    entries = elf.read_dynamic()
+    tags = dict(entries)
+    for sh, tag, count_tag in ((defined, DT_VERDEF, DT_VERDEFNUM), (needed, DT_VERNEED, DT_VERNEEDNUM), (names, DT_VERSYM, None)):
+        if not sh:
+            continue
+        if tags.get(tag) != sh["sh_addr"]:
+            findings.append(f"{sh['name']} is at {sh['sh_addr']:#x}, and .dynamic says {tags.get(tag)}")
+        if count_tag and tags.get(count_tag) != sh["sh_info"]:
+            findings.append(f"{sh['name']} has {sh['sh_info']} records, and .dynamic says {tags.get(count_tag)}")
+
+    def strings(sh: dict) -> bytes:
+        return elf.section_bytes(elf.shdrs[sh["sh_link"]]) if sh["sh_link"] < len(elf.shdrs) else b""
+
+    own, all_of_them = set(), {0: "", 1: ""}  # by number: 0 is for local names, 1 for those without a version
+
+    def enter(number: int, hashed: int, version: str):
+        if hashed != sysv_hash(version):
+            findings.append(f"version {version} has the hash {hashed:#x}, not {sysv_hash(version):#x}")
+        if number in all_of_them and (number, version) != (1, all_of_them[1]):
+            findings.append(f"version {version} has the number {number}, as {all_of_them[number]!r} does")
+        all_of_them[number] = version
+
+    try:
+        if defined:
+            raw, text = elf.section_bytes(defined), strings(defined)
+            for at, (form, flags, number, count, hashed, first) in chain(raw, 0, "<HHHHIII", defined["sh_info"]):
+                parts = [read_cstr(text, name) for _, (name,) in chain(raw, at + first, "<II", count)]
+                examined += 1
+                # The first record is about the library itself.
+                if (form, flags & 1, number == 1) != (1, int(at == 0), at == 0) or not parts:
+                    findings.append(f"{defined['name']}+{at:#x}: form {form}, flags {flags}, number {number}, {count} names")
+                    continue
+                if at == 0:
+                    called = [read_cstr(text, v) for t, v in entries if t == DT_SONAME]
+                    if called and called != parts:
+                        findings.append(f"the library is called {parts} here, and its DT_SONAME is {called}")
+                    all_of_them[1] = parts[0]
+                enter(number, hashed, parts[0])
+                own.add(number)
+        if needed:
+            raw, text = elf.section_bytes(needed), strings(needed)
+            libraries = [read_cstr(text, v) for t, v in entries if t == DT_NEEDED]
+            for at, (form, count, file, first) in chain(raw, 0, "<HHIII", needed["sh_info"]):
+                library = read_cstr(text, file)
+                if form != 1 or library not in libraries:
+                    findings.append(f"{needed['name']}+{at:#x}: form {form}, versions of {library}, needed are {libraries}")
+                for _, (hashed, flags, number, name) in chain(raw, at + first, "<IHHII", count):
+                    examined += 1
+                    enter(number, hashed, read_cstr(text, name))
+    except ValueError as damaged:
+        findings.append(str(damaged))
+    if names:
+        syms = elf.read_symtab(SHT_DYNSYM)
+        raw = elf.section_bytes(names)
+        numbers = [n & 0x7FFF for n in struct.unpack(f"<{len(raw) // 2}H", raw[:len(raw) // 2 * 2])]
+        if len(numbers) != len(syms):
+            findings.append(f"{len(numbers)} numbers for {len(syms)} names")
+        for sym, number in zip(syms, numbers):
+            examined += 1
+            if number not in all_of_them:
+                findings.append(f"{sym['name']} has the version {number}, which isn't there")
+            elif sym["shndx"] == SHN_UNDEF and number > 1 and number in own:
+                findings.append(f"{sym['name']} is another file's, and has the version {all_of_them[number]} of this one")
+    elif own or len(all_of_them) > 2:
+        findings.append("there are versions, but no .gnu.version")
+    out = {"name": "Versions", "result": "Failed" if findings else "Passed", "examined": examined}
     if findings:
         out["findings"] = findings[:20]
     return out
@@ -1702,6 +1791,18 @@ def check_compressed(elf: ElfFile) -> dict:
     return out
 
 
+def check_tables(elf: ElfFile) -> list:
+    """Whatever can be seen from the file alone, without the options and inputs it was made with."""
+    return [
+        check_gnu_hash(elf),
+        check_versions(elf),
+        check_kept_relocs(elf),
+        check_stubs(elf),
+        check_unwind_table(elf),
+        check_compressed(elf),
+    ]
+
+
 def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -> dict:
     data = Path(output_path).read_bytes()
     elf = ElfFile(data, output_path)
@@ -1713,13 +1814,9 @@ def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -
         check_sections(elf),
         check_relro(elf, zf),
         check_exports(elf, link_mode, zf, inputs),
-        check_gnu_hash(elf),
         check_dynamic_tags(elf, link_mode, zf),
         check_relocations(elf, inputs, link_mode, zf),
-        check_kept_relocs(elf),
-        check_stubs(elf),
-        check_unwind_table(elf),
-        check_compressed(elf),
+        *check_tables(elf),
     ]
 
     return {

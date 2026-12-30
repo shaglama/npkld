@@ -9,7 +9,8 @@ and the commands of a job that fails can be repeated.
 In every fourth job npkld joins some of the inputs with -r first. That must change nothing,
 whichever linker goes on with the object. In every third, the objects of the archives stand
 between --start-lib and --end-lib instead, which must change nothing either. In every fifth,
-unless it asks for -s, both linkers keep the relocations, and the audit looks at npkld's.
+unless it asks for -s, both linkers keep the relocations. The audit looks at the tables of all
+that npkld makes.
 """
 
 import argparse
@@ -329,11 +330,12 @@ def run_batch(args_tuple):
             if e_lld.returncode != 0 or e_lld.stdout.strip() != job["expect_out"]:
                 failures.append((job["idx"], job["scen"], f"lld run={e_lld.returncode} {e_lld.stdout.strip()!r} != want {job['expect_out']!r}"))
                 continue
-            if "--emit-relocs" in job["flags"]:
-                kept = elf_audit.check_kept_relocs(elf_audit.ElfFile(pathlib.Path(out_npk).read_bytes(), out_npk))
-                if kept["result"] != "Passed":
-                    failures.append((job["idx"], job["scen"], f"kept relocations: {kept}"))
-                    continue
+            checks = elf_audit.check_tables(elf_audit.ElfFile(pathlib.Path(out_npk).read_bytes(), out_npk))
+            wrong = [check for check in checks if check["result"] == "Failed" or (
+                "--emit-relocs" in job["flags"] and check["name"] == "KeptRelocations" and check["result"] != "Passed")]
+            if wrong:
+                failures.append((job["idx"], job["scen"], f"the audit finds {str(wrong)[:300]}"))
+                continue
             passed += 1
     return passed, failures
 

@@ -82,8 +82,9 @@ func:goal = Goal(Stand:kind, int64:at, uint64:addend) pure never fails {
     pass Goal{ kind: kind, at: at, addend: addend };
 };
 
-// What a relocation of `sec` refers to from now on.
-func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
+// What a relocation of `sec` refers to from now on. The addend for an output section takes some
+// time, and it's only right if `with_addend` asks for it.
+func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel, bool:with_addend) never fails {
     int64:k = s.files[sec.file.i - 1i64].first_sym + rel.sym_index;
     InputSym:isym = s.input_syms[k];
     uint64:addend = rel.r_addend =>! uint64;
@@ -111,6 +112,7 @@ func:goal_of = Goal(Session->:s, InputSec->:sec, InputReloc:rel) never fails {
     if (!is_sum) { pass raw goal(Stand.Dropped, 0i64, 0u64); } // there's only the symbol of another file
     uint32:number = raw section_number(s, home);
     if (number == SEC_ABS) { pass raw goal(Stand.Dropped, 0i64, 0u64); }
+    if (!with_addend) { pass raw goal(Stand.Section, number => int64, 0u64); }
     RelocValue:v = raw reloc_value(s, @isym, rel);
     pass raw goal(Stand.Section, number => int64, (v.sym +% v.add) -% s.out_secs[(number => int64) - 1i64].vaddr);
 };
@@ -175,7 +177,7 @@ func:take_reloc = bool(Session->:s, KeptRelocs->:o, InputSec->:sec, int64:ri, St
         InputSym:isym = s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
         if (raw hides_folded(s, sec, @isym)) { pass true; }
     }
-    Goal:g = raw goal_of(s, sec, rel);
+    Goal:g = raw goal_of(s, sec, rel, o.writes);
     if (raw reloc_redirected(s, sec, ri)) { g.at = (raw other_morestack(s)).i - 1i64; }
     if (g.kind == Stand.Dropped) { pass raw drop_reloc(s, o, sec, ri, part); }
     if (g.kind == Stand.Number && rel.r_type == R_X86_64_NONE) { pass true; }

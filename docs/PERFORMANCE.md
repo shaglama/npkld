@@ -54,11 +54,12 @@ What makes it fast, compared with a simple way of doing the same:
 
 - **Inputs are mapped, not read.** All files lie side by side in one range of addresses, so that a place in any input is one number. Members that aren't needed are never touched.
 - **Every name is stored once.** After that it's a number, and the symbol, the COMDAT group and the archive member of a name are found by this number, without a search. In `llvm`, archives and objects mention a name 850,000 times, and each of these costs one look into a hash table.
+- **A place in a section of strings is found at once.** Debug information refers to its names by where they stand in the input, millions of times. A table says for every 64 bytes which string begins there.
 - **Relocations stay in the inputs.** They are read where they lie, twice. All that the first pass leaves for the second is one byte for each.
 - **Long tables never move.** Each has a range of addresses of its own, large enough for anything, and grows in it without copying. Long ones ask the kernel for huge pages.
 - **The output is made in memory and written at once.** Contents are copied to their place a single time.
 
-One thread does all of it. Several could do the work on contents, relocations and the build ID, which is about a third of the time. The rest depends on the order of the inputs or changes tables that everything shares. So far, the simpler program was worth more than this third.
+One thread does all of it. Several could do the work on contents, relocations and the build ID, which is about a third of the time. The rest depends on the order of the inputs or changes tables that everything shares. The simpler program is worth more than this third, so it stays that way.
 
 ## Debug information
 

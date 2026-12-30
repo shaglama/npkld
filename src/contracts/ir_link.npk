@@ -96,6 +96,7 @@ pub struct:InputSec = {
     SecBody:body;
     int64:first_piece;   // range in Session.pieces, for SecBody.Pieces
     int64:piece_count;
+    int64:first_mark;    // of its own in Session.piece_marks
     SecId:pool;          // the section its pieces went to
     OutSecId:out_sec;
     uint64:out_offset;   // offset inside output section
@@ -107,7 +108,7 @@ pub func:no_input_sec = InputSec() pure never fails {
         sh_offset: 0u64, sh_size: 0u64, sh_link: 0u32, sh_info: 0u32,
         sh_addralign: 1u64, sh_entsize: 0u64, rel_off: 0i64, first_reloc: 0i64, reloc_count: 0i64,
         group: NO_GROUP, discarded: false, live: false, body: SecBody.FromFile,
-        first_piece: 0i64, piece_count: 0i64, pool: NO_SEC, out_sec: NO_OUT_SEC, out_offset: 0u64
+        first_piece: 0i64, piece_count: 0i64, first_mark: 0i64, pool: NO_SEC, out_sec: NO_OUT_SEC, out_offset: 0u64
     };
 };
 

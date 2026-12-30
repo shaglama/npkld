@@ -567,6 +567,9 @@ pub struct:Session = {
     List<ComdatGroup>:groups;
     Region:piece_map;
     Piece[]:pieces;            // of mergeable sections
+    Region:mark_map;
+    uint32[]:piece_marks;      // for each 64 bytes of these: which piece of the section they begin in
+    int64:last_piece;          // that find_piece has found
     List<Pool>:pools;          // the sections that those went to
     int64:first_made;          // where the linker's own begin in input_secs, or -1
     bool:has_linked;           // some section in the output has SHF_LINK_ORDER
@@ -928,6 +931,9 @@ pub func:session_init = Session() never fails {
         groups: raw list_init::<ComdatGroup>(8i64),
         piece_map: raw region_reserve(room / 32i64),
         pieces: raw no_table::<Piece>(),
+        mark_map: raw region_reserve(room / 64i64),
+        piece_marks: raw no_table::<uint32>(),
+        last_piece: 0i64,
         pools: raw list_init::<Pool>(8i64),
         first_made: 0i64 - 1i64,
         has_linked: false,

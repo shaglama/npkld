@@ -211,6 +211,8 @@ Exported symbols, `--keep-unique`, and what a script's expressions have asked fo
 
 After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in order of first use. That order depends only on the order of the files.
 
+Relocations say where in the input a string begins, in debug information millions of times and in any order. `Session.piece_marks` has the piece in which every 64 bytes of a section begin, so that only the few between two of these marks are looked at.
+
 With `-O2` or more, a string that others of its group end with gets no place of its own. It lies in the longest of these, unless its alignment doesn't allow that. To find them, the strings are sorted by their characters from the last to the first. Then each one that others end with stands right before one of these.
 
 **`.symtab`** begins with local symbols: hidden ones that the linker made, then for each file its own local ones and those of its global ones that nobody outside of the output can see, last those that `--defsym` made. The global ones follow in the order in which they were first named.

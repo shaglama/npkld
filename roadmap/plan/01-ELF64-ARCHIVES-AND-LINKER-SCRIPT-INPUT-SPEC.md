@@ -77,7 +77,7 @@ Such a definition is weaker than any other in an object, a script or an option, 
 - Members begin at even offsets, behind a 60-byte header that ends in `` `\n``. Sizes and offsets are decimal; anything else in the field is an error.
 - `!<arch>\n` with `/` (32-bit, big-endian) or `/SYM64/` (64-bit) as the index, told apart by that member's **name**. A small archive may have a 64-bit index.
 - `//` holds long names, ended by `/\n`; `/123` points into it. BSD's `#1/len` puts the name before the data, inside the member's size; a BSD index `__.SYMDEF` or `__.SYMDEF SORTED` is refused with advice to run `ranlib`.
-- Thin archives (`!<thin>\n`): index and name table are inside, members are paths relative to the archive's directory, opened with `nfs.open_beneath`. A name that leaves the directory is refused (`NPKLD-ARC-004`); a member that isn't there is an input that can't be read (`NPKLD-CLI-004`).
+- Thin archives (`!<thin>\n`): index and name table are inside, members are paths, relative to the archive's directory or whole ones. A member that isn't there is an input that can't be read (`NPKLD-CLI-004`). `/12:78` is a member of another archive: its path is at 12 in the table of names, and the member's header at 78 in that archive.
 - An archive with objects and no index is an error, not an empty archive. With `--whole-archive` it doesn't matter, as nobody asks the index.
 - An archive that's named again isn't read again. What it can give has been a candidate since the first time.
 

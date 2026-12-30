@@ -43,7 +43,6 @@ The others have these, and npkld refuses to do without them silently:
 | Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
-| Thin archives with members outside of the archive's directory | `NPKLD-ARC-004` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
 | `--icf`, `--gdb-index`, `--retain-symbols-file`, `--build-id=uuid` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |

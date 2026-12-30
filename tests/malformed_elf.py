@@ -11,7 +11,7 @@ Every damaged input runs with bounded time and output size:
   - exit 0 is allowed ONLY if elf_audit.py passes on the output (a linker script may
     ask for anything, so what it lays out isn't audited)
   - exit 2 is allowed ONLY when the output is over the limit, 256 MiB, or when a damaged
-    linker script names a file that isn't there
+    linker script or thin archive names a file that isn't there
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
 Two of five are linked with compressed debug sections, one in each format, and every third
@@ -39,7 +39,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CC = os.path.join(LLVM_BIN, "clang")
 KEPT = ROOT / "build/malformed"
 AUDIT_MEMORY = 2 << 30
-BINARIES = (b"\x7fELF\x02\x01\x01", b"!<arch>", b"!<thin>")
+THIN = b"!<thin>"
+BINARIES = (b"\x7fELF\x02\x01\x01", b"!<arch>", THIN)
 PACKED = [["--compress-debug-sections=zlib"], ["--compress-debug-sections=zstd"]]
 
 
@@ -110,7 +111,7 @@ SECTIONS {
 
 
 def build_seed_corpus(cdir: pathlib.Path) -> tuple:
-    """Directed malformed cases, the valid files that others are made from (objects, an archive, a
+    """Directed malformed cases, the valid files that others are made from (objects, archives, a
     shared library, linker scripts), and a program."""
     (cdir / "ok.s").write_text(r'''
 .text
@@ -152,10 +153,17 @@ _start:
     subprocess.run([NPKLD, "-shared", "-soname", "libs.so", "-o", str(cdir / "ok.so"), str(cdir / "s.o")], check=True)
     ok_so = (cdir / "ok.so").read_bytes()
 
+    # A thin archive names files, and members of other archives. The damaged ones look for them from
+    # directories beside this one.
+    made = cdir.parent / "work/made"
+    made.mkdir()
+    subprocess.run(["ar", "rcsT", "thin.a", "../../corpus/ok.a", "../../corpus/s.o"], cwd=made, check=True)
+    thin_arc = (made / "thin.a").read_bytes()
+
     directed = []
 
-    def add_dir(name: str, data: bytes, extra_args=None):
-        directed.append((name, data, extra_args or []))
+    def add_dir(name: str, data: bytes, extra_args=None, code=1):
+        directed.append((name, data, extra_args or [], code))
 
     # 1. Empty & short files
     add_dir("empty", b"")
@@ -221,13 +229,13 @@ _start:
     add_dir("arc_oversize_member", b"!<arch>\n" + b"/               0           0     0     0       999999999 `\nxxxx")
     add_dir("arc_no_index", b"!<arch>\n" + b"foo.o/          0           0     0     644     " + f"{len(ok_obj):<10}".encode() + b"`\n" + ok_obj)
     add_dir("arc_bsd_symdef", b"!<arch>\n" + b"__.SYMDEF       0           0     0     644     4         `\n\x00\x00\x00\x00")
-    add_dir("arc_thin_escape", b"!<thin>\n" + b"/               0           0     0     0       4         `\n\x00\x00\x00\x00" +
-            b"../escape.o/    0           0     0     644     10        `\n", extra_args=["--whole-archive"])
+    add_dir("arc_thin_missing", b"!<thin>\n" + b"/               0           0     0     0       4         `\n\x00\x00\x00\x00" +
+            b"../escape.o/    0           0     0     644     10        `\n", extra_args=["--whole-archive"], code=2)
 
     # 6. Self-including implicit linker script
     self_scr = cdir / "self_inc.ld"
     self_scr.write_text(f"INPUT ( {self_scr} )\n")
-    directed.append(("script_self_cycle", None, [str(self_scr)]))
+    directed.append(("script_self_cycle", None, [str(self_scr)], 1))
 
     subprocess.run([CC, "-c", "-O1", "-fPIC", "-fcommon", "rich.c", "-o", "rich.o"], cwd=cdir, check=True)
     rich_obj = (cdir / "rich.o").read_bytes()
@@ -239,7 +247,7 @@ _start:
                                  '.section .note.GNU-stack,"",@progbits\n')
     subprocess.run([CC, "-c", "user.s", "-o", "user.o"], cwd=cdir, check=True)
 
-    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, *scripts, ok_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, *scripts, ok_arc, thin_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
     return directed, seeds, (cdir / "program").read_bytes()
 
 
@@ -293,7 +301,8 @@ def bad_exit(r: subprocess.CompletedProcess, data: bytes) -> str:
     """What is wrong with how npkld ended, or "" if nothing is."""
     if r.returncode == 1:
         return "" if b"NPKLD-" in r.stderr else f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}"
-    unread = data[:7] not in BINARIES and b"NPKLD-CLI-004" in r.stderr
+    names_files = data[:7] == THIN or data[:7] not in BINARIES
+    unread = names_files and b"NPKLD-CLI-004" in r.stderr
     if r.returncode == 0 or (r.returncode == 2 and (unread or b"NPKLD-OUT-001" in r.stderr)):
         return ""
     return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
@@ -423,7 +432,7 @@ def main():
 
         # 1. Run every directed malformed case first!
         dir_pass = 0
-        for name, data, extra in directed:
+        for name, data, extra, code in directed:
             if data is not None:
                 p = cdir / f"dir_{name}"
                 p.write_bytes(data)
@@ -431,7 +440,7 @@ def main():
             else:
                 cmd = [NPKLD, "-static", "-o", str(wdir / f"out_{name}")] + extra
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            if r.returncode != 1 or "NPKLD-" not in r.stderr:
+            if r.returncode != code or "NPKLD-" not in r.stderr:
                 print(f"AT-25 DIRECTED FAIL [{name}]: rc={r.returncode} stderr={r.stderr!r}", file=sys.stderr)
                 sys.exit(1)
             dir_pass += 1

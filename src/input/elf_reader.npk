@@ -36,9 +36,10 @@ pub func:load_fd_bytes = bool(Session->:s, int64:file, int64->:out_off, int64->:
     pass off >= 0i64;
 };
 
-// Load a file by name.
-pub func:load_file_bytes = bool(Session->:s, string:path, int64->:out_off, int64->:out_len) never fails {
+// Load a file by name. If that fails, the message is about `by`, which names the file.
+pub func:load_file_for = bool(Session->:s, string:path, Place:by, int64->:out_off, int64->:out_len) never fails {
     bool:ok = false;
+    (<-out_off) = 0i64 - 2i64; // not read
     Result<cstring>:cp = to_cstring(path);
     if (!cp.is_error) {
         Result<fd>:rf = open(cp.value, ((O_RDONLY | O_CLOEXEC) => int32) => int64, 0i64);
@@ -50,8 +51,12 @@ pub func:load_file_bytes = bool(Session->:s, string:path, int64->:out_off, int64
     }
     if (ok) { drop note_read(s, path); pass true; }
     string:why = raw why_unread(path, (<-out_off) == (0i64 - 1i64));
-    discard(raw diag_simple(s, CLI_INPUT_READ, string_concat(path, why)));
+    discard(raw diag_record(s, CLI_INPUT_READ, string_concat(path, why), by));
     pass false;
+};
+
+pub func:load_file_bytes = bool(Session->:s, string:path, int64->:out_off, int64->:out_len) never fails {
+    pass raw load_file_for(s, path, raw no_place(), out_off, out_len);
 };
 
 pub func:has_elf_magic = bool(Session->:s, int64:off, int64:len) never fails {

@@ -371,6 +371,30 @@ def thin_archives_name_their_members(t):
         expect(t.run(t.link("p", "main.o", *args)).rc, 42, f"exit code with {args}")
 
 
+@case(differs={"lld": "knows no members of other archives"})
+def thin_archives_with_members_elsewhere(t):
+    """The members may stand in any directory, and may be those of another archive, thin or not."""
+    for name in ("obj", "lib", "other"):
+        (t.dir / name).mkdir()
+    main = t.obj("main.c", "int a(void); int main(void){ return a(); }")
+    for name, then in (("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")):
+        t.obj(f"{name}.c", f"int {then}(void); int {name}(void){{ return {then}(); }}")
+    t.obj("e.c", "int e(void){ return 42; }")
+    os.replace(t.dir / "a.o", t.dir / "obj/a.o")
+    os.replace(t.dir / "c.o", t.dir / "a_name_that_needs_the_long_table.o")
+    t.ar("other/libplain.a", "b.o", "a_name_that_needs_the_long_table.o")
+    t.must(["ar", "rcsT", "other/libthin.a", "d.o"])
+    t.must(["ar", "rcsT", "lib/liball.a", "obj/a.o", "other/libplain.a", "other/libthin.a", str(t.dir / "e.o")])
+    for args in (["lib/liball.a"], [str(t.dir / "lib/liball.a")], ["-Wl,--whole-archive", "lib/liball.a", "-Wl,--no-whole-archive"],
+                 ["lib/liball.a", "other/libplain.a", "lib/liball.a"]):
+        expect(t.run(t.link("p", main, *args)).rc, 42, f"exit code with {args}")
+    said = t.must([t.ld_path, "-r", "--whole-archive", "lib/liball.a", "-o", "r.o", "--trace"]).out
+    if t.npkld:
+        expect(said.split(), ["lib/liball.a(../obj/a.o)", "lib/../other/libplain.a(b.o)",
+                              "lib/../other/libplain.a(a_name_that_needs_the_long_table.o)", "lib/liball.a(../d.o)",
+                              f"lib/liball.a({t.dir}/e.o)"], "the names of the members")
+
+
 @case
 def whole_archive_at_the_end(t):
     """--whole-archive may be the last thing on the command line."""

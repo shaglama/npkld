@@ -4,12 +4,11 @@
 // Magic sniffing dispatches each input to:
 //   - `\x7fELF`    -> elf_reader (ET_REL or ET_DYN), or an offer like an archive's (--start-lib)
 //   - `!<arch>\n`  -> regular archive (`/` 32-bit or `/SYM64/` 64-bit index, `//` long names, `#1/len`)
-//   - `!<thin>\n`  -> thin archive (members opened strictly via nfs.open_beneath)
+//   - `!<thin>\n`  -> thin archive (its members are files, or members of other archives)
 //   - otherwise    -> implicit linker script (depth <= 16, cycle detection)
 
 mod:archive;
 
-use "../../.nitpick/lib/nfs.npk".*;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
@@ -71,39 +70,17 @@ func:parse_ar_dec = bool(Session->:s, int64:off, int64:width, int64->:out) never
     pass true;
 };
 
-// Read a member of a thin archive: a file of its own, in the archive's directory or below.
-func:load_thin_member_bytes = bool(Session->:s, string:dir_path, string:rel_path,
-                                   Place:ap, int64->:out_off, int64->:out_len) never fails {
-    bool:ok = false;
-    bool:outside = false;
-    (<-out_off) = 0i64 - 2i64; // not read
-    Result<cstring>:cp = to_cstring(dir_path);
-    if (!cp.is_error) {
-        Result<fd>:rdfd = open(cp.value, ((O_RDONLY | O_DIRECTORY | O_CLOEXEC) => int32) => int64, 0i64);
-        if (!rdfd.is_error) {
-            Result<fd>:rmfd = open_beneath(rdfd.value, rel_path, O_RDONLY | O_CLOEXEC);
-            Result<NIL>:cd = close(rdfd.value);
-            if (cd.is_error) { }
-            if (rmfd.is_error) { outside = rmfd.err == CrossDevice || rmfd.err == EFsPath; }
-            if (!rmfd.is_error) {
-                ok = raw load_fd_bytes(s, rmfd.value => int64, out_off, out_len);
-                Result<NIL>:cm = close(rmfd.value);
-                if (cm.is_error) { }
-            }
-        }
-    }
-    string:path = raw path_join(dir_path, rel_path);
-    if (ok) { drop note_read(s, path); pass true; }
-    if (outside) { discard(raw diag_record(s, ARC_THIN_ESCAPE, rel_path, ap)); pass false; }
-    string:why = raw why_unread(path, (<-out_off) == (0i64 - 1i64));
-    discard(raw diag_record(s, CLI_INPUT_READ, string_concat(rel_path, why), ap));
-    pass false;
-};
-
 // --trace names every file that becomes part of the link.
 func:trace_file = NIL(Session->:s, FileId:fid) never fails {
     if (s.opts.trace) { drop print_out(string_concat(raw file_name_text(s, fid), "\n")); }
     pass NIL;
+};
+
+// A thin archive names its members from where it stands itself, unless with the whole path.
+func:member_path = string(Session->:s, Archive:arc, StrId:name) never fails {
+    string:text = raw str_text(s, name);
+    if (text.len > 0i64 && text.ptr[0i64] == 47u8) { pass text; }
+    pass raw path_join(raw str_text(s, arc.dir), text);
 };
 
 // Take a member into the link, once.
@@ -115,9 +92,19 @@ func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     int64:off = mem.data_off;
     int64:len = mem.data_len;
     if (arc.is_thin) {
-        Place:ap = raw place_of(arc.path, mem.name, NO_STR);
-        if (!(raw load_thin_member_bytes(s, raw str_text(s, arc.dir), raw str_text(s, mem.name), ap, @off, @len))) {
-            pass false;
+        Place:by = raw place_of(arc.path, mem.name, NO_STR);
+        string:path = raw member_path(s, arc, mem.name);
+        if (mem.inside == 0i64) {
+            if (!(raw load_file_for(s, path, by, @off, @len))) { pass false; }
+        } else {
+            int64:inner = raw member_of_nested(s, path, by, mem.inside);
+            if (inner < 0i64) { pass false; }
+            if (s.archive_members[inner].extracted) { pass true; }
+            s.archive_members[inner].extracted = true;
+            arc.path = s.archives[s.archive_members[inner].archive_idx].path;
+            mem.name = s.archive_members[inner].name;
+            off = s.archive_members[inner].data_off;
+            len = s.archive_members[inner].data_len;
         }
     }
     s.next_file_order = s.next_file_order + 1i64;
@@ -160,6 +147,15 @@ struct:ArchiveScan = {
     int64:names_len;
 };
 
+func:scan_of = ArchiveScan(StrId:path, int64:off, int64:len, bool:thin, int64:idx) never fails {
+    Place:place = raw no_place();
+    place.file = path;
+    pass ArchiveScan{
+        place: place, base: off, len: len, thin: thin, idx: idx, entry: 0i64,
+        index_off: 0i64, index_len: 0i64, names_off: 0i64, names_len: 0i64
+    };
+};
+
 func:refuse_archive = bool(Session->:s, ArchiveScan->:ar, int64:code, string:why) never fails {
     discard(raw diag_record(s, code, why, ar.place));
     pass false;
@@ -177,9 +173,10 @@ func:is_bsd_index = bool(Session->:s, StrId:name) never fails {
 };
 
 // The name of an object member: `name/`, `/123` for a long name in the `//` table,
-// or BSD's `#1/len`, which puts the name in front of the data.
+// or BSD's `#1/len`, which puts the name in front of the data. In a thin archive
+// `/123:456` is the member at 456 of the archive with this long name.
 func:member_name = bool(Session->:s, ArchiveScan->:ar, int64:hdr, int64:nlen,
-                        int64->:data, int64->:size, StrId->:name) never fails {
+                        int64->:data, int64->:size, StrId->:name, int64->:inside) never fails {
     uint8:c0 = s.raw_bytes[hdr];
     if (nlen >= 3i64 && c0 == 35u8 && s.raw_bytes[hdr + 1i64] == 49u8 && s.raw_bytes[hdr + 2i64] == 47u8) {
         int64:ext = 0i64;
@@ -195,8 +192,16 @@ func:member_name = bool(Session->:s, ArchiveScan->:ar, int64:hdr, int64:nlen,
         pass true;
     }
     if (nlen >= 2i64 && c0 == 47u8) {
+        int64:colon = 1i64;
+        while (colon < nlen && s.raw_bytes[hdr + colon] != 58u8) decreases nlen - colon { colon = colon + 1i64; }
+        if (colon < nlen) {
+            bool:ok = raw parse_ar_dec(s, hdr + colon + 1i64, nlen - (colon + 1i64), inside);
+            if (!ok || !ar.thin || (<-inside) == 0i64) {
+                pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "it doesn't say where in another archive the member is");
+            }
+        }
         int64:at = 0i64;
-        if (!(raw parse_ar_dec(s, hdr + 1i64, nlen - 1i64, @at)) || at >= ar.names_len) {
+        if (!(raw parse_ar_dec(s, hdr + 1i64, colon - 1i64, @at)) || at >= ar.names_len) {
             pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "its long name isn't in the table of names");
         }
         int64:start = ar.names_off + at;
@@ -256,10 +261,11 @@ func:read_members = bool(Session->:s, ArchiveScan->:ar) never fails {
             }
             StrId:name = NO_STR;
             int64:data_len = size;
-            if (!(raw member_name(s, ar, hdr, nlen, @data, @data_len, @name))) { pass false; }
+            int64:within = 0i64;
+            if (!(raw member_name(s, ar, hdr, nlen, @data, @data_len, @name, @within))) { pass false; }
             drop list_push(@s.archive_members, ArchiveMember{
                 archive_idx: ar.idx, name: name, file_off: pos,
-                data_off: is (ar.thin) : 0i64 - 1i64 : data, data_len: data_len, extracted: false
+                data_off: is (ar.thin) : 0i64 - 1i64 : data, data_len: data_len, inside: within, extracted: false
             });
         }
         pos = pos + 60i64;
@@ -280,6 +286,35 @@ func:member_at = int64(Session->:s, Archive:arc, int64:off) never fails {
         if (at < off) { lo = mid + 1i64; } else { hi = mid; }
     }
     pass 0i64 - 1i64;
+};
+
+// The member with its header at `inside` of an archive that a thin one names, or -1.
+func:member_of_nested = int64(Session->:s, string:path, Place:by, int64:inside) never fails {
+    StrId:name = raw intern_str(s, path);
+    int64:known = 0i64;
+    while (known < s.archives.count && !(s.archives[known].is_nested && s.archives[known].path.i == name.i))
+        decreases s.archives.count - known { known = known + 1i64; }
+    if (known == s.archives.count) {
+        int64:off = 0i64;
+        int64:len = 0i64;
+        if (!(raw load_file_for(s, path, by, @off, @len))) { pass 0i64 - 1i64; }
+        ArchiveScan:ar = raw scan_of(name, off, len, false, known);
+        if (!(raw is_regular_archive(s, off, len))) {
+            discard(raw refuse_archive(s, @ar, ARC_BAD_HEADER, "a thin archive has members of this file, which is no archive"));
+            pass 0i64 - 1i64;
+        }
+        int64:first = s.archive_members.count;
+        if (!(raw read_members(s, @ar))) { pass 0i64 - 1i64; }
+        drop list_push(@s.archives, Archive{
+            path: name, given: NO_STR, dir: NO_STR, is_thin: false, is_object: false, is_nested: true,
+            last_pos: s.input_pos, first_member: first, member_count: s.archive_members.count - first
+        });
+    }
+    int64:member = raw member_at(s, s.archives[known], inside);
+    if (member < 0i64) {
+        discard(raw diag_record(s, ARC_BAD_HEADER, string_concat(path, " has no such member"), by));
+    }
+    pass member;
 };
 
 // The name an index entry stands for: foo@@V is what a plain foo refers to.
@@ -348,23 +383,18 @@ func:take_all_members = bool(Session->:s, Archive:arc) never fails {
 func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, bool:thin, bool:whole) never fails {
     // Named again, an archive has nothing new to offer: what was wanted has been taken.
     for (int64:i in 0i64...s.archives.count) {
-        if (s.archives[i].path.i != path.i) { continue; }
+        if (s.archives[i].path.i != path.i || s.archives[i].is_nested) { continue; }
         s.archives[i].last_pos = s.input_pos;
         if (s.input_given.i > 0i64) { s.archives[i].given = s.input_given; }
         if (whole) { pass raw take_all_members(s, s.archives[i]); }
         pass true;
     }
-    Place:place = raw no_place();
-    place.file = path;
-    ArchiveScan:ar = ArchiveScan{
-        place: place, base: off, len: len, thin: thin, idx: s.archives.count, entry: 0i64,
-        index_off: 0i64, index_len: 0i64, names_off: 0i64, names_len: 0i64
-    };
+    ArchiveScan:ar = raw scan_of(path, off, len, thin, s.archives.count);
     int64:first = s.archive_members.count;
     if (!(raw read_members(s, @ar))) { pass false; }
     Archive:arc = Archive{
         path: path, given: s.input_given, dir: raw intern_str(s, raw path_dirname(raw str_text(s, path))),
-        is_thin: thin, is_object: false, last_pos: s.input_pos,
+        is_thin: thin, is_object: false, is_nested: false, last_pos: s.input_pos,
         first_member: first, member_count: s.archive_members.count - first
     };
     drop list_push(@s.archives, arc);
@@ -388,10 +418,11 @@ func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fa
     if (!(raw defined_names(s, path, off, len, @names))) { pass false; }
     int64:member = s.archive_members.count;
     drop list_push(@s.archive_members, ArchiveMember{
-        archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, extracted: false
+        archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, inside: 0i64,
+        extracted: false
     });
     drop list_push(@s.archives, Archive{
-        path: path, given: s.input_given, dir: NO_STR, is_thin: false, is_object: true,
+        path: path, given: s.input_given, dir: NO_STR, is_thin: false, is_object: true, is_nested: false,
         last_pos: s.input_pos, first_member: member, member_count: 1i64
     });
     for (int64:i in 0i64...names.count) {

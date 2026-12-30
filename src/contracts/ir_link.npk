@@ -472,6 +472,7 @@ pub struct:ArchiveMember = {
     int64:file_off;      // offset of member header inside archive raw_bytes
     int64:data_off;      // offset of member payload in Session.raw_bytes (or -1 for unextracted thin)
     int64:data_len;
+    int64:inside;        // in a thin archive: `name` is an archive, which has this member's header here; or 0
     bool:extracted;
 };
 
@@ -489,6 +490,7 @@ pub struct:Archive = {
     StrId:dir;           // directory containing the archive (for thin archives)
     bool:is_thin;
     bool:is_object;      // it's no archive, but an object behind --start-lib
+    bool:is_nested;      // only a thin archive names it, and that one has the index for its members
     int64:last_pos;      // InputFile.pos of its last mention, for --warn-backrefs
     int64:first_member;  // range in Session.archive_members
     int64:member_count;

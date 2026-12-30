@@ -80,7 +80,6 @@ pub fixed int64:ELF_STATIC_LIBRARY  = ELF + 12i64;
 pub fixed int64:ARC_BAD_HEADER      = ARC + 1i64;
 pub fixed int64:ARC_NO_INDEX        = ARC + 2i64;
 pub fixed int64:ARC_BSD_INDEX       = ARC + 3i64;
-pub fixed int64:ARC_THIN_ESCAPE     = ARC + 4i64;
 pub fixed int64:ARC_TRUNCATED       = ARC + 5i64;
 pub fixed int64:ARC_DUP_MEMBER      = ARC + 10i64; // doc 01 section 2.2: NPKLD-ARC-010
 
@@ -198,7 +197,6 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == ARC_BAD_HEADER)      { pass "invalid archive member header"; }
     if (code == ARC_NO_INDEX)        { pass "archive has object members but no symbol index"; }
     if (code == ARC_BSD_INDEX)       { pass "BSD archive index not supported; run ranlib"; }
-    if (code == ARC_THIN_ESCAPE)     { pass "thin archive member path escapes archive directory"; }
     if (code == ARC_TRUNCATED)       { pass "truncated archive"; }
     if (code == ARC_DUP_MEMBER)      { pass "symbol also provided by another archive member"; }
     if (code == SCR_UNKNOWN_FILE)    { pass "file is not an ELF object, an archive or a linker script"; }

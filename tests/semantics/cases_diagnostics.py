@@ -454,21 +454,6 @@ def archive_with_bsd_index(t):
     refuses(t, "NPKLD-ARC-003", "b.o", t.file("bad.a", bytes(data)), "-e", "main")
 
 
-@case(differs={"lld": "reads it", "bfd": "reads it"})
-def thin_archive_with_member_elsewhere(t):
-    """A thin archive only names files in its own directory or below."""
-    (t.dir / "sub").mkdir()
-    archive(t)
-    t.must(["ar", "rcsT", "sub/thin.a", "m.o"])
-    refuses(t, "NPKLD-ARC-004", "b.o", "sub/thin.a", "-e", "main", also="sub/thin.a(../m.o)")
-    # A link in the directory leads out of it just as well.
-    (t.dir / "sub/n.o").write_bytes((t.dir / "m.o").read_bytes())
-    t.must(["ar", "rcsT", "sub/link.a", "sub/n.o"])
-    (t.dir / "sub/n.o").unlink()
-    (t.dir / "sub/n.o").symlink_to("../m.o")
-    refuses(t, "NPKLD-ARC-004", "b.o", "sub/link.a", "-e", "main", also="sub/link.a(n.o)")
-
-
 @case
 def thin_archive_whose_member_is_gone(t):
     """The member of a thin archive is a file of its own, which may be missing."""
@@ -476,6 +461,28 @@ def thin_archive_whose_member_is_gone(t):
     t.must(["ar", "rcsT", "thin.a", "m.o"])
     (t.dir / "m.o").unlink()
     refuses(t, "NPKLD-CLI-004", "b.o", "thin.a", "-e", "main", also="thin.a(m.o)")
+
+
+@case
+def thin_archive_whose_archive_has_changed(t):
+    """For a member of another archive, a thin archive says where in it the member is."""
+    plain = archive(t)
+    t.must(["ar", "rcsT", "thin.a", plain])
+    old = (t.dir / plain).read_bytes()
+    at = str(old.index(b"m.o/"))
+    thin = (t.dir / "thin.a").read_bytes()
+    entry = b"/0:" + at.encode()
+    expect(thin.count(entry), 1, "names of members in the thin archive")
+    wrong = [("another place", thin.replace(entry, f"/0:{int(at) + 2:<{len(at)}}".encode()), old, f"{plain} has no such member"),
+             ("no place", thin.replace(entry, b"/0:" + b" " * len(at)), old, "where in another archive"),
+             ("the name of an object", thin, (t.dir / "m.o").read_bytes(), "which is no archive")]
+    for what, outer, inner, says in wrong:
+        t.file("bad.a", outer)
+        t.file(plain, inner)
+        result = t.ld_try("b.o", "bad.a", "-e", "main")
+        expect(result.rc != 0, True, f"refused with {what}")
+        if t.npkld:
+            t.refused(result, "NPKLD-ARC-001", says)
 
 
 @case(differs={"lld": "has no such option", "bfd": "has no such option"})

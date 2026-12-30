@@ -113,7 +113,6 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-ARC-001` | Error | invalid archive member header | The archive is damaged. |
 | `NPKLD-ARC-002` | Error | archive has object members but no symbol index | Run `ranlib` on it. |
 | `NPKLD-ARC-003` | Error | BSD archive index not supported; run ranlib | GNU's or LLVM's `ranlib` make the usual index. |
-| `NPKLD-ARC-004` | Error | thin archive member path escapes archive directory | A thin archive may only name files in its own directory and below. |
 | `NPKLD-ARC-005` | Error | truncated archive | The archive ends within a member. |
 | `NPKLD-ARC-010` | Warning | symbol also provided by another archive member | `--warn-archive-duplicates`: the note says which member was taken. |
 

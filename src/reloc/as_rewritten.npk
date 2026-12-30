@@ -33,7 +33,9 @@ func:describe_load = NIL(Session->:s, InputSec->:sec, InputReloc->:rel) never fa
         pass NIL;
     }
     rel.r_type = R_X86_64_PC32;
-    if (op == 0FFhexu8 && s.raw_bytes[at - 1i64] == 025hexu8) { rel.r_offset = rel.r_offset -% 1u64; } // a jump
+    if (op != 0FFhexu8) { pass NIL; }
+    // A jump is shorter now and has its nop behind it, and a call may have it there too.
+    if (s.raw_bytes[at - 1i64] == 025hexu8 || s.opts.filler_behind) { rel.r_offset = rel.r_offset -% 1u64; }
     pass NIL;
 };
 

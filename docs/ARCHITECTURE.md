@@ -193,7 +193,9 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | File | What it does |
 | --- | --- |
 | `src/driver/cli.npk` | options, from arguments and response files |
-| `src/driver/search_paths.npk` | where libraries and scripts are looked for |
+| `src/driver/option_values.npk` | what the values of options mean |
+| `src/driver/z_keywords.npk` | the keywords of `-z` |
+| `src/driver/search_paths.npk` | where libraries and scripts are looked for, and which files take the place of others |
 | `src/driver/trace.npk` | `-y`, which tells where a symbol is defined and used |
 
 ### `input`: reading
@@ -216,7 +218,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts and dynamic lists |
-| `src/input/name_list.npk` | the names of `--retain-symbols-file` |
+| `src/input/name_list.npk` | the lists of `--retain-symbols-file` and `--remap-inputs-file` |
 
 ### `resolve`: names, and what is kept
 
@@ -265,7 +267,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/layout/relr.npk` | `.relr.dyn`, the packed form |
 | `src/layout/eh_frame_hdr.npk` | `.eh_frame` and its search table |
 | `src/layout/property_note.npk` | `.note.gnu.property` |
-| `src/layout/package_note.npk` | `.note.package` |
+| `src/layout/package_note.npk` | `.note.package`, and npkld's name in `.comment` |
 
 ### `reloc`: values
 
@@ -294,6 +296,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/cross_table.npk` | `--cref` |
 | `src/emit/memory_usage.npk` | `--print-memory-usage` |
 | `src/emit/dep_file.npk` | `--dependency-file` |
+| `src/emit/archive_reports.npk` | `--why-extract`, `--print-archive-stats` |
 
 ### `io`: tools
 
@@ -318,7 +321,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 
 Build with `scripts/build.sh -O2 src/npkld.npk`, and run the tests that [TESTING.md](TESTING.md) describes. In each case below, a test fails if a step is forgotten.
 
-**An option.** Add a field to `Options` in `src/contracts/session.npk`, its first value to `options_default`, and its name to `src/driver/cli.npk`. Describe it in [OPTIONS.md](OPTIONS.md); `tests/check_docs.py` compares that page with the code. Add a case to `tests/semantics/cases_options.py` and see whether ld.lld and GNU ld agree with it.
+**An option.** Add a field to `Options` in `src/contracts/session.npk`, its first value to `options_default`, and its name to `src/driver/cli.npk`, or to `src/driver/z_keywords.npk` for a keyword of `-z`. Describe it in [OPTIONS.md](OPTIONS.md); `tests/check_docs.py` compares that page with the code. Add a case to `tests/semantics/cases_options.py` or `tests/semantics/cases_rare.py` and see whether ld.lld and GNU ld agree with it.
 
 **A message.** Add its number, severity and text to `src/contracts/diag_catalog.npk` and a line to [DIAGNOSTICS.md](DIAGNOSTICS.md). The semantics suite needs a case that raises it, or a full run fails.
 

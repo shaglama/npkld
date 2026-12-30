@@ -31,7 +31,7 @@ def properties(elf):
     at = 16
     while at < len(data):
         number, length = struct.unpack_from("<II", data, at)
-        found[number], = struct.unpack_from("<I", data, at + 8)
+        found[number] = struct.unpack_from("<I", data, at + 8)[0] if length else 0
         at += 8 + (length + 7 & ~7)
     return found
 
@@ -553,8 +553,8 @@ def objects_without_protection_are_reported(t):
         named = [name for name in (full, half, none) if name in r.err]
         expect(named, [] if how == "none" else [half, none], f"objects with {how}")
     if t.npkld:
-        expect_in("half.o: object doesn't have the properties that -z cet-report looks for: SHSTK", r.err)
-        expect_in("none.o: object doesn't have the properties that -z cet-report looks for: IBT and SHSTK", r.err)
+        expect_in("half.o: object doesn't have the properties that an option asks for: SHSTK", r.err)
+        expect_in("none.o: object doesn't have the properties that an option asks for: IBT and SHSTK", r.err)
         # What an option claims is nobody's fault.
         r = t.ld_try("-o", "p", "-z", "cet-report=error", "-z", "shstk", full, half)
         expect((r.rc, r.err), (0, ""), "with -z shstk")

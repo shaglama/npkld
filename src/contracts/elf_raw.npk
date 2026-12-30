@@ -201,6 +201,9 @@ pub fixed uint64:DT_RELRSZ          = 35u64;
 pub fixed uint64:DT_RELR            = 36u64;
 pub fixed uint64:DT_RELRENT         = 37u64;
 pub fixed uint64:DT_GNU_FLAGS_1     = 06FFFFDF4hexu64;
+pub fixed uint64:DT_X86_64_PLT      = 070000000hexu64;
+pub fixed uint64:DT_X86_64_PLTSZ    = 070000001hexu64;
+pub fixed uint64:DT_X86_64_PLTENT   = 070000003hexu64;
 pub fixed uint64:DT_GNU_HASH        = 06FFFFEF5hexu64;
 pub fixed uint64:DT_DEPAUDIT        = 06FFFFEFBhexu64;
 pub fixed uint64:DT_AUDIT           = 06FFFFEFChexu64;
@@ -223,6 +226,7 @@ pub fixed uint64:DF_STATIC_TLS = 010hexu64;
 
 pub fixed uint64:DF_1_NOW       = 01hexu64;
 pub fixed uint64:DF_1_GLOBAL    = 02hexu64;
+pub fixed uint64:DF_1_GROUP     = 04hexu64;
 pub fixed uint64:DF_1_NODELETE  = 08hexu64;
 pub fixed uint64:DF_1_LOADFLTR  = 010hexu64;
 pub fixed uint64:DF_1_INITFIRST = 020hexu64;
@@ -249,6 +253,22 @@ pub fixed uint32:NT_GNU_BUILD_ID        = 3u32;
 pub fixed uint32:NT_GNU_PROPERTY_TYPE_0 = 5u32;
 pub fixed uint32:NT_FDO_PACKAGING_METADATA = 0CAFE1A7Ehexu32;
 pub fixed uint32:FDO_NAME               = 0004F4446hexu32; // "FDO\0"
+
+// What .note.gnu.property says. The features are bits of X86_FEATURE_1_AND, and the sets of
+// instructions are those of X86_ISA_1_NEEDED.
+pub fixed uint32:PROPERTY_STACK_SIZE           = 1u32;
+pub fixed uint32:PROPERTY_NO_COPY_ON_PROTECTED = 2u32;
+pub fixed uint32:PROPERTY_MEMORY_SEAL          = 3u32;
+pub fixed uint32:X86_FEATURE_1_AND      = 0C0000002hexu32;
+pub fixed uint32:X86_FEATURE_1_IBT      = 1u32;
+pub fixed uint32:X86_FEATURE_1_SHSTK    = 2u32;
+pub fixed uint32:X86_FEATURE_1_LAM_U48  = 4u32;
+pub fixed uint32:X86_FEATURE_1_LAM_U57  = 8u32;
+pub fixed uint32:X86_ISA_1_NEEDED       = 0C0008002hexu32;
+pub fixed uint32:X86_ISA_1_BASELINE     = 1u32;
+pub fixed uint32:X86_ISA_1_V2           = 2u32;
+pub fixed uint32:X86_ISA_1_V3           = 4u32;
+pub fixed uint32:X86_ISA_1_V4           = 8u32;
 
 // x86-64 relocations 0..51 (doc 02 section 2.1: 42 accepted, 8 refused, 2 reserved)
 pub fixed uint32:R_X86_64_NONE            = 0u32;

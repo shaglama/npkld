@@ -84,7 +84,8 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. With the line of a script, it's a file that [only a pattern names](LINKER-SCRIPTS.md#files-that-a-script-names). If you mean a member of an archive, write `archive.a:member.o`, or `*member.o`. |
 | `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
-| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` without `-shared`. |
+| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections. |
+| `NPKLD-CLI-008` | Warning | library is for another kind of processor, so the search goes on | `-l` has found a library for another processor, or for programs of 32 bits, and takes the next one of this name. If there is none, you have only the wrong one. `--no-warn-search-mismatch` turns this off. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
@@ -194,7 +195,7 @@ The details begin with the number of the line.
 | `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off and `--error-rwx-segments` makes an error. With `-N` it's neither. |
 | `NPKLD-LAY-005` | Error | output is too big | Its addresses reach beyond 2^47, or it has more than 65,000 sections. |
 | `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. `--error-execstack` makes this an error. |
-| `NPKLD-LAY-021` | Warning | object doesn't have the properties that -z cet-report looks for | IBT, SHSTK or both. Compile it with `-fcf-protection`, or let assembly code say it. With `-z cet-report=error` this is an error. |
+| `NPKLD-LAY-021` | Warning | object doesn't have the properties that an option asks for | With `-z cet-report` these are IBT and SHSTK: compile it with `-fcf-protection`, or let assembly code say it. With `-z lam-report` they are LAM_U48 and LAM_U57, which only assembly code says so far. If the option says `error`, this is an error. |
 
 ### Unwind tables
 

@@ -27,6 +27,14 @@ pub func:reports_undefined = bool(Session->:s, UndefCheck:check) never fails {
     pass check == UndefCheck.UndefReport;
 };
 
+// Whether an option says that this one may stay undefined (--ignore-unresolved-symbol).
+pub func:is_excused = bool(Session->:s, StrId:name) never fails {
+    for (int64:i in 0i64...s.opts.excused.count) {
+        if (s.opts.excused[i].i == name.i) { pass true; }
+    }
+    pass false;
+};
+
 pub func:note_undefined = NIL(Session->:s, SymId:sym, SecId:sec, int64:rel) never fails {
     drop list_push(@s.undef_uses, UndefUse{ sym: sym, sec: sec, rel: rel });
     pass NIL;
@@ -82,11 +90,13 @@ pub func:report_undefined = NIL(Session->:s) never fails {
 // starts it without a definition, but takes one if a library turns out to have it. What
 // a library leaves undefined is up to the program that uses it.
 pub func:forgive_undefined = NIL(Session->:s) never fails {
-    bool:allowed = s.opts.warn_undefined || !(raw reports_undefined(s, s.opts.undefined));
-    if (!allowed || s.opts.mode == LinkMode.SharedDso) { pass NIL; }
+    if (s.opts.mode == LinkMode.SharedDso) { pass NIL; }
+    bool:all = s.opts.warn_undefined || !(raw reports_undefined(s, s.opts.undefined));
+    if (!all && s.opts.excused.count == 0i64) { pass NIL; }
     for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];
         if (g.def != DefKind.None || !(raw ref_has_strong(g.refs))) { continue; }
+        if (!all && !(raw is_excused(s, g.name))) { continue; }
         g.refs = RefFlags{ bits: (g.refs.bits & (~REF_STRONG_OBJ)) | REF_WEAK_OBJ };
     }
     pass NIL;
@@ -134,7 +144,7 @@ pub func:check_shared_libraries = NIL(Session->:s) never fails {
             if (y.shndx != SHN_UNDEF || y.bind == STB_LOCAL || y.bind == STB_WEAK) { continue; }
             if (y.global_sym.i <= 0i64 || defined[y.name.i]) { continue; }
             Symbol:g = s.symbols[y.global_sym.i - 1i64];
-            if (g.is_exported) { continue; }
+            if (g.is_exported || (raw is_excused(s, y.name))) { continue; }
             string:what = raw str_copy(raw str_text(s, y.name));
             if (g.def != DefKind.None) { what = string_concat(what, " (the program defines it, but doesn't export it)"); }
             discard(raw diag_record_as(s, SYM_SHLIB_UNDEFINED, severity, what, raw definition_place(s, f.id, NO_SEC, 0u64, NO_STR)));

@@ -484,6 +484,13 @@ pub struct:ArchiveOffer = {
     int64:member;        // in Session.archive_members
 };
 
+// A member that is in the link, and the symbol for which it was taken, for --why-extract.
+#[derive(Copy)]
+pub struct:TakenMember = {
+    FileId:file;
+    SymId:sym;
+};
+
 #[derive(Copy)]
 pub struct:Archive = {
     StrId:path;

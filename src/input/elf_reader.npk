@@ -150,7 +150,7 @@ func:is_large_name = bool(string:name) pure never fails {
 
 // True for the tables that an ELF file keeps about itself. They aren't contents, even if a
 // file says that they're loaded.
-func:is_own_table = bool(uint32:sh_type) pure never fails {
+pub func:is_own_table = bool(uint32:sh_type) pure never fails {
     pass sh_type == SHT_SYMTAB || sh_type == SHT_STRTAB || sh_type == SHT_SYMTAB_SHNDX ||
          sh_type == SHT_RELA || sh_type == SHT_REL;
 };

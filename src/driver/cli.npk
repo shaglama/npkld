@@ -18,6 +18,9 @@ use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "../io/paths.npk".*;
 use "../io/text_buf.npk".*;
+use "../input/name_list.npk".*;
+use "./option_values.npk".*;
+use "./z_keywords.npk".*;
 
 // What later inputs are subject to; --push-state and --pop-state save it.
 #[derive(Copy)]
@@ -34,6 +37,9 @@ struct:Parse = {
     bool:relocatable;
     bool:has_interp;
     bool:done;           // --version or --help said all there is to say
+    bool:asks_version;   // -v, which may stand beside a link
+    bool:asks_format;    // --print-output-format
+    bool:asks_sysroot;   // --print-sysroot
     int64:groups;        // begun with --start-group and not ended
     bool:in_lib;         // behind --start-lib and before --end-lib
     bool:is_data;        // -b binary
@@ -42,27 +48,7 @@ struct:Parse = {
     List<InputState>:saved;
 };
 
-#[derive(Copy)]
-enum:Applied = { Yes; No; Refused; };
-
 // --- options without a line of code of their own -----------------------------
-
-// Is `name` one of these words?
-func:one_of = bool(string:words, string:name) pure never fails {
-    if (name.len == 0i64) { pass false; }
-    int64:i = 0i64;
-    while (i < words.len) decreases words.len - i {
-        int64:n = 0i64;
-        while ((i + n) < words.len && words.ptr[i + n] != 32u8) decreases words.len - (i + n) { n = n + 1i64; }
-        if (n == name.len) {
-            int64:same = 0i64;
-            while (same < n && words.ptr[i + same] == name.ptr[same]) decreases n - same { same = same + 1i64; }
-            if (same == n) { pass true; }
-        }
-        i = i + n + 1i64;
-    }
-    pass false;
-};
 
 func:takes_value = bool(string:name) pure never fails {
     pass raw one_of("o output e entry m b format l library L library-path z u undefined require-defined", name) ||
@@ -73,9 +59,10 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols sort-section", name) ||
          raw one_of("pack-dyn-relocs icf compress-debug-sections split-stack-adjust-size", name) ||
          raw one_of("just-symbols f auxiliary F filter audit P depaudit default-script dT", name) ||
-         raw one_of("retain-symbols-file", name) ||
+         raw one_of("retain-symbols-file spare-dynamic-tags ignore-unresolved-symbol Y a rsp-quoting", name) ||
+         raw one_of("remap-inputs remap-inputs-file why-extract print-archive-stats undefined-glob", name) ||
          raw one_of("warn-backrefs-exclude", name) ||
-         raw one_of("O plugin plugin-opt error-limit", name);
+         raw one_of("O plugin plugin-opt flto-partition fuse-ld error-limit A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
 // Accepted because they change nothing here: this linker always, or never, does
@@ -88,11 +75,17 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
          raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
-         raw one_of("no-fortran-common strip-discarded discard-sframe disable-linker-version Qy", name);
+         raw one_of("no-fortran-common strip-discarded discard-sframe Qy", name) ||
+         raw one_of("no-use-android-relr-tags no-dependent-libraries no-debug-names no-optimize-bb-jumps", name) ||
+         raw one_of("no-ctf-variables no-accept-unknown-input-arch plugin-save-temps", name) ||
+         // For other kinds of files and other systems.
+         raw one_of("qmagic traditional-format embedded-relocs force-exe-suffix flto", name) ||
+         raw one_of("warn-constructors warn-multiple-gp warn-alternate-em", name);
 };
 
 func:is_ignored_value = bool(string:name) pure never fails {
-    pass raw one_of("plugin plugin-opt rpath-link O error-limit", name);
+    pass raw one_of("plugin plugin-opt flto-partition fuse-ld rpath-link O error-limit", name) ||
+         raw one_of("A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
 // Known to other linkers and deliberately not done here.
@@ -103,13 +96,9 @@ func:is_unsupported = bool(string:name) pure never fails {
 
 // --- messages ----------------------------------------------------------------
 
-func:refuse = Applied(Session->:s, int64:code, string:what) never fails {
-    discard(raw diag_simple(s, code, what));
-    pass Applied.Refused;
-};
-
 // Build tools look for these words to learn what kind of linker they have.
-func:print_version = NIL() never fails {
+func:print_version = NIL(Session->:s) never fails {
+    if (s.again) { pass NIL; }
     drop print_out(string_concat("npkld ", string_concat(LINKER_VERSION, " (compatible with GNU linkers)\n")));
     pass NIL;
 };
@@ -128,297 +117,7 @@ func:print_help = NIL() never fails {
     pass NIL;
 };
 
-// --- values ------------------------------------------------------------------
-
-func:index_of = int64(string:t, uint8:c) pure never fails {
-    for (int64:i in 0i64...t.len) {
-        if (t.ptr[i] == c) { pass i; }
-    }
-    pass 0i64 - 1i64;
-};
-
-func:apply_cet_report = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "none")) { s.opts.cet_report = CetReport.CetReportNone; pass Applied.Yes; }
-    if (raw str_eq(v, "warning")) { s.opts.cet_report = CetReport.CetReportWarning; pass Applied.Yes; }
-    if (raw str_eq(v, "error")) { s.opts.cet_report = CetReport.CetReportError; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("-z cet-report=", v));
-};
-
-func:apply_start_stop = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "default")) { s.opts.start_stop_vis = STV_DEFAULT; pass Applied.Yes; }
-    if (raw str_eq(v, "internal")) { s.opts.start_stop_vis = STV_INTERNAL; pass Applied.Yes; }
-    if (raw str_eq(v, "hidden")) { s.opts.start_stop_vis = STV_HIDDEN; pass Applied.Yes; }
-    if (raw str_eq(v, "protected")) { s.opts.start_stop_vis = STV_PROTECTED; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("-z start-stop-visibility=", v));
-};
-
-func:apply_z = Applied(Session->:s, string:a) never fails {
-    if (raw str_eq(a, "relro")) { s.opts.relro = true; pass Applied.Yes; }
-    if (raw str_eq(a, "norelro")) { s.opts.relro = false; pass Applied.Yes; }
-    if (raw str_eq(a, "now")) { s.opts.bind_now = true; pass Applied.Yes; }
-    if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
-    if (raw one_of("execstack noexecstack", a)) {
-        s.opts.execstack = raw str_eq(a, "execstack");
-        s.opts.stack_given = true;
-        pass Applied.Yes;
-    }
-    if (raw str_eq(a, "shstk")) { s.opts.shstk = true; pass Applied.Yes; }
-    if (raw one_of("ibt force-ibt", a)) { s.opts.ibt = true; pass Applied.Yes; }
-    if (raw str_eq(a, "ibtplt")) { s.opts.ibt_plt = true; pass Applied.Yes; }
-    if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
-    if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
-    if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
-    if (raw str_eq(a, "copyreloc")) { s.opts.z_nocopyreloc = false; pass Applied.Yes; }
-    if (raw str_eq(a, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass Applied.Yes; }
-    if (raw str_eq(a, "start-stop-gc")) { s.opts.start_stop_gc = true; pass Applied.Yes; }
-    if (raw str_eq(a, "nostart-stop-gc")) { s.opts.start_stop_gc = false; pass Applied.Yes; }
-    // Flags for the loader.
-    if (raw str_eq(a, "origin")) {
-        s.opts.dt_flags = s.opts.dt_flags | DF_ORIGIN;
-        s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_ORIGIN;
-        pass Applied.Yes;
-    }
-    if (raw str_eq(a, "nodelete")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODELETE; pass Applied.Yes; }
-    if (raw str_eq(a, "nodlopen")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NOOPEN; pass Applied.Yes; }
-    if (raw str_eq(a, "nodefaultlib")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODEFLIB; pass Applied.Yes; }
-    if (raw str_eq(a, "initfirst")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INITFIRST; pass Applied.Yes; }
-    if (raw str_eq(a, "interpose")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INTERPOSE; pass Applied.Yes; }
-    if (raw str_eq(a, "global")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAL; pass Applied.Yes; }
-    if (raw str_eq(a, "loadfltr")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_LOADFLTR; pass Applied.Yes; }
-    if (raw str_eq(a, "nodump")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODUMP; pass Applied.Yes; }
-    if (raw str_eq(a, "globalaudit")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAUDIT; pass Applied.Yes; }
-    if (raw str_eq(a, "unique")) { s.opts.dt_gnu_flags_1 = DF_GNU_1_UNIQUE; pass Applied.Yes; }
-    if (raw str_eq(a, "nounique")) { s.opts.dt_gnu_flags_1 = 0u64; pass Applied.Yes; }
-    if (raw str_eq(a, "pack-relative-relocs")) { s.opts.pack_relative = true; s.opts.relr_version = true; pass Applied.Yes; }
-    if (raw str_eq(a, "nopack-relative-relocs")) { s.opts.pack_relative = false; pass Applied.Yes; }
-    if (raw str_eq(a, "separate-code")) { s.opts.own_pages = OwnPages.OwnPagesCode; pass Applied.Yes; }
-    if (raw str_eq(a, "separate-loadable-segments")) { s.opts.own_pages = OwnPages.OwnPagesAll; pass Applied.Yes; }
-    if (raw str_eq(a, "noseparate-code")) { s.opts.own_pages = OwnPages.OwnPagesNone; pass Applied.Yes; }
-    if (raw str_eq(a, "text")) { s.opts.text_relocs = false; pass Applied.Yes; }
-    if (raw one_of("notext textoff", a)) { s.opts.text_relocs = true; pass Applied.Yes; }
-    // .rela.dyn is always sorted, and .lrodata always behind .bss.
-    if (raw one_of("combreloc nocombreloc lrodata-after-bss", a)) { pass Applied.Yes; }
-    // Newer features of GNU ld that aren't here, turned off.
-    if (raw one_of("sectionheader nomark-plt nomemory-seal nounique-symbol", a) ||
-        raw one_of("noindirect-extern-access noextern-protected-data", a)) {
-        pass Applied.Yes;
-    }
-    if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
-    if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
-    int64:eq = raw index_of(a, 61u8);
-    if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
-    string:key = raw str_slice_safe(a, 0i64, eq);
-    if (raw str_eq(key, "cet-report")) { pass raw apply_cet_report(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
-    if (raw str_eq(key, "start-stop-visibility")) { pass raw apply_start_stop(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
-    uint64:n = 0u64;
-    bool:is_page = raw one_of("max-page-size common-page-size", key);
-    if (!is_page && !(raw str_eq(key, "stack-size"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
-    bool:ok = raw parse_number(raw str_slice_safe(a, eq + 1i64, a.len), @n);
-    if (is_page && ok) { ok = (raw is_pow2_u64(n)) && n <= ALIGN_MAX; }
-    if (!ok || n > ADDR_MAX) { pass raw refuse(s, CLI_USAGE, string_concat("bad number in -z ", a)); }
-    if (!is_page) { s.opts.stack_size = n; }
-    else if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
-    else { s.opts.common_page_size = n; }
-    pass Applied.Yes;
-};
-
-func:apply_sort_section = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "name")) { s.opts.sort_sections = ScrSort.SortName; pass Applied.Yes; }
-    if (raw str_eq(v, "alignment")) { s.opts.sort_sections = ScrSort.SortAlignment; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("--sort-section=", v));
-};
-
-// An ID that has nothing to do with the output. Nothing else that npkld writes is random.
-func:take_random_id = Applied(Session->:s) never fails {
-    uint8[16]:bytes = [];
-    if (!(raw bytes_random(bytes[0i64...16i64]))) {
-        pass raw refuse(s, CLI_USAGE, "--build-id=uuid: the system has no random numbers");
-    }
-    string:digits = "";
-    for (int64:i in 0i64...16i64) {
-        int64:high = (bytes[i] >> 4u8) => int64;
-        int64:low = (bytes[i] & 15u8) => int64;
-        digits = string_concat(digits, raw str_slice_safe("0123456789abcdef", high, high + 1i64));
-        digits = string_concat(digits, raw str_slice_safe("0123456789abcdef", low, low + 1i64));
-    }
-    s.opts.build_id = BuildIdKind.BuildIdHex;
-    s.opts.build_id_hex = move(digits);
-    pass Applied.Yes;
-};
-
-func:apply_build_id = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "none")) { s.opts.build_id = BuildIdKind.BuildIdNone; pass Applied.Yes; }
-    if (raw str_eq(v, "fast")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
-    if (raw str_eq(v, "sha1")) { s.opts.build_id = BuildIdKind.BuildIdSha1; pass Applied.Yes; }
-    if (raw str_eq(v, "sha256")) { s.opts.build_id = BuildIdKind.BuildIdSha256; pass Applied.Yes; }
-    if (raw str_eq(v, "md5")) { s.opts.build_id = BuildIdKind.BuildIdMd5; pass Applied.Yes; }
-    if (raw str_eq(v, "uuid")) { pass raw take_random_id(s); }
-    if (!(raw str_starts(v, "0x"))) { pass raw refuse(s, CLI_OPTION, string_concat("--build-id=", v)); }
-    // Pairs of digits, which '-' and ':' may separate.
-    string:digits = "";
-    for (int64:i in 2i64...v.len) {
-        uint8:c = v.ptr[i];
-        bool:hex = (c >= 48u8 && c <= 57u8) || ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8);
-        if (hex) { digits = string_concat(digits, raw str_slice_safe(v, i, i + 1i64)); }
-        else if (c != 45u8 && c != 58u8) {
-            pass raw refuse(s, CLI_USAGE, string_concat("not a hexadecimal number: --build-id=", v));
-        }
-    }
-    if (digits.len == 0i64 || (digits.len % 2i64) != 0i64) {
-        pass raw refuse(s, CLI_USAGE, string_concat("not a whole number of bytes: --build-id=", v));
-    }
-    s.opts.build_id = BuildIdKind.BuildIdHex;
-    s.opts.build_id_hex = move(digits);
-    pass Applied.Yes;
-};
-
-func:hex_value = int64(uint8:c) pure never fails {
-    if (c >= 48u8 && c <= 57u8) { pass (c - 48u8) => int64; }
-    if ((c | 32u8) >= 97u8 && (c | 32u8) <= 102u8) { pass ((c | 32u8) - 87u8) => int64; }
-    pass 0i64 - 1i64;
-};
-
-// %XX stands for a byte, as commas and quotes don't survive every build system.
-func:apply_package_metadata = Applied(Session->:s, string:v) never fails {
-    s.opts.package_metadata = raw list_init::<uint8>(v.len + 1i64);
-    int64:i = 0i64;
-    while (i < v.len) decreases v.len - i {
-        uint8:c = v.ptr[i];
-        i = i + 1i64;
-        if (c == 37u8) {
-            int64:high = is ((i + 1i64) < v.len) : (raw hex_value(v.ptr[i])) : (0i64 - 1i64);
-            int64:low = is (high >= 0i64) : (raw hex_value(v.ptr[i + 1i64])) : (0i64 - 1i64);
-            if (low < 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("no two digits behind a %: --package-metadata=", v)); }
-            c = ((high * 16i64) + low) =>! uint8;
-            i = i + 2i64;
-        }
-        drop list_push(@s.opts.package_metadata, c);
-    }
-    pass Applied.Yes;
-};
-
-// An address, which other linkers read as a hexadecimal number even without 0x.
-func:parse_address = bool(string:v, uint64->:out) never fails {
-    if (raw str_starts(v, "0x") || raw str_starts(v, "0X")) { pass raw parse_number(v, out); }
-    pass raw parse_number(string_concat("0x", v), out);
-};
-
-func:add_section_start = Applied(Session->:s, string:name, string:v) never fails {
-    uint64:addr = 0u64;
-    if (name.len == 0i64 || !(raw parse_address(v, @addr))) {
-        pass raw refuse(s, CLI_USAGE, string_concat("not a hexadecimal address for a section: ", v));
-    }
-    SectionStart:start = SectionStart{ name: raw intern_str(s, name), addr: addr, used: false };
-    for (int64:i in 0i64...s.opts.section_starts.count) {
-        if (s.opts.section_starts[i].name.i == start.name.i) { s.opts.section_starts[i] = start; pass Applied.Yes; }
-    }
-    drop list_push(@s.opts.section_starts, start);
-    pass Applied.Yes;
-};
-
-// --defsym=NAME=VALUE, where VALUE is a number, a symbol, a symbol and an offset, or
-// another expression of the linker script language. The last one for a name counts.
-func:apply_defsym = Applied(Session->:s, string:v) never fails {
-    int64:eq = raw index_of(v, 61u8);
-    if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--defsym needs NAME=VALUE: ", v)); }
-    string:value = raw str_slice_safe(v, eq + 1i64, v.len);
-    DefSym:d = DefSym{
-        name: raw intern_str(s, raw str_slice_safe(v, 0i64, eq)), target: NO_STR, offset: 0u64, is_text: false,
-        text: raw intern_str(s, string_concat(v, ";")), pos: s.opts.scripts.count
-    };
-    int64:before = s.opts.defsyms.count;
-    while (before > 0i64) decreases before {
-        before = before - 1i64;
-        if (s.opts.defsyms[before].name.i == d.name.i) { discard(raw list_remove(@s.opts.defsyms, before)); }
-    }
-    uint64:n = 0u64;
-    if (raw parse_number(value, @n)) {
-        d.offset = n;
-        drop list_push(@s.opts.defsyms, d);
-        pass Applied.Yes;
-    }
-    int64:sign = 0i64 - 1i64;
-    for (int64:i in 1i64...value.len) {
-        if (value.ptr[i] == 43u8 || value.ptr[i] == 45u8) { sign = i; }
-    }
-    string:target = raw str_copy(value);
-    if (sign > 0i64 && (raw parse_number(raw str_slice_safe(value, sign + 1i64, value.len), @n))) {
-        if (value.ptr[sign] == 45u8) { n = 0u64 -% n; }
-        target = raw str_slice_safe(value, 0i64, sign);
-    }
-    bool:is_name = target.len > 0i64;
-    for (int64:i in 0i64...target.len) {
-        uint8:c = target.ptr[i];
-        bool:letter = ((c | 32u8) >= 97u8 && (c | 32u8) <= 122u8) || c == 95u8 || c == 46u8 || c == 36u8 || c == 64u8;
-        if (!letter && (i == 0i64 || c < 48u8 || c > 57u8)) { is_name = false; }
-    }
-    if (is_name) {
-        d.target = raw intern_str(s, target);
-        d.offset = n;
-    }
-    d.is_text = !is_name;
-    drop list_push(@s.opts.defsyms, d);
-    pass Applied.Yes;
-};
-
-func:apply_orphans = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "place")) { s.opts.orphan_handling = OrphanMode.OrphanPlace; pass Applied.Yes; }
-    if (raw str_eq(v, "warn")) { s.opts.orphan_handling = OrphanMode.OrphanWarn; pass Applied.Yes; }
-    if (raw str_eq(v, "error")) { s.opts.orphan_handling = OrphanMode.OrphanError; pass Applied.Yes; }
-    if (raw str_eq(v, "discard")) { s.opts.orphan_handling = OrphanMode.OrphanDiscard; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("--orphan-handling=", v));
-};
-
-func:apply_unresolved = Applied(Session->:s, string:v) never fails {
-    bool:ignored = raw str_eq(v, "ignore-all"); // in both
-    bool:in_objects = ignored || raw str_eq(v, "ignore-in-object-files");
-    bool:in_libs = ignored || raw str_eq(v, "ignore-in-shared-libs");
-    if (!in_objects && !in_libs && !(raw str_eq(v, "report-all"))) {
-        pass raw refuse(s, CLI_OPTION, string_concat("--unresolved-symbols=", v));
-    }
-    s.opts.undefined = is (in_objects) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
-    s.opts.shlib_undefined = is (in_libs) : UndefCheck.UndefIgnore : UndefCheck.UndefReport;
-    pass Applied.Yes;
-};
-
-func:apply_demangle = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "none")) { s.opts.demangle = false; pass Applied.Yes; }
-    if (raw one_of("auto gnu-v3", v)) { s.opts.demangle = true; pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("--demangle=", v));
-};
-
-func:apply_compression = Applied(Session->:s, string:v) never fails {
-    if (raw str_eq(v, "none")) { s.opts.packing = Packing.PackingNone; pass Applied.Yes; }
-    if (raw str_eq(v, "zlib") || raw str_eq(v, "zlib-gabi")) { s.opts.packing = Packing.PackingZlib; pass Applied.Yes; }
-    if (raw str_eq(v, "zstd")) { s.opts.packing = Packing.PackingZstd; pass Applied.Yes; }
-    if (raw str_eq(v, "zlib-gnu")) { // sections named .zdebug_*, from before there was a standard
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--compress-debug-sections=", v));
-    }
-    pass raw refuse(s, CLI_OPTION, string_concat("--compress-debug-sections=", v));
-};
-
-func:apply_packing = Applied(Session->:s, string:v) never fails {
-    // Android's own packing is for its loader only.
-    if (raw str_eq(v, "android") || raw str_eq(v, "android+relr")) {
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--pack-dyn-relocs=", v));
-    }
-    s.opts.pack_relative = raw str_eq(v, "relr");
-    if (s.opts.pack_relative || raw str_eq(v, "none")) { pass Applied.Yes; }
-    pass raw refuse(s, CLI_OPTION, string_concat("--pack-dyn-relocs=", v));
-};
-
-// Add the names of a list like "a:b,c".
-func:add_excluded_libs = NIL(Session->:s, string:v) never fails {
-    int64:start = 0i64;
-    for (int64:i in 0i64...(v.len + 1i64)) {
-        if (i < v.len && v.ptr[i] != 58u8 && v.ptr[i] != 44u8) { continue; }
-        if (i > start) {
-            drop list_push(@s.opts.exclude_libs, raw intern_str(s, raw str_slice_safe(v, start, i)));
-        }
-        start = i + 1i64;
-    }
-    pass NIL;
-};
+// --- inputs ------------------------------------------------------------------
 
 // What stands in a group, or between --start-lib and --end-lib, has one place for all.
 func:next_pos = NIL(Parse->:ps) never fails {
@@ -447,38 +146,6 @@ func:script_arg = ScriptArg(Session->:s, Parse->:ps, string:name) never fails {
     };
 };
 
-func:add_file = NIL(List<string>->:files, string:path) never fails {
-    string:own = raw str_copy(path);
-    drop list_push(files, move(own));
-    pass NIL;
-};
-
-// Where GNU ld has these in .dynamic.
-func:loader_rank = int64(uint64:tag) pure never fails {
-    if (tag == DT_FILTER) { pass 0i64; }
-    if (tag == DT_AUXILIARY) { pass 1i64; }
-    pass is (tag == DT_AUDIT) : 2i64 : 3i64;
-};
-
-// A text for the loader, at its place in .dynamic: by kind, and then as they were given. It
-// takes one list of audit libraries, and any number of the others.
-func:add_loader_text = NIL(Session->:s, uint64:tag, string:v) never fails {
-    int64:rank = raw loader_rank(tag);
-    int64:at = 0i64;
-    while (at < s.opts.loader_texts.count) decreases s.opts.loader_texts.count - at {
-        LoaderText:t = s.opts.loader_texts[at];
-        if (t.tag == tag && (tag == DT_AUDIT || tag == DT_DEPAUDIT)) {
-            t.text = raw intern_str(s, raw join_file_lists(raw str_text(s, t.text), v));
-            s.opts.loader_texts[at] = t;
-            pass NIL;
-        }
-        if ((raw loader_rank(t.tag)) > rank) { break; }
-        at = at + 1i64;
-    }
-    drop list_insert(@s.opts.loader_texts, at, LoaderText{ tag: tag, text: raw intern_str(s, v), off: 0u32 });
-    pass NIL;
-};
-
 // -R means either of two things: the names of a program, or a directory to search at run time.
 func:apply_run_path = Applied(Session->:s, Parse->:ps, string:name, string:v) never fails {
     if (raw str_eq(name, "just-symbols") || (raw str_eq(name, "R") && raw path_is_file(v))) {
@@ -504,6 +171,25 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "L") || raw str_eq(name, "library-path")) {
         drop add_file(@s.opts.lib_paths, v);
         pass Applied.Yes;
+    }
+    if (raw str_eq(name, "Y")) { drop add_dirs(@s.opts.last_paths, v); pass Applied.Yes; }
+    if (raw str_eq(name, "remap-inputs")) {
+        int64:eq = raw index_of(v, 61u8);
+        if (eq <= 0i64 || (eq + 1i64) == v.len) {
+            pass raw refuse(s, CLI_USAGE, string_concat("--remap-inputs needs PATTERN=FILE: ", v));
+        }
+        drop list_push(@s.opts.remaps, raw remap_to(s, raw str_slice_safe(v, 0i64, eq), raw str_slice_safe(v, eq + 1i64, v.len)));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "remap-inputs-file")) {
+        if (v.len == 0i64) { pass raw refuse(s, CLI_USAGE, "--remap-inputs-file needs the name of a file"); }
+        drop list_push(@s.opts.remaps, Remap{ pattern: NO_STR, file: raw intern_str(s, v) });
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "a")) { // which HP-UX has for -Bstatic and -Bdynamic
+        ps.state.bstatic = raw str_eq(v, "archive");
+        if (ps.state.bstatic || raw one_of("shared default", v)) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_OPTION, string_concat("-a ", v));
     }
     if (raw str_eq(name, "o") || raw str_eq(name, "output")) { s.opts.output = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "m")) {
@@ -539,12 +225,20 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         drop list_push(@s.opts.undef_syms, raw intern_str(s, v));
         pass Applied.Yes;
     }
+    if (raw str_eq(name, "undefined-glob")) {
+        drop list_push(@s.opts.undef_globs, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
     if (raw str_eq(name, "require-defined")) {
         drop list_push(@s.opts.req_def_syms, raw intern_str(s, v));
         pass Applied.Yes;
     }
     if (raw str_eq(name, "y") || raw str_eq(name, "trace-symbol")) {
         drop list_push(@s.opts.trace_syms, raw intern_str(s, v));
+        pass Applied.Yes;
+    }
+    if (raw str_eq(name, "ignore-unresolved-symbol")) {
+        drop list_push(@s.opts.excused, raw intern_str(s, v));
         pass Applied.Yes;
     }
     if (raw str_eq(name, "defsym")) { pass raw apply_defsym(s, v); }
@@ -581,11 +275,21 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "sort-section")) { pass raw apply_sort_section(s, v); }
     if (raw str_eq(name, "dependency-file")) { s.opts.dep_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "why-extract")) { s.opts.why_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "print-archive-stats")) { s.opts.stats_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "init")) { s.opts.init_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "fini")) { s.opts.fini_sym = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "orphan-handling")) { pass raw apply_orphans(s, v); }
     if (raw str_eq(name, "unresolved-symbols")) { pass raw apply_unresolved(s, v); }
     if (raw str_eq(name, "pack-dyn-relocs")) { pass raw apply_packing(s, v); }
+    if (raw str_eq(name, "spare-dynamic-tags")) {
+        uint64:spare = 0u64;
+        if (!(raw parse_number(v, @spare)) || spare > 100000u64) {
+            pass raw refuse(s, CLI_USAGE, string_concat("--spare-dynamic-tags needs a number up to 100000: ", v));
+        }
+        s.opts.spare_dynamic = spare =>! int64;
+        pass Applied.Yes;
+    }
     if (raw str_eq(name, "split-stack-adjust-size")) {
         uint64:more = 0u64;
         if (!(raw parse_number(v, @more)) || more >= 040000000hexu64) {
@@ -598,6 +302,10 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "icf")) {
         if (raw str_eq(v, "none")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--icf=", v));
+    }
+    if (raw str_eq(name, "rsp-quoting")) {
+        if (raw str_eq(v, "posix")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--rsp-quoting=", v));
     }
     if (raw one_of("b format", name)) {
         ps.is_data = raw str_eq(v, "binary");
@@ -717,6 +425,13 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
         pass Applied.Yes;
     }
     if (raw str_eq(name, "Bno-symbolic")) { s.opts.bsymbolic = Symbolic.SymbolicNone; pass Applied.Yes; }
+    if (raw str_eq(name, "Bgroup")) { // nothing but the group can have what it lacks
+        s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GROUP;
+        pass raw apply_unresolved(s, "report-all");
+    }
+    if (raw str_eq(name, "dynamic-list-data")) { s.opts.list_data = true; pass Applied.Yes; }
+    if (raw str_eq(name, "dynamic-list-cpp-new")) { s.opts.list_new = true; pass Applied.Yes; }
+    if (raw str_eq(name, "dynamic-list-cpp-typeinfo")) { s.opts.list_typeinfo = true; pass Applied.Yes; }
     if (raw str_eq(name, "disable-new-dtags")) { s.opts.disable_new_dtags = true; pass Applied.Yes; }
     if (raw str_eq(name, "enable-new-dtags")) { s.opts.disable_new_dtags = false; pass Applied.Yes; }
     if (raw str_eq(name, "gnu-unique")) { s.opts.gnu_unique = true; pass Applied.Yes; }
@@ -739,6 +454,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "discard-none")) { s.opts.locals = LocalSyms.LocalsAll; pass Applied.Yes; }
     if (raw str_eq(name, "gc-sections")) { s.opts.gc_sections = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-gc-sections")) { s.opts.gc_sections = false; pass Applied.Yes; }
+    if (raw str_eq(name, "gc-keep-exported")) { s.opts.gc_keep_exported = true; pass Applied.Yes; }
     if (raw str_eq(name, "print-gc-sections")) { s.opts.print_gc = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
     if (raw str_eq(name, "eh-frame-hdr")) { s.opts.eh_frame_hdr = true; pass Applied.Yes; }
@@ -747,6 +463,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-relax")) { s.opts.no_relax = true; pass Applied.Yes; }
     if (raw str_eq(name, "build-id")) { s.opts.build_id = BuildIdKind.BuildIdFast; pass Applied.Yes; }
     if (raw str_eq(name, "package-metadata")) { pass raw apply_package_metadata(s, ""); } // takes one back
+    if (raw str_eq(name, "enable-linker-version")) { s.opts.sign = true; pass Applied.Yes; }
+    if (raw str_eq(name, "disable-linker-version")) { s.opts.sign = false; pass Applied.Yes; }
 
     // What it complains about.
     if (raw str_eq(name, "no-undefined")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
@@ -762,6 +480,7 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-warn-textrel")) { s.opts.warn_textrel = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = false; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-search-mismatch")) { s.opts.warn_search = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }
@@ -785,13 +504,19 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-demangle")) { s.opts.demangle = false; pass Applied.Yes; }
     if (raw str_eq(name, "json-diag")) { s.opts.json_diag = true; pass Applied.Yes; }
     if (raw one_of("M print-map", name)) { s.opts.map_file = "-"; pass Applied.Yes; }
+    if (raw str_eq(name, "print-map-locals")) { s.opts.map_locals = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-print-map-locals")) { s.opts.map_locals = false; pass Applied.Yes; }
+    if (raw str_eq(name, "print-map-discarded")) { s.opts.map_discarded = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-print-map-discarded")) { s.opts.map_discarded = false; pass Applied.Yes; }
     if (raw str_eq(name, "cref")) { s.opts.cref = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-cref")) { s.opts.cref = false; pass Applied.Yes; }
     if (raw one_of("t trace", name)) { s.opts.trace = true; pass Applied.Yes; }
     if (raw str_eq(name, "print-memory-usage")) { s.opts.print_memory = true; pass Applied.Yes; }
-    if (raw one_of("v V verbose", name)) { drop print_version(); ps.done = ps.done || s.opts.inputs.count == 0i64; pass Applied.Yes; }
-    if (raw str_eq(name, "version")) { drop print_version(); ps.done = true; pass Applied.Yes; }
-    if (raw str_eq(name, "help")) { drop print_help(); ps.done = true; pass Applied.Yes; }
+    if (raw one_of("v V verbose", name)) { drop print_version(s); ps.asks_version = true; pass Applied.Yes; }
+    if (raw str_eq(name, "version")) { drop print_version(s); ps.done = true; pass Applied.Yes; }
+    if (raw one_of("help target-help", name)) { drop print_help(); ps.done = true; pass Applied.Yes; }
+    if (raw str_eq(name, "print-output-format")) { ps.asks_format = true; pass Applied.Yes; }
+    if (raw str_eq(name, "print-sysroot")) { ps.asks_sysroot = true; pass Applied.Yes; }
     pass Applied.No;
 };
 
@@ -805,7 +530,7 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
         pass Applied.Yes;
     }
     if (raw str_eq(name, "demangle")) { pass raw apply_demangle(s, v); }
-    if (raw one_of("threads color-diagnostics sort-common", name)) { pass Applied.Yes; }
+    if (raw one_of("threads color-diagnostics sort-common flto", name)) { pass Applied.Yes; }
     pass Applied.No;
 };
 
@@ -885,7 +610,7 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
     if (dashes == 1i64 && body.len > 1i64) {
         string:letter = raw str_slice_safe(body, 0i64, 1i64);
         if (raw is_ignored_value(letter)) { pass Applied.Yes; }
-        if (raw one_of("o e m b l L z u I h R T y F P", letter)) {
+        if (raw one_of("o e m b l L z u I h R T y F P Y a", letter)) {
             pass raw apply_value(s, ps, letter, raw str_slice_safe(body, 1i64, body.len));
         }
     }
@@ -907,6 +632,10 @@ func:choose_relocatable = bool(Session->:s, Parse->:ps) never fails {
     string:other = raw only_for_images(s, ps);
     if (other.len > 0i64) {
         discard(raw diag_simple(s, CLI_CONFLICT, string_concat("-r and ", other)));
+        pass false;
+    }
+    if (s.opts.no_sec_headers) {
+        discard(raw diag_simple(s, CLI_CONFLICT, "-r and -z nosectionheader: an object is nothing but sections"));
         pass false;
     }
     s.opts.mode = LinkMode.Relocatable;
@@ -943,6 +672,11 @@ func:choose_mode = bool(Session->:s, Parse->:ps) never fails {
         discard(raw diag_simple(s, CLI_CONFLICT, "--emit-relocs keeps relocations, and a flat image has no place for them"));
         pass false;
     }
+    if (s.opts.emit_relocs && s.opts.no_sec_headers) {
+        discard(raw diag_simple(s, CLI_CONFLICT, "--emit-relocs and -z nosectionheader: nobody would find the relocations"));
+        pass false;
+    }
+    if (s.opts.no_sec_headers) { s.opts.strip_all = true; }
     LinkMode:mode = LinkMode.DynamicExec;
     if (s.opts.oformat_binary) { mode = LinkMode.FlatBinary; }
     else if (ps.shared) { mode = LinkMode.SharedDso; }
@@ -964,6 +698,20 @@ func:has_inputs = bool(Session->:s) never fails {
     pass false;
 };
 
+// Answer what other options may still have changed when it was asked. Without inputs, that was
+// all there is to do.
+func:print_answers = NIL(Session->:s, Parse->:ps) never fails {
+    if (s.again) { pass NIL; }
+    if (ps.asks_sysroot) {
+        drop print_out(string_concat(s.opts.sysroot, "\n"));
+        ps.done = true;
+        pass NIL;
+    }
+    if (ps.asks_format) { drop print_out(is (s.opts.oformat_binary) : "binary\n" : "elf64-x86-64\n"); }
+    ps.done = (ps.asks_version || ps.asks_format) && !(raw has_inputs(s));
+    pass NIL;
+};
+
 // Parse the arguments into Session.opts. False when they are wrong; Session.cli_done
 // when they only asked for --version or --help.
 pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
@@ -971,7 +719,8 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     drop expand_responses(argv, @args, 8i64);
     Parse:ps = Parse{
         is_static: false, pie: false, shared: false, relocatable: false, has_interp: false,
-        done: false, groups: 0i64, in_lib: false, is_data: false, pos: 0i64,
+        done: false, asks_version: false, asks_format: false, asks_sysroot: false,
+        groups: 0i64, in_lib: false, is_data: false, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)
     };
@@ -994,6 +743,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
         }
         if (used) { i = i + 1i64; }
     }
+    if (!ps.done) { drop print_answers(s, @ps); }
     s.cli_done = ps.done;
     if (ps.done) { pass true; }
     if (!(raw choose_mode(s, @ps))) {

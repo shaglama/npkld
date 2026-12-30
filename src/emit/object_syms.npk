@@ -63,8 +63,7 @@ func:put_file_locals = NIL(Session->:s, ObjectSyms->:o, Entries->:entries, StrTa
         }
         if (entries.locals[k] != WANTED && !listed) { continue; }
         entries.locals[k] = o.count =>! uint32;
-        StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
-        drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
+        drop put_symbol(s, o, names, raw local_name(s, @isym), raw local_entry(s, @isym), isym.vis);
     }
     pass NIL;
 };
@@ -81,6 +80,7 @@ func:put_global = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, Symbol:g) n
     if (g.def == DefKind.CommonDef) {
         e.shndx = g.def_shndx;
         e.value = g.def_align;
+        if (s.opts.common_type != STT_NOTYPE) { e.info = raw elf64_st_info(raw elf64_st_bind(e.info), s.opts.common_type); }
     }
     drop put_symbol(s, o, names, raw full_name(s, @g), e, g.visibility);
     pass NIL;

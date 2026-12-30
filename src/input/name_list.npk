@@ -1,10 +1,13 @@
-// Plain lists of names that options give: --retain-symbols-file (plan doc 03 section 4).
+// Plain lists that options name: --retain-symbols-file and --remap-inputs-file (plan doc 03
+// section 4).
 
 mod:name_list;
 
 use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../io/diag_json.npk".*;
 
 func:is_blank = bool(uint8:c) pure never fails {
     pass c == 32u8 || (c >= 9u8 && c <= 13u8);
@@ -23,4 +26,54 @@ pub func:read_kept_names = NIL(Session->:s, string:text) never fails {
     for (int64:k in 0i64...s.strings.len) { drop list_push(@s.kept_names, false); }
     for (int64:k in 0i64...names.count) { s.kept_names[names[k].i] = true; }
     pass NIL;
+};
+
+// --- --remap-inputs-file -----------------------------------------------------
+
+// What takes the place of the files that a pattern matches. Of /dev/null, and of NUL as DOS
+// calls it, nothing would come: they stand for leaving the input out.
+pub func:remap_to = Remap(Session->:s, string:pattern, string:file) never fails {
+    bool:out = raw str_eq(file, "/dev/null") || raw str_eq(file, "NUL");
+    pass Remap{ pattern: raw intern_str(s, pattern), file: is (out) : NO_STR : (raw intern_str(s, file)) };
+};
+
+// Read the line text[at ... stop): a pattern and a file, with blanks or a `=` between them.
+// False if one of them is missing.
+func:read_remap = bool(Session->:s, string:text, int64:at, int64:stop, List<Remap>->:out) never fails {
+    int64:i = at;
+    while (i < stop && !(raw is_blank(text.ptr[i])) && text.ptr[i] != 61u8) decreases stop - i { i = i + 1i64; }
+    string:pattern = raw str_slice_safe(text, at, i);
+    while (i < stop && raw is_blank(text.ptr[i])) decreases stop - i { i = i + 1i64; }
+    if (i < stop && text.ptr[i] == 61u8) { i = i + 1i64; }
+    while (i < stop && raw is_blank(text.ptr[i])) decreases stop - i { i = i + 1i64; }
+    if (pattern.len == 0i64 || i == stop) { pass false; }
+    drop list_push(out, raw remap_to(s, pattern, raw str_slice_safe(text, i, stop)));
+    pass true;
+};
+
+// Add what the lines of a file say. `#` begins a comment. False after an error, which has been
+// recorded.
+pub func:read_remaps = bool(Session->:s, string:path, string:text, List<Remap>->:out) never fails {
+    int64:line = 1i64;
+    int64:i = 0i64;
+    while (i < text.len) decreases text.len - i {
+        int64:end_of_line = i;
+        int64:stop = 0i64 - 1i64; // where a comment begins
+        while (end_of_line < text.len && text.ptr[end_of_line] != 10u8) decreases text.len - end_of_line {
+            if (text.ptr[end_of_line] == 35u8 && stop < 0i64) { stop = end_of_line; }
+            end_of_line = end_of_line + 1i64;
+        }
+        if (stop < 0i64) { stop = end_of_line; }
+        while (i < stop && raw is_blank(text.ptr[i])) decreases stop - i { i = i + 1i64; }
+        while (i < stop && raw is_blank(text.ptr[stop - 1i64])) decreases stop - i { stop = stop - 1i64; }
+        if (i < stop && !(raw read_remap(s, text, i, stop, out))) {
+            string:place = string_concat(path, string_concat(":", int_to_string(line)));
+            string:what = string_concat(place, " needs a pattern and a file: ");
+            discard(raw diag_simple(s, CLI_USAGE, string_concat(what, raw str_slice_safe(text, i, stop))));
+            pass false;
+        }
+        i = end_of_line + 1i64;
+        line = line + 1i64;
+    }
+    pass true;
 };

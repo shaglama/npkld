@@ -74,6 +74,10 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - With `--just-symbols`, what the link defines itself counts, wherever it stands. GNU ld prefers the other program's definition if its file stands in front, and ld.lld reports two definitions. It also takes `_end` and its like from the other program.
 - `--just-symbols` refuses files whose names have no fixed addresses, and those without a symbol table. ld.lld takes the names of any file, also local and thread-local ones, but doesn't find the hidden ones of a program that it has linked itself. Both others say nothing if a file has no names.
 - `-R FILE` means `--just-symbols`, as with GNU ld. For ld.lld it's always a run path.
+- `-l` passes over libraries for other processors, as with GNU ld. ld.lld takes the first one with the right name, and then complains about it.
+- `--remap-inputs` holds for all inputs, also those that `-l` finds, as with ld.lld. GNU ld only looks at the names of files behind the option. If several patterns fit, the first one counts, as with GNU ld.
+- What `--undefined-glob` names is kept by `--gc-sections`, like what `-u` names. ld.lld takes such members from archives and then drops them again.
+- A symbol that may be missing by `--ignore-unresolved-symbol` is still looked for by the loader. With GNU ld it's 0 for good.
 - With `-static -pie` or `-static-pie`, a shared library that stands in front of `-static` makes the program dynamic, as with GNU ld.
 - `-shared -pie` is an error, as with ld.lld. GNU ld takes the last one.
 - Of the macros that `gcc -g3` writes for a header, one copy stays, and the debug information of all objects refers to it, as with GNU ld. With ld.lld only the first object's does.
@@ -83,6 +87,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - If several lines of a version script fit a symbol, [the same one counts](OPTIONS.md#version-scripts) as with GNU ld. In ld.lld a pattern behind `local:` also wins over one behind `global:` in an earlier version, and in a block without a name `local:` wins if both have the same name.
 - A name that occurs twice in a version script gives a warning, as with ld.lld. GNU ld says nothing, or refuses the script.
 - What a library has in `DT_AUDIT` joins the `DT_DEPAUDIT` of programs that need it, as with GNU ld, which also takes it from libraries that `--as-needed` leaves out. ld.lld knows neither.
+- What a dynamic list names can be replaced even in a library with `-Bsymbolic`, as with GNU ld. ld.lld sets `DF_SYMBOLIC` all the same, and with it the loader takes the library's own definition.
 - With `-z start-stop-visibility=default`, another module can replace `__start_NAME`, as with ld.lld. GNU ld never lets it, and exports the names even if they're hidden.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).
 
@@ -152,6 +157,7 @@ Where npkld isn't like GNU ld:
 - Unwind records for no code at all, which Clang writes with `-fbasic-block-sections`, aren't in the search table, as with GNU ld. In ld.lld's table such a record can hide the one of the function behind it, whose exceptions then aren't caught.
 - Code of the medium and the large model (`-mcmodel`) links completely. ld.lld refuses large common symbols, and thread-local variables in the way that GCC's large model uses them.
 - With `-z pack-relative-relocs`, the output needs `GLIBC_ABI_DT_RELR` only if there are packed relocations.
+- `-z call-nop` refuses bytes that would do something beside a call. GNU ld writes them, and the program crashes.
 
 ## Joined objects
 
@@ -211,5 +217,5 @@ None of these changes what a program does. They matter if you compare files byte
 - In a program at a fixed address, an instruction like `cmp foo@GOTPCREL(%rip), %rax` gets the address itself, and `foo` needs no slot, as with GNU ld. ld.lld does so only if the instruction has a prefix.
 - The versions of a shared library without a soname begin with the name of its file. ld.lld takes the whole path as it was given with `-o`.
 - The build ID has 16 bytes. Those of the others have 20, as `--build-id=sha1` gives.
-- There is no `Linker:` line in `.comment`.
+- `.comment` doesn't say who linked the file, unless `--enable-linker-version` is given, as with GNU ld. ld.lld always says it.
 - `.sframe` sections are left out, as npkld doesn't merge them. GNU ld does; ld.lld puts them behind each other, so that only the first is found.

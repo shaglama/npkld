@@ -10,6 +10,7 @@ use "./region.npk".*;
 
 func:NR_ACCESS = int64() pure never fails { pass 21i64; };
 func:NR_NEWFSTATAT = int64() pure never fails { pass 262i64; };
+func:NR_PREAD64 = int64() pure never fails { pass 17i64; };
 
 // --- names -------------------------------------------------------------------
 
@@ -34,11 +35,16 @@ pub func:path_basename = string(string:path) never fails {
     pass raw str_slice_safe(path, last + 1i64, path.len);
 };
 
-// Join `dir` and `rel` with a single '/'.
+// The path of a file in a directory: `dir` as it was given, and the name behind a '/'.
+pub func:path_in = string(string:dir, string:name) never fails {
+    if (dir.len > 0i64 && dir.ptr[dir.len - 1i64] == 47u8) { pass string_concat(dir, name); }
+    pass string_concat(dir, string_concat("/", name));
+};
+
+// The same, but what is here needs no directory.
 pub func:path_join = string(string:dir, string:rel) never fails {
     if (dir.len == 0i64 || raw str_eq(dir, ".")) { pass raw str_copy(rel); }
-    if (dir.ptr[dir.len - 1i64] == 47u8) { pass string_concat(dir, rel); }
-    pass string_concat(dir, string_concat("/", rel));
+    pass raw path_in(dir, rel);
 };
 
 // --- lists of files, with colons between them, as loaders read them ----------
@@ -112,6 +118,22 @@ pub func:path_is_special = bool(string:path) never fails {
 pub func:path_is_file = bool(string:path) never fails {
     int64:kind = raw path_kind(path);
     pass kind > 0i64 && kind != A_DIRECTORY;
+};
+
+// Read what stands in a file from byte `at` on, as much as fits into `into`. Returns how many
+// bytes there were: none if the file can't be read.
+pub func:path_peek = int64(string:path, int64:at, uint8[]:into) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass 0i64; }
+    Result<fd>:file = open(name.value, ((O_RDONLY | O_CLOEXEC) => int32) => int64, 0i64);
+    if (file.is_error) { pass 0i64; }
+    wild uint8->:to = (@into[0i64]) =>! wild uint8->;
+    Result<int64>:got = sys(raw NR_PREAD64(), file.value => int64, to, into.len, at);
+    int64:n = 0i64;
+    if (!got.is_error) { n = got.value; }
+    Result<NIL>:closed = close(file.value);
+    if (closed.is_error) { }
+    pass n;
 };
 
 // Why a file wasn't read, to put behind its name in a message. `no_room` tells that there

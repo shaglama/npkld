@@ -1,0 +1,157 @@
+// The keywords of -z (plan doc 00 section 1, docs 01..03, doc 05 WP-05).
+
+mod:z_keywords;
+
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
+use "../io/text_buf.npk".*;
+use "./option_values.npk".*;
+
+// What to say about objects whose code isn't known to work with a feature of the processor.
+func:apply_report = Applied(Session->:s, string:key, string:v) never fails {
+    FeatureReport:how = FeatureReport.FeatureReportNone;
+    if (raw str_eq(v, "warning")) { how = FeatureReport.FeatureReportWarning; }
+    else if (raw str_eq(v, "error")) { how = FeatureReport.FeatureReportError; }
+    else if (!(raw str_eq(v, "none"))) {
+        pass raw refuse(s, CLI_OPTION, string_concat("-z ", string_concat(key, string_concat("=", v))));
+    }
+    if (raw str_eq(key, "cet-report")) { s.opts.cet_report = how; }
+    if (raw one_of("lam-report lam-u48-report", key)) { s.opts.lam_u48_report = how; }
+    if (raw one_of("lam-report lam-u57-report", key)) { s.opts.lam_u57_report = how; }
+    pass Applied.Yes;
+};
+
+func:isa_bit = uint32(string:a) pure never fails {
+    if (raw str_eq(a, "x86-64-v2")) { pass X86_ISA_1_V2; }
+    if (raw str_eq(a, "x86-64-v3")) { pass X86_ISA_1_V3; }
+    if (raw str_eq(a, "x86-64-v4")) { pass X86_ISA_1_V4; }
+    pass X86_ISA_1_BASELINE;
+};
+
+func:apply_start_stop = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "default")) { s.opts.start_stop_vis = STV_DEFAULT; pass Applied.Yes; }
+    if (raw str_eq(v, "internal")) { s.opts.start_stop_vis = STV_INTERNAL; pass Applied.Yes; }
+    if (raw str_eq(v, "hidden")) { s.opts.start_stop_vis = STV_HIDDEN; pass Applied.Yes; }
+    if (raw str_eq(v, "protected")) { s.opts.start_stop_vis = STV_PROTECTED; pass Applied.Yes; }
+    pass raw refuse(s, CLI_OPTION, string_concat("-z start-stop-visibility=", v));
+};
+
+// A call through the GOT has 6 bytes and a direct one 5, and something harmless has to fill it
+// up: a prefix that means nothing here (one for a segment or a size of addresses, or an empty
+// REX), or a nop on either side.
+func:apply_call_nop = Applied(Session->:s, string:v) never fails {
+    if (raw str_eq(v, "prefix-addr")) { s.opts.call_filler = ADDR32; s.opts.filler_behind = false; pass Applied.Yes; }
+    if (raw str_eq(v, "suffix-nop")) { s.opts.call_filler = NOP; s.opts.filler_behind = true; pass Applied.Yes; }
+    bool:behind = raw str_starts(v, "suffix-");
+    if (!behind && !(raw str_starts(v, "prefix-"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z call-nop=", v)); }
+    uint64:byte = 0u64;
+    if (!(raw parse_number(raw str_slice_safe(v, 7i64, v.len), @byte)) || byte > 255u64) {
+        pass raw refuse(s, CLI_USAGE, string_concat("not a byte: -z call-nop=", v));
+    }
+    bool:harmless = byte == (NOP => uint64);
+    if (!behind) {
+        pick (byte) {
+            (026hexu64, 02Ehexu64, 036hexu64, 03Ehexu64, 040hexu64, 064hexu64, 065hexu64, 067hexu64) { harmless = true; },
+            (*) { }
+        }
+    }
+    if (!harmless) { pass raw refuse(s, CLI_USAGE, string_concat("this byte would do something: -z call-nop=", v)); }
+    s.opts.call_filler = byte =>! uint8;
+    s.opts.filler_behind = behind;
+    pass Applied.Yes;
+};
+
+pub func:apply_z = Applied(Session->:s, string:a) never fails {
+    if (raw str_eq(a, "relro")) { s.opts.relro = true; pass Applied.Yes; }
+    if (raw str_eq(a, "norelro")) { s.opts.relro = false; pass Applied.Yes; }
+    if (raw str_eq(a, "now")) { s.opts.bind_now = true; pass Applied.Yes; }
+    if (raw str_eq(a, "lazy")) { s.opts.bind_now = false; pass Applied.Yes; }
+    if (raw one_of("execstack noexecstack", a)) {
+        s.opts.execstack = raw str_eq(a, "execstack");
+        s.opts.stack_given = true;
+        pass Applied.Yes;
+    }
+    // What the image says about its code, whatever the objects do.
+    if (raw str_eq(a, "shstk")) { s.opts.features = s.opts.features | X86_FEATURE_1_SHSTK; pass Applied.Yes; }
+    if (raw one_of("ibt force-ibt", a)) { s.opts.features = s.opts.features | X86_FEATURE_1_IBT; pass Applied.Yes; }
+    if (raw str_eq(a, "lam-u48")) { // who leaves 15 bits of an address alone, leaves 6 of them alone
+        s.opts.features = s.opts.features | X86_FEATURE_1_LAM_U48 | X86_FEATURE_1_LAM_U57;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(a, "lam-u57")) { s.opts.features = s.opts.features | X86_FEATURE_1_LAM_U57; pass Applied.Yes; }
+    if (raw one_of("x86-64-baseline x86-64-v2 x86-64-v3 x86-64-v4", a)) { s.opts.isa_needed = raw isa_bit(a); pass Applied.Yes; }
+    if (raw str_eq(a, "memory-seal")) { s.opts.seal_memory = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nomemory-seal")) { s.opts.seal_memory = false; pass Applied.Yes; }
+    if (raw str_eq(a, "ibtplt")) { s.opts.ibt_plt = true; pass Applied.Yes; }
+    if (raw str_eq(a, "defs")) { s.opts.undefined = UndefCheck.UndefReport; pass Applied.Yes; }
+    if (raw str_eq(a, "undefs")) { s.opts.undefined = UndefCheck.UndefIgnore; pass Applied.Yes; }
+    if (raw str_eq(a, "muldefs")) { s.opts.z_muldefs = true; pass Applied.Yes; }
+    if (raw str_eq(a, "dynamic-undefined-weak")) { s.opts.skip_absent_weak = false; pass Applied.Yes; }
+    if (raw str_eq(a, "nodynamic-undefined-weak")) { s.opts.skip_absent_weak = true; pass Applied.Yes; }
+    if (raw str_eq(a, "copyreloc")) { s.opts.z_nocopyreloc = false; pass Applied.Yes; }
+    if (raw str_eq(a, "nocopyreloc")) { s.opts.z_nocopyreloc = true; pass Applied.Yes; }
+    if (raw str_eq(a, "start-stop-gc")) { s.opts.start_stop_gc = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nostart-stop-gc")) { s.opts.start_stop_gc = false; pass Applied.Yes; }
+    // Flags for the loader.
+    if (raw str_eq(a, "origin")) {
+        s.opts.dt_flags = s.opts.dt_flags | DF_ORIGIN;
+        s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_ORIGIN;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(a, "nodelete")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODELETE; pass Applied.Yes; }
+    if (raw str_eq(a, "nodlopen")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NOOPEN; pass Applied.Yes; }
+    if (raw str_eq(a, "nodefaultlib")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODEFLIB; pass Applied.Yes; }
+    if (raw str_eq(a, "initfirst")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INITFIRST; pass Applied.Yes; }
+    if (raw str_eq(a, "interpose")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_INTERPOSE; pass Applied.Yes; }
+    if (raw str_eq(a, "global")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAL; pass Applied.Yes; }
+    if (raw str_eq(a, "loadfltr")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_LOADFLTR; pass Applied.Yes; }
+    if (raw str_eq(a, "nodump")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_NODUMP; pass Applied.Yes; }
+    if (raw str_eq(a, "globalaudit")) { s.opts.dt_flags_1 = s.opts.dt_flags_1 | DF_1_GLOBAUDIT; pass Applied.Yes; }
+    if (raw str_eq(a, "unique")) { s.opts.dt_gnu_flags_1 = DF_GNU_1_UNIQUE; pass Applied.Yes; }
+    if (raw str_eq(a, "nounique")) { s.opts.dt_gnu_flags_1 = 0u64; pass Applied.Yes; }
+    if (raw str_eq(a, "pack-relative-relocs")) { s.opts.pack_relative = true; s.opts.relr_version = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nopack-relative-relocs")) { s.opts.pack_relative = false; pass Applied.Yes; }
+    if (raw str_eq(a, "separate-code")) { s.opts.own_pages = OwnPages.OwnPagesCode; pass Applied.Yes; }
+    if (raw str_eq(a, "separate-loadable-segments")) { s.opts.own_pages = OwnPages.OwnPagesAll; pass Applied.Yes; }
+    if (raw str_eq(a, "noseparate-code")) { s.opts.own_pages = OwnPages.OwnPagesNone; pass Applied.Yes; }
+    if (raw str_eq(a, "text")) { s.opts.text_relocs = false; pass Applied.Yes; }
+    if (raw one_of("notext textoff", a)) { s.opts.text_relocs = true; pass Applied.Yes; }
+    if (raw str_eq(a, "mark-plt")) { s.opts.mark_plt = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nomark-plt")) { s.opts.mark_plt = false; pass Applied.Yes; }
+    // The tables that aren't loaded.
+    if (raw str_eq(a, "sectionheader")) { s.opts.no_sec_headers = false; pass Applied.Yes; }
+    if (raw str_eq(a, "nosectionheader")) { s.opts.no_sec_headers = true; pass Applied.Yes; }
+    if (raw str_eq(a, "unique-symbol")) { s.opts.number_locals = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nounique-symbol")) { s.opts.number_locals = false; pass Applied.Yes; }
+    if (raw str_eq(a, "common")) { s.opts.common_type = STT_COMMON; pass Applied.Yes; }
+    if (raw str_eq(a, "nocommon")) { s.opts.common_type = STT_OBJECT; pass Applied.Yes; }
+    // .rela.dyn is always sorted, and .lrodata always behind .bss. Addends always stand in the
+    // relocations.
+    if (raw one_of("combreloc nocombreloc lrodata-after-bss rela", a)) { pass Applied.Yes; }
+    // Newer features of GNU ld that aren't here, turned off.
+    if (raw one_of("noindirect-extern-access noextern-protected-data", a)) { pass Applied.Yes; }
+    if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
+    if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
+    int64:eq = raw index_of(a, 61u8);
+    if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
+    string:key = raw str_slice_safe(a, 0i64, eq);
+    if (raw one_of("cet-report lam-report lam-u48-report lam-u57-report", key)) {
+        pass raw apply_report(s, key, raw str_slice_safe(a, eq + 1i64, a.len));
+    }
+    if (raw str_eq(key, "start-stop-visibility")) { pass raw apply_start_stop(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
+    if (raw str_eq(key, "call-nop")) { pass raw apply_call_nop(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
+    uint64:n = 0u64;
+    bool:is_page = raw one_of("max-page-size common-page-size", key);
+    if (!is_page && !(raw str_eq(key, "stack-size"))) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
+    bool:ok = raw parse_number(raw str_slice_safe(a, eq + 1i64, a.len), @n);
+    if (is_page && ok) { ok = (raw is_pow2_u64(n)) && n <= ALIGN_MAX; }
+    if (!ok || n > ADDR_MAX) { pass raw refuse(s, CLI_USAGE, string_concat("bad number in -z ", a)); }
+    if (!is_page) { s.opts.stack_size = n; }
+    else if (raw str_eq(key, "max-page-size")) { s.opts.max_page_size = n; }
+    else { s.opts.common_page_size = n; }
+    pass Applied.Yes;
+};

@@ -124,6 +124,14 @@ pub struct:DefSym = {
     int64:pos;           // how many scripts stand before it on the command line
 };
 
+// --remap-inputs=PATTERN=FILE, or a line of --remap-inputs-file. Until that file is read, there
+// is no pattern, and `file` names it.
+#[derive(Copy)]
+pub struct:Remap = {
+    StrId:pattern;
+    StrId:file;          // or NO_STR, if what matches is to be left out
+};
+
 // The address of an output section: --section-start=NAME=ADDRESS, -Ttext and the like.
 #[derive(Copy)]
 pub struct:SectionStart = {
@@ -163,10 +171,9 @@ pub struct:LoaderText = {
 #[derive(Copy)]
 pub enum:OwnPages = { OwnPagesNone; OwnPagesCode; OwnPagesAll; };
 
-// What it is if the code of an object isn't known to work with indirect branch tracking and
-// a shadow stack.
+// What it is if an object doesn't say that its code works with a feature of the processor.
 #[derive(Copy)]
-pub enum:CetReport = { CetReportNone; CetReportWarning; CetReportError; };
+pub enum:FeatureReport = { FeatureReportNone; FeatureReportWarning; FeatureReportError; };
 
 // Whether it's an error that nothing defines a symbol.
 #[derive(Copy)]
@@ -202,12 +209,19 @@ pub struct:Options = {
     bool:nostdlib;              // -nostdlib: search only the -L directories
     string:map_file;            // -Map=<file>, "-" for standard output
     bool:cref;                  // --cref
+    bool:map_locals;            // --[no-]print-map-locals
+    bool:map_discarded;         // --[no-]print-map-discarded
     string:dep_file;            // --dependency-file
+    string:why_file;            // --why-extract, "-" for standard output
+    string:stats_file;          // --print-archive-stats, in the same way
     List<ScriptArg>:scripts;    // -T <script>; it may be given several times
     List<ScriptArg>:default_script; // --default-script, of which there is one at most
     List<string>:version_scripts; // --version-script=<file>
     List<string>:dynamic_lists;   // --dynamic-list=<file>
     List<string>:export_lists;    // --export-dynamic-symbol-list=<file>
+    bool:list_data;             // --dynamic-list-data
+    bool:list_new;              // --dynamic-list-cpp-new
+    bool:list_typeinfo;         // --dynamic-list-cpp-typeinfo
     string:init_sym;            // -init <sym>
     string:fini_sym;            // -fini <sym>
     string:json_diag_file;      // --json-diag[=FILE]
@@ -221,8 +235,14 @@ pub struct:Options = {
     bool:strip_debug;           // -S / --strip-debug
     string:kept_file;           // --retain-symbols-file=<file>. The last one of the three counts
     LocalSyms:locals;          // -x, -X, --discard-none
+    bool:number_locals;         // -z unique-symbol: no two local symbols have one name
+    uint8:common_type;          // -z common, -z nocommon: the type of common symbols with -r, STT_*.
+                                // 0 leaves them the one they have
+    bool:no_sec_headers;        // -z nosectionheader: only what is loaded
+    bool:sign;                  // --enable-linker-version: .comment says who linked it
     Packing:packing;            // --compress-debug-sections
     bool:gc_sections;           // --gc-sections
+    bool:gc_keep_exported;      // --gc-keep-exported
     bool:print_gc;              // --print-gc-sections
     bool:demangle;              // --demangle: show symbols as C++ has them
     bool:start_stop_gc;         // -z start-stop-gc
@@ -238,10 +258,13 @@ pub struct:Options = {
     bool:bind_now;              // -z now (default true) / -z lazy
     bool:execstack;             // -z execstack (default false, noexecstack)
     bool:stack_given;           // one of the two was
-    bool:shstk;                 // -z shstk: claim shadow stack support, whatever the objects say
-    bool:ibt;                   // -z ibt: the same for indirect branch tracking
-    bool:ibt_plt;               // -z ibtplt: only the stubs have to work with that
-    CetReport:cet_report;       // -z cet-report: about objects without the two
+    uint32:features;            // -z ibt, shstk, lam-u48, lam-u57: X86_FEATURE_1_*, whatever the objects say
+    bool:ibt_plt;               // -z ibtplt: only the stubs have to work with indirect branch tracking
+    FeatureReport:cet_report;   // -z cet-report: about objects without IBT or SHSTK
+    FeatureReport:lam_u48_report; // -z lam-u48-report, -z lam-report
+    FeatureReport:lam_u57_report;
+    uint32:isa_needed;          // -z x86-64-v2 and the like: X86_ISA_1_*
+    bool:seal_memory;           // -z memory-seal
     uint64:stack_size;          // -z stack-size
     uint32:split_stack_more;    // --split-stack-adjust-size
     bool:define_common;         // -d: common symbols get their place in a relocatable object too
@@ -255,10 +278,16 @@ pub struct:Options = {
     uint64:dt_flags_1;          // -z nodelete, initfirst, interpose and others
     uint64:dt_gnu_flags_1;      // -z unique
     List<LoaderText>:loader_texts; // --filter, --auxiliary, --audit, --depaudit, in the order of .dynamic
+    int64:spare_dynamic;        // --spare-dynamic-tags: entries of .dynamic for whoever changes the file later
+    bool:mark_plt;              // -z mark-plt: .dynamic says where the stubs are
     bool:no_relax;              // --no-relax
+    uint8:call_filler;          // -z call-nop: what makes a call of 5 bytes as long as one through the GOT,
+    bool:filler_behind;         // and on which side of it that stands
     UndefCheck:undefined;       // --unresolved-symbols, --no-undefined, -z defs, -z undefs
     UndefCheck:shlib_undefined; // --unresolved-symbols, --[no-]allow-shlib-undefined
     bool:warn_undefined;        // --warn-unresolved-symbols
+    List<StrId>:excused;        // --ignore-unresolved-symbol
+    bool:skip_absent_weak;      // -z nodynamic-undefined-weak: what is missing now isn't looked for later
     bool:check_version_names;   // --no-undefined-version
     Symbolic:bsymbolic;         // -Bsymbolic, -Bsymbolic-functions and others
     bool:gnu_unique;            // --[no-]gnu-unique
@@ -290,8 +319,12 @@ pub struct:Options = {
     bool:warn_execstack;        // --[no-]warn-execstack
     bool:error_execstack;       // --[no-]error-execstack, the same
     List<string>:lib_paths;     // -L
+    List<string>:last_paths;    // -Y, which are searched behind those
+    bool:warn_search;           // --no-warn-search-mismatch turns it off
+    List<Remap>:remaps;         // --remap-inputs, --remap-inputs-file
     List<string>:rpaths;        // -rpath
     List<StrId>:undef_syms;     // -u / --undefined
+    List<StrId>:undef_globs;    // --undefined-glob
     List<StrId>:req_def_syms;   // --require-defined
     List<StrId>:export_syms;    // --export-dynamic-symbol
     List<StrId>:exclude_libs;   // --exclude-libs
@@ -438,15 +471,18 @@ pub struct:Session = {
     // Archives, shared versions, version scripts, and -T linker scripts
     List<Archive>:archives;
     List<ArchiveMember>:archive_members;
+    List<TakenMember>:taken_members;    // with --why-extract
     List<ArchiveOffer>:archive_offers;  // with --warn-archive-duplicates or -y
     List<SharedVerDef>:shared_verdefs;
     List<VerNode>:ver_nodes;
     List<VerRule>:ver_rules;
     List<VerRule>:export_rules; // names of --dynamic-list and --export-dynamic-symbol
     List<bool>:kept_names;      // by StrId: whether --retain-symbols-file has it. Empty without that
+    List<int64>:name_counts;    // by StrId: how many local symbols of this name -z unique-symbol has numbered
     Script:script;
     List<StrId>:lib_needs;      // DT_NEEDED of the shared libraries, file by file
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
+    List<StrId>:foreign_libs;   // libraries for other processors that a search has passed over
     List<StrId>:read_files;     // for --dependency-file
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
@@ -455,6 +491,7 @@ pub struct:Session = {
     bool:input_in_lib;         // and its InputArg.in_lib
     SlotPlan:slot_plan;
     bool:start_over;           // the layout doesn't allow what the scan has decided (npkld.npk)
+    bool:again;                // and so this is the second attempt. What options print has been said
     DynTables:dyn_tbls;
     List<DynSymItem>:dynsym_items;
     List<uint8>:dynstr_bytes;
@@ -485,6 +522,16 @@ pub func:has_loader = bool(Session->:s) never fails {
     pass (raw link_mode_has_dynamic(s.opts.mode)) && s.opts.mode != LinkMode.StaticPie;
 };
 
+// Whether options list the symbols of a library that can be replaced. The others can't be then.
+pub func:has_dynamic_list = bool(Session->:s) never fails {
+    pass s.opts.dynamic_lists.count > 0i64 || s.opts.list_data || s.opts.list_new || s.opts.list_typeinfo;
+};
+
+// Prefixes and an instruction of one byte that change nothing about a call beside them. The
+// first one is what GNU ld and ld.lld take.
+pub fixed uint8:ADDR32 = 067hexu8;
+pub fixed uint8:NOP    = 090hexu8;
+
 pub func:options_default = Options() never fails {
     pass Options{
         mode: LinkMode.DynamicExec,
@@ -498,12 +545,19 @@ pub func:options_default = Options() never fails {
         nostdlib: false,
         map_file: "",
         cref: false,
+        map_locals: true,
+        map_discarded: false,
         dep_file: "",
+        why_file: "",
+        stats_file: "",
         scripts: raw list_init::<ScriptArg>(2i64),
         default_script: raw list_init::<ScriptArg>(1i64),
         version_scripts: raw list_init::<string>(2i64),
         dynamic_lists: raw list_init::<string>(2i64),
         export_lists: raw list_init::<string>(2i64),
+        list_data: false,
+        list_new: false,
+        list_typeinfo: false,
         init_sym: "_init",
         fini_sym: "_fini",
         json_diag_file: "",
@@ -517,8 +571,13 @@ pub func:options_default = Options() never fails {
         strip_debug: false,
         kept_file: "",
         locals: LocalSyms.LocalsDefault,
+        number_locals: false,
+        common_type: STT_NOTYPE,
+        no_sec_headers: false,
+        sign: false,
         packing: Packing.PackingNone,
         gc_sections: false,
+        gc_keep_exported: false,
         print_gc: false,
         demangle: true,
         start_stop_gc: false,
@@ -534,10 +593,13 @@ pub func:options_default = Options() never fails {
         bind_now: true,
         execstack: false,
         stack_given: false,
-        shstk: false,
-        ibt: false,
+        features: 0u32,
         ibt_plt: false,
-        cet_report: CetReport.CetReportNone,
+        cet_report: FeatureReport.FeatureReportNone,
+        lam_u48_report: FeatureReport.FeatureReportNone,
+        lam_u57_report: FeatureReport.FeatureReportNone,
+        isa_needed: 0u32,
+        seal_memory: false,
         stack_size: 0u64,
         split_stack_more: 04000hexu32,
         define_common: false,
@@ -551,10 +613,16 @@ pub func:options_default = Options() never fails {
         dt_flags_1: 0u64,
         dt_gnu_flags_1: 0u64,
         loader_texts: raw list_init::<LoaderText>(0i64),
+        spare_dynamic: 0i64,
+        mark_plt: false,
         no_relax: false,
+        call_filler: ADDR32,
+        filler_behind: false,
         undefined: UndefCheck.UndefByMode,
         shlib_undefined: UndefCheck.UndefByMode,
         warn_undefined: false,
+        excused: raw list_init::<StrId>(0i64),
+        skip_absent_weak: false,
         check_version_names: false,
         bsymbolic: Symbolic.SymbolicNone,
         gnu_unique: true,
@@ -586,8 +654,12 @@ pub func:options_default = Options() never fails {
         warn_execstack: true,
         error_execstack: false,
         lib_paths: raw list_init::<string>(8i64),
+        last_paths: raw list_init::<string>(0i64),
+        warn_search: true,
+        remaps: raw list_init::<Remap>(0i64),
         rpaths: raw list_init::<string>(4i64),
         undef_syms: raw list_init::<StrId>(4i64),
+        undef_globs: raw list_init::<StrId>(0i64),
         req_def_syms: raw list_init::<StrId>(4i64),
         export_syms: raw list_init::<StrId>(4i64),
         exclude_libs: raw list_init::<StrId>(4i64),
@@ -683,15 +755,18 @@ pub func:session_init = Session() never fails {
         eh_has_end: false,
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),
+        taken_members: raw list_init::<TakenMember>(0i64),
         archive_offers: raw list_init::<ArchiveOffer>(4i64),
         shared_verdefs: raw list_init::<SharedVerDef>(16i64),
         ver_nodes: raw list_init::<VerNode>(8i64),
         ver_rules: raw list_init::<VerRule>(16i64),
         export_rules: raw list_init::<VerRule>(8i64),
         kept_names: raw list_init::<bool>(0i64),
+        name_counts: raw list_init::<int64>(0i64),
         script: raw script_empty(),
         lib_needs: raw list_init::<StrId>(16i64),
         script_stack: raw list_init::<StrId>(16i64),
+        foreign_libs: raw list_init::<StrId>(0i64),
         read_files: raw list_init::<StrId>(16i64),
         next_file_order: 0i64,
         input_pos: 0i64,
@@ -700,6 +775,7 @@ pub func:session_init = Session() never fails {
         input_in_lib: false,
         slot_plan: raw slot_plan_empty(),
         start_over: false,
+        again: false,
         dyn_tbls: raw dyn_tables_empty(),
         dynsym_items: raw list_init::<DynSymItem>(32i64),
         dynstr_bytes: raw list_init::<uint8>(256i64),

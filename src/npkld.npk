@@ -53,6 +53,7 @@ use "./layout/script_layout.npk".*;
 use "./layout/cross_refs.npk".*;
 use "./emit/writer.npk".*;
 use "./emit/object_out.npk".*;
+use "./emit/archive_reports.npk".*;
 use "./emit/dep_file.npk".*;
 use "./emit/memory_usage.npk".*;
 
@@ -133,8 +134,30 @@ func:read_name_lists = bool(Session->:s, List<string>->:files) never fails {
     pass true;
 };
 
-// Read the layout scripts, the version scripts, and the lists of names to export.
+// Put the lines of every --remap-inputs-file where the option stands among others like it.
+func:read_remap_files = bool(Session->:s) never fails {
+    List<Remap>:all = raw list_init::<Remap>(s.opts.remaps.count + 1i64);
+    for (int64:i in 0i64...s.opts.remaps.count) {
+        Remap:r = s.opts.remaps[i];
+        if (r.pattern.i > 0i64) { drop list_push(@all, r); continue; }
+        string:path = raw str_text(s, r.file);
+        string:text = "";
+        if (!(raw read_option_file(s, path, @text))) { pass false; }
+        if (!(raw read_remaps(s, path, text, @all))) { pass false; }
+    }
+    s.opts.remaps = move(all);
+    pass true;
+};
+
+func:list_cpp_names = NIL(Session->:s, string:first, string:second) never fails {
+    drop list_push(@s.export_rules, raw name_rule(s, first, false, true, false, 0i64 - 1i64));
+    drop list_push(@s.export_rules, raw name_rule(s, second, false, true, false, 0i64 - 1i64));
+    pass NIL;
+};
+
+// Read the layout scripts, the version scripts, and the lists that options name.
 func:read_option_files = bool(Session->:s) never fails {
+    if (!(raw read_remap_files(s))) { pass false; } // the scripts name inputs
     if (!(raw read_layout_scripts(s))) { pass false; }
     for (int64:i in 0i64...s.opts.version_scripts.count) {
         string:path = raw str_copy(s.opts.version_scripts[i]);
@@ -148,6 +171,8 @@ func:read_option_files = bool(Session->:s) never fails {
         string:pattern = raw str_text(s, s.opts.export_syms[i]);
         drop list_push(@s.export_rules, raw name_rule(s, pattern, false, false, false, 0i64 - 1i64));
     }
+    if (s.opts.list_new) { drop list_cpp_names(s, "operator new*", "operator delete*"); }
+    if (s.opts.list_typeinfo) { drop list_cpp_names(s, "typeinfo for *", "typeinfo name for *"); }
     if (s.opts.kept_file.len > 0i64) {
         string:text = "";
         if (!(raw read_option_file(s, raw str_copy(s.opts.kept_file), @text))) { pass false; }
@@ -172,6 +197,8 @@ func:load_input = bool(Session->:s, InputArg:ia) never fails {
         }
         path = move(found);
     }
+    // What takes the place of a file that a script names was settled when it was looked up.
+    if (ia.given.i <= 0i64 && (raw swap_input(s, @path)) == Swap.SwapOut) { pass true; }
     if (is_data) { pass raw load_data(s, path); }
     pass raw load_input_path(s, path, is_library, ia.as_needed, ia.whole_archive, ia.bstatic, 17i64);
 };
@@ -236,6 +263,7 @@ func:load_inputs = bool(Session->:s) never fails {
     // Scripts among the inputs may have added to these.
     drop seed_cli_undefs(s);
     drop seed_script_refs(s);
+    drop refer_to_globs(s);
     drop refer_to_entry(s);
     if (!(raw take_wanted_members(s))) { pass false; }
     if (!(raw refer_to_provided(s))) { pass false; }
@@ -271,7 +299,8 @@ func:link = bool(Session->:s) never fails {
     if (!(raw read_option_files(s))) { pass false; }
     bool:loaded = raw load_inputs(s);
     drop trace_symbols(s); // above all when something is wrong with them
-    if (!loaded) { pass false; }
+    bool:reported = raw report_archives(s);
+    if (!loaded || !reported) { pass false; }
     if (!(raw split_all_eh_frames(s))) { pass false; }
 
     // What every name means.
@@ -325,6 +354,7 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
         string:w = raw str_copy(string_from_bytes(argv[i].ptr, argv[i].len));
         drop list_push(@args, move(w));
     }
+    s.again = !first;
     bool:ok = raw parse_cli(@s, @args);
     if (ok && s.cli_done) { (<-code) = EXIT_OK; pass true; }
     if (!first) {
@@ -333,6 +363,8 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
         s.opts.trace = false; // this has been said already
         drop list_truncate(@s.opts.trace_syms, 0i64);
         s.opts.print_gc = false;
+        s.opts.why_file = "";
+        s.opts.stats_file = "";
     }
     if (ok) { ok = raw link(@s); }
     if (first && s.start_over) { pass false; }

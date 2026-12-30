@@ -21,6 +21,7 @@ pub enum:Made = {
     Property;
     BuildId;
     PackageNote;
+    Comment;
     Hash;
     GnuHash;
     DynSym;
@@ -75,6 +76,8 @@ pub func:add_made_sections = NIL(Session->:s) never fails {
     drop add_made(s, ".note.gnu.property", SHT_NOTE,        0u64, 8u64,  0u64);
     drop add_made(s, ".note.gnu.build-id", SHT_NOTE,        0u64, 4u64,  0u64);
     drop add_made(s, ".note.package",      SHT_NOTE,        0u64, 4u64,  0u64);
+    drop add_made(s, ".comment",           SHT_PROGBITS, SHF_MERGE | SHF_STRINGS, 1u64, 1u64);
+    s.input_secs[s.input_secs.len - 1i64].sh_flags = SHF_MERGE | SHF_STRINGS; // the only one that isn't loaded
     drop add_made(s, ".hash",              SHT_HASH,        0u64, 8u64,  4u64);
     drop add_made(s, ".gnu.hash",          SHT_GNU_HASH,    0u64, 8u64,  0u64);
     drop add_made(s, ".dynsym",            SHT_DYNSYM,      0u64, 8u64,  ELF64_SYM_SIZE);

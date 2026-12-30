@@ -41,6 +41,11 @@ func:addend_of = uint64(Session->:s, uint8[]:img, DynReloc->:dr) never fails {
     if ((dr.r_type == R_X86_64_TPOFF64 || dr.r_type == R_X86_64_TLSDESC) && !(raw names_symbol(s, dr))) {
         pass s.symbols[dr.sym.i - 1i64].final_vaddr -% s.dyn_tbls.tls_vaddr;
     }
+    if (dr.r_type == R_X86_64_JUMP_SLOT && s.opts.mark_plt) {
+        // Where the stub jumps, behind its ENDBR64 if it has one.
+        PltSlotId:stub = s.symbols[dr.sym.i - 1i64].plt_slot;
+        pass (raw plt_entry_vaddr(s, stub)) +% (is (s.marked_stubs) : 4u64 : 0u64);
+    }
     pass dr.addend =>! uint64;
 };
 

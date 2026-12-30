@@ -319,7 +319,7 @@ func:add_definition = NIL(Session->:s, SymId:sid, InputSym:isym, FileId:fid) nev
     g.def_value = is (kind == DefKind.CommonDef) : 0u64 : isym.value;
     g.def_size = size;
     g.def_align = align;
-    g.def_type = is (isym.typ == STT_COMMON) : STT_OBJECT : isym.typ;
+    g.def_type = is (isym.typ == STT_COMMON && kind != DefKind.CommonDef) : STT_OBJECT : isym.typ;
     g.version = isym.version;
     g.is_unique = isym.bind == STB_GNU_UNIQUE && s.opts.gnu_unique;
     pass NIL;
@@ -389,6 +389,7 @@ pub func:allocate_commons = NIL(Session->:s) never fails {
         s.symbols[i].def = DefKind.StrongDef;
         s.symbols[i].def_sec = sec.id;
         s.symbols[i].def_shndx = 1u32;
+        if (g.def_type == STT_COMMON) { s.symbols[i].def_type = STT_OBJECT; }
     }
     pass NIL;
 };

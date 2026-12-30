@@ -73,6 +73,11 @@ pub func:check_archive_duplicates = NIL(Session->:s) never fails {
 
 // --- exports (doc 02 section 1.4) --------------------------------------------
 
+// Whether --dynamic-list-data names a symbol.
+func:is_data = bool(Symbol->:g) never fails {
+    pass g.def_type == STT_OBJECT || g.def_type == STT_COMMON || g.def == DefKind.CommonDef;
+};
+
 // Which symbols the dynamic list and --export-dynamic-symbol name.
 func:listed_symbols = List<bool>(Session->:s, List<RuleName>->:names) never fails {
     List<bool>:listed = raw list_init::<bool>(s.symbols.len + 1i64);
@@ -86,6 +91,9 @@ func:listed_symbols = List<bool>(Session->:s, List<RuleName>->:names) never fail
         for (int64:i in 0i64...s.symbols.len) {
             if (raw rule_matches(s, rule, (<-names)[i])) { listed[i + 1i64] = true; }
         }
+    }
+    for (int64:i in 0i64...s.symbols.len) {
+        if (s.opts.list_data && raw is_data(@s.symbols[i])) { listed[i + 1i64] = true; }
     }
     pass move(listed);
 };
@@ -183,7 +191,8 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (g.def == DefKind.None || g.def == DefKind.SharedDef) {
-            s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT;
+            bool:given_up = s.opts.skip_absent_weak && g.def == DefKind.None && !(raw ref_has_strong(g.refs));
+            s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT && !given_up;
             continue;
         }
         if (!loaded || g.visibility == STV_HIDDEN || g.visibility == STV_INTERNAL) { continue; }
@@ -201,7 +210,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
         s.symbols[i].ver_node = node;
         s.symbols[i].is_exported = true;
         // In a shared library -Bsymbolic and a dynamic list bind what they don't name.
-        bool:bound = s.opts.dynamic_lists.count > 0i64 || raw is_bound(s, @g);
+        bool:bound = raw has_dynamic_list(s) || raw is_bound(s, @g);
         s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);
         // Libraries are relocated before the program, and can't have its resolvers called
         // yet. They get the stub of such a function (doc 02 section 3).

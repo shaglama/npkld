@@ -11,6 +11,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 
 // With -r, common symbols are left to the last link.
@@ -34,6 +35,27 @@ pub func:seed_cli_undefs = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.opts.undef_syms.count) { drop refer_to(s, s.opts.undef_syms[i]); }
     for (int64:i in 0i64...s.opts.req_def_syms.count) { drop refer_to(s, s.opts.req_def_syms[i]); }
     for (int64:i in 0i64...s.opts.defsyms.count) { drop refer_to(s, s.opts.defsyms[i].target); }
+    pass NIL;
+};
+
+// After the inputs are read: --undefined-glob means every name that an object defines or an
+// archive offers. The caller has to take what is wanted now.
+pub func:refer_to_globs = NIL(Session->:s) never fails {
+    if (s.opts.undef_globs.count == 0i64) { pass NIL; }
+    for (int64:i in 1i64...s.strings.len) {
+        StrEntry:e = s.strings[i];
+        bool:known = e.cand >= 0i64;
+        if (e.sym.i > 0i64) {
+            DefKind:def = s.symbols[e.sym.i - 1i64].def;
+            known = known || (def != DefKind.None && def != DefKind.SharedDef);
+        }
+        if (!known) { continue; }
+        bool:fits = false;
+        for (int64:k in 0i64...s.opts.undef_globs.count) {
+            fits = fits || raw glob_match(raw str_text(s, s.opts.undef_globs[k]), raw str_text(s, StrId{ i: i }));
+        }
+        if (fits) { drop refer_to(s, StrId{ i: i }); }
+    }
     pass NIL;
 };
 

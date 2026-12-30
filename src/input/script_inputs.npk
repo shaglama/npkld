@@ -67,15 +67,20 @@ pub func:pass_on_format = NIL(Session->:s, int64:script) never fails {
 
 // Look up the files that the -T scripts name. If one isn't there, reading it reports that.
 func:find_script_inputs = NIL(Session->:s) never fails {
+    List<ScriptInput>:kept = raw list_init::<ScriptInput>(s.script.inputs.count + 1i64);
     for (int64:i in 0i64...s.script.inputs.count) {
         ScriptInput:f = s.script.inputs[i];
-        if (f.arg.kind != InputArgKind.ArgPath) { continue; }
-        string:path = raw resolve_script_file(s, raw str_text(s, f.file), raw str_text(s, f.arg.value), true);
-        if (path.len == 0i64) { continue; }
-        StrId:id = raw intern_str(s, path);
-        s.script.inputs[i].arg.given = f.arg.value;
-        s.script.inputs[i].arg.value = id;
+        if (f.arg.kind == InputArgKind.ArgPath) {
+            string:path = "";
+            if (!(raw find_script_file(s, raw str_text(s, f.file), raw str_text(s, f.arg.value), true, @path))) { continue; }
+            if (path.len > 0i64) {
+                f.arg.given = f.arg.value;
+                f.arg.value = raw intern_str(s, path);
+            }
+        }
+        drop list_push(@kept, f);
     }
+    s.script.inputs = move(kept);
     pass NIL;
 };
 
@@ -101,7 +106,8 @@ func:list_files_of_patterns = NIL(Session->:s) never fails {
         known[p.file.text.i] = true;
         int64:script = s.script.items[p.item].script;
         StrId:file = s.script.items[p.item].file;
-        string:found = raw resolve_script_file(s, raw str_text(s, file), raw str_text(s, p.file.text), false);
+        string:found = "";
+        if (!(raw find_script_file(s, raw str_text(s, file), raw str_text(s, p.file.text), false, @found))) { continue; }
         if (found.len == 0i64) { continue; }
         StrId:path = raw intern_str(s, found);
         if (path.i < known.count) {
@@ -202,7 +208,8 @@ pub func:take_named_files = bool(Session->:s) never fails {
         known[p.file.text.i] = true;
         ScrItem:it = s.script.items[p.item];
         string:name = raw str_text(s, p.file.text);
-        string:path = raw resolve_script_file(s, raw str_text(s, it.file), name, false);
+        string:path = "";
+        if (!(raw find_script_file(s, raw str_text(s, it.file), name, false, @path))) { continue; }
         if (path.len == 0i64) {
             string:what = string_concat(name, ": no such file, and no input has this name");
             discard(raw diag_record(s, CLI_INPUT_READ, raw at_line(it.line, what), raw script_place(it.file)));

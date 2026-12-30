@@ -330,7 +330,7 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     if (t.undefined) {
         Symbol->:g = @s.symbols[t.sym.i - 1i64];
         // No other module can define a symbol that isn't visible there.
-        if ((raw ref_has_strong(g.refs)) && (m.strict || g.visibility != STV_DEFAULT)) {
+        if ((raw ref_has_strong(g.refs)) && (g.visibility != STV_DEFAULT || (m.strict && !(raw is_excused(s, g.name))))) {
             drop note_undefined(s, t.sym, sec.id, ri);
             if (!s.opts.warn_undefined) { pass false; }
         }

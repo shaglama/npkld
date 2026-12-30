@@ -161,6 +161,13 @@ func:is_root_section = bool(Session->:s, InputSec->:sec) never fails {
     pass raw script_keeps(s, sec);
 };
 
+// Whether --gc-keep-exported keeps a symbol: one that other modules could use, if it were
+// exported.
+func:could_be_exported = bool(Session->:s, Symbol->:g) never fails {
+    if (!s.opts.gc_keep_exported || g.is_local) { pass false; }
+    pass g.visibility == STV_DEFAULT || g.visibility == STV_PROTECTED;
+};
+
 func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
     for (int64:i in 0i64...s.input_secs.len) {
         if (raw is_root_section(s, @s.input_secs[i])) { drop mark_section(s, g, s.input_secs[i].id); }
@@ -170,7 +177,8 @@ func:mark_roots = NIL(Session->:s, Graph->:g) never fails {
     drop mark_symbol(s, g, raw sym_find(s, raw intern_str(s, s.opts.fini_sym)));
     for (int64:i in 0i64...s.symbols.len) {
         RefFlags:refs = s.symbols[i].refs;
-        if (s.symbols[i].is_exported || (raw ref_has_shared(refs)) || (raw ref_has_cli(refs))) {
+        if (s.symbols[i].is_exported || (raw ref_has_shared(refs)) || (raw ref_has_cli(refs)) ||
+            (raw could_be_exported(s, @s.symbols[i]))) {
             drop mark_symbol(s, g, s.symbols[i].id);
         }
     }

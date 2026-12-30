@@ -2,7 +2,7 @@
 
 npkld takes the options of GNU ld and ld.lld, with the same meaning. This page lists all of them. Where the three linkers behave differently, [DIFFERENCES.md](DIFFERENCES.md) says how.
 
-`tests/check_docs.py` compares this page with the option parser, [`src/driver/cli.npk`](../src/driver/cli.npk), so neither has an option that the other lacks.
+`tests/check_docs.py` compares this page with the option parser in [`src/driver/`](../src/driver), so neither has an option that the other lacks.
 
 - [How options are written](#how-options-are-written)
 - [The kind of output](#the-kind-of-output)
@@ -91,13 +91,15 @@ An input is an object, an archive, a shared library, or a linker script; the con
 |---|---|
 | `-l NAME`, `--library=NAME` | Search for `libNAME.so` and `libNAME.a`. `-l:FILE` searches for just this file name. |
 | `-L DIR`, `--library-path=DIR` | Repeatable. Search here, before the usual directories. A leading `=` or `$SYSROOT` stands for the `--sysroot`. The position among the inputs doesn't matter. |
+| `-Y DIR` | Repeatable. The same, but these are searched behind all of `-L`. Several are separated by a `:`. |
 | `--sysroot=DIR` | Where the usual directories, and absolute names in linker scripts from there, are looked up. |
-| `-nostdlib` | Search only the directories given with `-L`. |
+| `-nostdlib` | Search only the directories given with `-L` and `-Y`. |
 | `-T FILE`, `--script=FILE` | Repeatable. Lay out the output as this [linker script](LINKER-SCRIPTS.md) says. The file may be in a `-L` directory. Several scripts count as one. |
 | `-dT FILE`, `--default-script=FILE` | The same, but only if no `-T` replaces the layout. What a script [adds with `INSERT`](LINKER-SCRIPTS.md#adding-to-the-usual-layout) goes into this one. |
 | `--just-symbols=FILE` | Repeatable. Take only the names of a program, with the addresses that they have there. See [names of another program](#names-of-another-program). `-R FILE` does the same if there is such a file. |
 | `-Bstatic`, `-dn`, `-non_shared` | From here on `-l` finds only archives, and a shared library is an error. |
 | `-Bdynamic`, `-dy`, `-call_shared` | Take that back. |
+| `-a HOW` | The same two, as other systems write them: `archive`, or `shared` and `default`. |
 | `--as-needed` | From here on a shared library is only recorded as needed if something refers to it. |
 | `--no-as-needed` | Take that back. |
 | `--whole-archive` | From here on take all members of archives, not just those that are wanted. |
@@ -109,8 +111,11 @@ An input is an object, an archive, a shared library, or a linker script; the con
 | `--start-lib` | From here on take an object only if something needs it, like a member of an archive. Libraries and scripts are read as usual. |
 | `--end-lib` | Take that back. It can't be left out. |
 | `-b FORMAT`, `--format=FORMAT` | `binary`: from here on take [files as data](#files-as-data), whatever is in them. `default`, `elf` or `elf64-x86-64`: take that back. So does `TARGET` in a [linker script](LINKER-SCRIPTS.md#commands). |
+| `--remap-inputs=PATTERN=FILE` | Repeatable. Link `FILE` in place of an input whose name, or whose path once it's found, fits the pattern. `/dev/null` leaves the input out. This holds for all inputs, wherever the option stands, and the first pattern that fits counts. |
+| `--remap-inputs-file=FILE` | Repeatable. The same for a list, with a pattern and a file on each line, separated by blanks or a `=`. What follows a `#` is a comment. |
+| `--rsp-quoting=HOW` | How `@FILE` is read. Only `posix` is there, which is the way of a shell. |
 
-`-l` searches the `-L` directories in their order, then those that Debian's GNU ld uses: `/usr/local/lib/x86_64-linux-gnu`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/usr/local/lib64`, `/lib64`, `/usr/lib64`, `/usr/local/lib`, `/lib` and `/usr/lib`. Within a directory, the shared library comes first.
+`-l` searches the `-L` directories in their order, then those that Debian's GNU ld uses: `/usr/local/lib/x86_64-linux-gnu`, `/lib/x86_64-linux-gnu`, `/usr/lib/x86_64-linux-gnu`, `/usr/local/lib64`, `/lib64`, `/usr/lib64`, `/usr/local/lib`, `/lib` and `/usr/lib`. Within a directory, the shared library comes first. What is for another processor, or for programs of 32 bits, is passed over with a warning (`NPKLD-CLI-008`), and the search goes on.
 
 ### Files as data
 
@@ -148,6 +153,7 @@ npkld -o add_on.bin add_on.o --just-symbols=host --oformat=binary -Ttext=0x20000
 |---|---|
 | `-u SYMBOL`, `--undefined=SYMBOL` | Repeatable. Treat the symbol as referred to, so that an archive member that defines it is linked, and kept by `--gc-sections`. |
 | `--require-defined=SYMBOL` | Repeatable. The same, and it's an error if nothing defines it. |
+| `--undefined-glob=PATTERN` | Repeatable. The same as `-u` for every name of this form that an object defines or an archive offers. |
 | `--defsym=NAME=VALUE` | Repeatable. Define a symbol: as a number, another symbol, or any [expression](LINKER-SCRIPTS.md#expressions) of the script language. |
 | `--wrap=SYMBOL` | Repeatable. References to `SYMBOL` mean `__wrap_SYMBOL`, and those to `__real_SYMBOL` mean `SYMBOL`. |
 | `-init SYMBOL` | The function to run when the output is loaded, `DT_INIT`. Default: `_init`, if there is one. |
@@ -156,6 +162,7 @@ npkld -o add_on.bin add_on.o --just-symbols=host --oformat=binary -Ttext=0x20000
 | `--no-allow-multiple-definition` | The default. |
 | `--no-undefined` | Report undefined symbols in shared libraries too. |
 | `--unresolved-symbols=HOW` | `report-all`, `ignore-all`, `ignore-in-object-files` or `ignore-in-shared-libs`. |
+| `--ignore-unresolved-symbol=SYMBOL` | Repeatable. This one may be undefined, whatever holds for others. |
 | `--warn-unresolved-symbols` | Only warn about undefined symbols. |
 | `--error-unresolved-symbols` | The default. |
 | `--allow-shlib-undefined` | Don't check that shared libraries among the inputs have all they need. This is the default for `-shared`. |
@@ -207,6 +214,9 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | `--export-dynamic-symbol=PATTERN` | Repeatable. Export these symbols of a program. |
 | `--export-dynamic-symbol-list=FILE` | Repeatable. Export those in a file like `{ one; two_*; };`. |
 | `--dynamic-list=FILE` | Repeatable. The same. In a shared library, references to all other symbols are bound to its own definitions. |
+| `--dynamic-list-data` | The same for all symbols of data. |
+| `--dynamic-list-cpp-new` | The same for `operator new` and `operator delete` of C++. |
+| `--dynamic-list-cpp-typeinfo` | The same for what C++ knows about types when a program runs. |
 | `--version-script=FILE` | Repeatable. Say which symbols a shared library exports, and in which [version](#version-scripts). |
 | `--no-undefined-version` | It's an error if a version script names a symbol that isn't defined. Patterns may match nothing. |
 | `--undefined-version` | The default. |
@@ -215,6 +225,7 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | `-Bsymbolic-functions` | The same, but only for functions. |
 | `-Bsymbolic-non-weak`, `-Bsymbolic-non-weak-functions` | The same as these two, but not for weak definitions. |
 | `-Bno-symbolic` | The default. |
+| `-Bgroup` | Set `DF_1_GROUP`: the library finds symbols only in itself and in the libraries that it needs. So undefined ones are an error, as with `--no-undefined`. |
 | `--gnu-unique` | Keep `STB_GNU_UNIQUE` symbols, of which a process has only one. This is the default. |
 | `--no-gnu-unique` | Make them ordinary global symbols, so that the library can be unloaded. |
 | `--hash-style=STYLE` | The table by which the loader finds symbols: `gnu`, the default, `sysv` or `both`. |
@@ -223,6 +234,7 @@ A linker script with `SECTIONS` has to define `etext`, `edata`, `end`, `__bss_st
 | `--no-apply-dynamic-relocs` | Leave them 0, so that the file compresses better. The loader doesn't read them, except for those in `.relr.dyn`, which are filled in all the same. |
 | `--gnu2-tls-tag` | If TLS descriptors are left in the output (GCC makes them with `-mtls-dialect=gnu2`), let it need the version `GLIBC_ABI_GNU2_TLS`. Then a glibc refuses to load it that doesn't say it handles them correctly. Before 2.40, calls through them could lose registers. Without this option it's the same if the glibc that is linked has this version. |
 | `--no-gnu2-tls-tag` | Never let it need that version. |
+| `--spare-dynamic-tags=N` | Leave room for this many entries at the end of `.dynamic`, for tools that add some to the finished file. Default: 0. |
 
 ### Version scripts
 
@@ -272,6 +284,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 |---|---|
 | `--gc-sections` | Leave out sections that nothing needs: neither the entry, the exports, `-u`, functions that run at the start or the end, `KEEP` in a linker script or `__attribute__((retain))`, nor another section that is needed. |
 | `--no-gc-sections` | The default. |
+| `--gc-keep-exported` | With `--gc-sections`: also keep every symbol that others could use if it were exported, which is all but the hidden ones. |
 | `--print-gc-sections` | Name the sections that were left out, on standard output. |
 | `--no-print-gc-sections` | The default. |
 | `-s`, `--strip-all` | Leave out debug sections and the symbol table. [An object](#joined-objects) keeps its global symbols. |
@@ -294,6 +307,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--warn-backrefs` | Warn if a linker that reads archives in order, such as GNU ld, would need another order or a group. |
 | `--no-warn-backrefs` | The default. |
 | `--warn-backrefs-exclude=PATTERN` | Repeatable. Don't warn about these: a pattern for the path of an archive, such as `*/libc.a`, or for path and member, such as `*/libc.a(*.o)`. |
+| `--no-warn-search-mismatch` | Pass over libraries for other processors without a word. |
 | `--warn-textrel` | With `-z notext`, warn of each section that isn't writable and that the loader has to write to all the same. |
 | `--no-warn-textrel` | The default. |
 | `--warn-ifunc-textrel` | Warn if it has to do that in a file with IFUNCs. Old versions of glibc crash then. |
@@ -317,10 +331,16 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 |---|---|
 | `-Map=FILE` | Write where every section came from and went. `-` is standard output. |
 | `-M`, `--print-map` | The same on standard output. |
+| `--print-map-locals` | The default: the map has local symbols too. |
+| `--no-print-map-locals` | Leave them out. |
+| `--print-map-discarded` | Add the sections that were left out to the map. |
+| `--no-print-map-discarded` | The default. |
 | `--cref` | List which files have each symbol: first the one that defines it, then the others. The list follows the map, or goes to standard output if there's none. For a few symbols, `-y` is quicker to read. |
 | `--no-cref` | The default. |
 | `-t`, `--trace` | Name the input files as they are read. |
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |
+| `--why-extract=FILE` | Write a table that says why each member of an archive is linked: the file that needed it, the member, and the symbol. `-` is standard output. |
+| `--print-archive-stats=FILE` | Write how many members each archive has, and how many of them are linked. `-` is standard output. |
 | `--demangle[=HOW]` | Show the names of C++ in messages and in the map as its source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
@@ -328,9 +348,13 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--json-diag[=FILE]` | Report errors and warnings [as JSON](DIAGNOSTICS.md#the-json-report): on standard error instead of the text, or in the file on top of it. |
 | `--build-id[=KIND]` | Mark the output with a number made from its contents: `fast`, which is the default (BLAKE2b, 16 bytes), `md5` (16 bytes), `sha1` (20 bytes), `sha256` (32 bytes), or a given number, `0xHEX`. With `uuid` it's a random number (16 bytes), so that each link gives another output. `none` takes the option back. |
 | `--package-metadata[=JSON]` | Add a `.note.package` with this text, which tells where a core dump's program came from. `%XX` stands for a byte. |
+| `--enable-linker-version` | Write npkld's name and version into `.comment`, where compilers have theirs. |
+| `--disable-linker-version` | The default. |
 | `-v`, `-V`, `--verbose` | Print the version, and stop if there are no inputs. |
 | `--version` | Print the version and stop. |
-| `--help` | Print a short overview and stop. |
+| `--help`, `--target-help` | Print a short overview and stop. |
+| `--print-output-format` | Print what `--oformat` can say, `elf64-x86-64` or `binary`, and stop if there are no inputs. |
+| `--print-sysroot` | Print the `--sysroot` and stop. |
 
 ## Keywords of -z
 
@@ -343,6 +367,8 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z defs` | The same as `--no-undefined`. |
 | `-z undefs` | Allow undefined symbols, in programs too. |
 | `-z muldefs` | The same as `--allow-multiple-definition`. |
+| `-z dynamic-undefined-weak` | The default: the loader looks for weak symbols that nothing among the inputs defines. |
+| `-z nodynamic-undefined-weak` | They are 0 for good. |
 | `-z copyreloc` | The default: a program that wasn't compiled as position-independent code gets copies of the library's objects that it uses. |
 | `-z nocopyreloc` | Report an error instead, or with `-z notext` leave the addresses to the loader. |
 | `-z text` | The default: it's an error if code or constants, which aren't writable, hold an address that only the loader knows. |
@@ -352,6 +378,11 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z ibt`, `-z force-ibt` | Say there that each indirect jump leads to an `ENDBR64`, even if not all objects say so. |
 | `-z ibtplt` | Begin the stubs of the PLT with an `ENDBR64`, without saying that. |
 | `-z cet-report=HOW` | Name the objects that don't say one of these two things, unless `-z shstk` or `-z ibt` says it for them. That's a `warning` or an `error` (`NPKLD-LAY-021`). `none` is the default. |
+| `-z lam-u48`, `-z lam-u57` | Say there that the code leaves the 15 or 6 bits under the topmost one of an address alone, so that something else can be kept in them. The first includes the second. |
+| `-z lam-u48-report=HOW`, `-z lam-u57-report=HOW`, `-z lam-report=HOW` | The same as `-z cet-report` for these two, one by one or together. |
+| `-z x86-64-baseline`, `-z x86-64-v2`, `-z x86-64-v3`, `-z x86-64-v4` | Say there that the output needs the instructions of this level, besides those that the objects ask for. glibc refuses to start it on a processor that lacks them. |
+| `-z memory-seal` | Ask there for a loader that seals the image, so that nobody can change the permissions of its memory any more. The one of glibc 2.43 doesn't do it yet. |
+| `-z nomemory-seal` | The default. |
 | `-z noexecstack` | The default. |
 | `-z stack-size=SIZE` | The size of the main thread's stack, for loaders that look at it. |
 | `-z start-stop-gc` | Let `--gc-sections` take sections that are only reachable through `__start_NAME` and `__stop_NAME`. |
@@ -364,6 +395,14 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z noseparate-code` | The default. |
 | `-z keep-text-section-prefix` | Make sections of their own of code that compilers call `.text.unlikely`, `.text.split`, `.text.exit`, `.text.startup`, `.text.hot` and `.text.unknown`, so that tools can tell how often it runs. A linker script decides this itself. |
 | `-z nokeep-text-section-prefix` | The default: all of it goes into `.text`, but in this order, with `.text.sorted.*` behind the hot code, sorted by name, and the rest of the code at the end. So what runs often shares fewer pages with what doesn't. |
+| `-z mark-plt` | Tell the loader in `.dynamic` where the stubs of the PLT are, and in the relocation of each slot where its stub jumps. With that, glibc 2.39 and later can turn the stubs into direct jumps, if the tunable `glibc.cpu.plt_rewrite` asks for it. Old versions of glibc can't load such a file: they add this number to the function's address. |
+| `-z nomark-plt` | The default. |
+| `-z call-nop=HOW` | What fills up a call that needn't go through the GOT and so is a byte shorter: `prefix-addr`, the default, puts the prefix `0x67` in front of it, and `suffix-nop` a NOP behind it. `prefix-N` and `suffix-N` take another byte, if it does nothing there: `0x90` or, in front, a prefix for a segment or `0x40`. |
+| `-z nosectionheader` | Write only what is loaded: no section headers, no symbol table, no debug sections. The program runs, but tools like `objdump` and debuggers can't take it apart. |
+| `-z sectionheader` | The default. |
+| `-z unique-symbol` | Put a number behind the name of each local symbol, as in `helper.0` and `helper.1`, so that no two of them have one name. Tools that change the code of running programs find a function by its name. |
+| `-z nounique-symbol` | The default. |
+| `-z common`, `-z nocommon` | With `-r`: give common symbols the type `STT_COMMON`, or `STT_OBJECT`. Without either, they keep theirs. |
 | `-z pack-relative-relocs` | Pack relative relocations into `.relr.dyn`, and let the program need glibc 2.36, which is the first that can read it. |
 | `-z nopack-relative-relocs` | The default. |
 | `-z origin` | Set `DF_ORIGIN`: paths contain `$ORIGIN`. |
@@ -386,10 +425,10 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | Option | Why |
 |---|---|
 | `-O LEVEL` | There are no levels: mergeable sections are always merged. |
-| `-g`, `-EL`, `-Qy`, `--no-icf-sections` | This is how npkld works anyway. |
+| `-g`, `-EL`, `-Qy`, `--no-icf-sections`, `--no-debug-names`, `--no-optimize-bb-jumps`, `--no-use-android-relr-tags`, `--no-dependent-libraries`, `--no-accept-unknown-input-arch`, `--no-ctf-variables` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
-| `--plugin=FILE`, `--plugin-opt=TEXT`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
+| `--plugin=FILE`, `--plugin-opt=TEXT`, `--plugin-save-temps`, `--flto[=HOW]`, `--flto-partition=HOW`, `--fuse-ld=NAME`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
 | `--threads[=N]`, `--no-threads` | npkld uses one thread. |
 | `--color-diagnostics[=WHEN]`, `--no-color-diagnostics` | Messages have no colors. |
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
@@ -400,14 +439,15 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--no-gdb-index` | There is no `.gdb_index`. |
 | `--strip-discarded` | Sections that are left out have no symbols. |
 | `--discard-sframe` | `.sframe` sections are always left out. |
-| `--disable-linker-version` | npkld doesn't write its name into the output. |
 | `--no-add-needed`, `--no-copy-dt-needed-entries` | A library never counts as given because another one needs it. |
-| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch` | There are no such warnings. |
-| `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files` | They are about the insides of other linkers. |
+| `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
+| `-A NAME`, `--architecture=NAME`, `-G SIZE`, `--gpsize=SIZE`, `--qmagic`, `--traditional-format`, `--embedded-relocs`, `--force-exe-suffix`, `--assert=TEXT` | They are for other processors, systems and kinds of files. |
+| `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files`, `--hash-size=N`, `--max-cache-size=N` | They are about the insides of other linkers. |
 | `--icf=none` | Identical functions are never folded. |
 | `-z combreloc`, `-z nocombreloc` | `.rela.dyn` is always sorted. |
 | `-z lrodata-after-bss` | Large constants of the medium code model always stand behind all other data. |
-| `-z sectionheader`, `-z nomark-plt`, `-z nomemory-seal`, `-z nounique-symbol`, `-z noindirect-extern-access`, `-z noextern-protected-data` | They turn off, or insist on, what is so anyway. |
+| `-z rela` | The numbers to add always stand in the relocations. |
+| `-z noindirect-extern-access`, `-z noextern-protected-data` | They turn off what npkld doesn't do. |
 
 ## Refused
 

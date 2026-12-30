@@ -1,0 +1,79 @@
+// What was taken from archives: --why-extract tells for which symbol, and --print-archive-stats
+// how much. Both are the tables that ld.lld writes, with tabs between the columns.
+
+mod:archive_reports;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/mangled_name.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/out_file.npk".*;
+use "../io/region.npk".*;
+use "../io/text_buf.npk".*;
+
+// "-" is standard output. False after an error, which has been recorded.
+func:write_table = bool(Session->:s, string:path, TextBuf->:t) never fails {
+    uint8[]:text = raw text_view(t);
+    if (!(raw str_eq(path, "-"))) { pass raw write_out_file(s, OUT_WRITE, path, text, MODE_TEXT); }
+    if ((raw bytes_write_fd(text, 1i64)) == text.len) { pass true; }
+    discard(raw diag_simple(s, OUT_WRITE, "standard output"));
+    pass false;
+};
+
+// Who needed a member, the member, and the name of what it defines.
+func:put_reasons = NIL(Session->:s, TextBuf->:t) never fails {
+    Demangler:names = raw demangler_new();
+    drop text_put(t, "reference\textracted\tsymbol\n");
+    for (int64:i in 0i64...s.taken_members.count) {
+        TakenMember:m = s.taken_members[i];
+        Symbol:g = s.symbols[m.sym.i - 1i64];
+        // Otherwise the command line or a script did.
+        drop text_put(t, is (g.first_ref_file.i > 0i64) : (raw file_name_text(s, g.first_ref_file)) : "<internal>");
+        drop text_put(t, "\t");
+        drop text_put(t, raw file_name_text(s, m.file));
+        drop text_put(t, "\t");
+        drop put_shown_name(s, @names, t, raw str_text(s, g.name));
+        drop text_put(t, "\n");
+    }
+    pass NIL;
+};
+
+// How many members an archive has, and how many of them are in the link.
+func:put_counts = NIL(Session->:s, TextBuf->:t) never fails {
+    drop text_put(t, "members\textracted\tarchive\n");
+    for (int64:i in 0i64...s.archives.count) {
+        Archive:arc = s.archives[i];
+        if (arc.is_object || arc.is_nested) { continue; }
+        int64:taken = 0i64;
+        for (int64:k in arc.first_member...(arc.first_member + arc.member_count)) {
+            if (s.archive_members[k].extracted) { taken = taken + 1i64; }
+        }
+        drop text_dec(t, arc.member_count =>! uint64, 0i64);
+        drop text_put(t, "\t");
+        drop text_dec(t, taken =>! uint64, 0i64);
+        drop text_put(t, "\t");
+        drop text_put(t, raw str_text(s, arc.path));
+        drop text_put(t, "\n");
+    }
+    pass NIL;
+};
+
+// Write the tables that options ask for, once the inputs have been read. They are wanted most
+// when a link fails. False after an error, which has been recorded.
+pub func:report_archives = bool(Session->:s) never fails {
+    bool:ok = true;
+    if (s.opts.why_file.len > 0i64) {
+        TextBuf:t = raw text_new();
+        drop put_reasons(s, @t);
+        ok = raw write_table(s, s.opts.why_file, @t);
+    }
+    if (s.opts.stats_file.len > 0i64) {
+        TextBuf:t = raw text_new();
+        drop put_counts(s, @t);
+        ok = (raw write_table(s, s.opts.stats_file, @t)) && ok;
+    }
+    pass ok;
+};

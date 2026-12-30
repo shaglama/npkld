@@ -1062,6 +1062,10 @@ def linker_tells_what_it_is(t):
     expect((r.rc, "GNU" in r.out), (0, True), "--version")
     r = t.command([t.ld_path, "-v"])
     expect((r.rc, "GNU" in r.out), (0, True), "-v")
+    a = t.obj("a.s", RET)
+    for i, args in enumerate((["-v", a], [a, "-v"], ["--verbose", a], ["-V", "-o", "x", a])):
+        r = t.ld_try("-o", f"p{i}", *args)  # only without inputs it's all there is to do
+        expect((r.rc, (t.dir / args[args.index("-o") + 1] if "-o" in args else t.dir / f"p{i}").exists()), (0, True), str(args))
     r = t.command([t.ld_path, "--help"])
     expect(r.rc, 0, "--help")
     expect_in("elf", r.out, "--help")

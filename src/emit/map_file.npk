@@ -16,6 +16,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/mangled_name.npk".*;
 use "../reloc/addresses.npk".*;
+use "../input/elf_reader.npk".*;
 use "../layout/made_secs.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/out_file.npk".*;
@@ -64,7 +65,8 @@ func:symbols_by_section = List<SortItem>(Session->:s) never fails {
         if ((raw global_section(s, @s.symbols[i])).i <= 0i64) { continue; }
         drop list_push(@items, SortItem{ key: s.symbols[i].final_vaddr, val: i });
     }
-    for (int64:k in 0i64...s.input_syms.len) {
+    int64:locals = is (s.opts.map_locals) : s.input_syms.len : 0i64;
+    for (int64:k in 0i64...locals) {
         InputSym->:isym = @s.input_syms[k];
         if (isym.bind != STB_LOCAL || isym.sec.i <= 0i64) { continue; }
         if (!(raw is_listed_local(s, isym))) { continue; }
@@ -162,6 +164,27 @@ func:put_other_symbols = NIL(Session->:s, TextBuf->:t, Demangler->:names) never 
     pass NIL;
 };
 
+// The sections of the inputs that aren't in the output, for --print-map-discarded. What an object
+// keeps about itself is no contents that somebody could miss.
+func:put_discarded = NIL(Session->:s, TextBuf->:t) never fails {
+    drop text_put(t, "\n# Sections that were left out\n");
+    for (int64:i in 0i64...s.input_secs.len) {
+        InputSec:sec = s.input_secs[i];
+        if (!sec.discarded || sec.file.i <= 0i64 || sec.sh_type == SHT_NULL || sec.sh_type == SHT_GROUP) { continue; }
+        if ((raw is_own_table(sec.sh_type)) || s.files[sec.file.i - 1i64].kind != InputFileKind.ObjFile) { continue; }
+        drop text_put(t, "                                  ");
+        drop text_hex(t, sec.sh_size, 8i64);
+        drop text_put(t, " ");
+        drop text_dec(t, sec.sh_addralign, 5i64);
+        drop text_put(t, "         ");
+        drop text_put(t, raw file_name_text(s, sec.file));
+        drop text_put(t, ":(");
+        drop text_put(t, raw str_text(s, sec.name));
+        drop text_put(t, ")\n");
+    }
+    pass NIL;
+};
+
 // Write the map to the file that -Map names, or to standard output for "-". The table of
 // --cref follows it.
 pub func:write_map = bool(Session->:s) never fails {
@@ -170,6 +193,7 @@ pub func:write_map = bool(Session->:s) never fails {
     Demangler:names = raw demangler_new();
     drop put_sections(s, @t, @names);
     drop put_other_symbols(s, @t, @names);
+    if (s.opts.map_discarded) { drop put_discarded(s, @t); }
     if (s.opts.cref) { drop put_cross_table(s, @t, @names); }
     if (!(raw str_eq(s.opts.map_file, "-"))) {
         pass raw write_out_file(s, OUT_MAP_WRITE, s.opts.map_file, raw text_view(@t), MODE_TEXT);

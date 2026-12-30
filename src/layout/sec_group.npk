@@ -171,7 +171,7 @@ func:is_kept_unloaded = bool(Session->:s, InputSec->:sec) never fails {
 pub func:goes_out = bool(Session->:s, InputSec->:sec) never fails {
     if (sec.discarded || sec.body == SecBody.Records) { pass false; }
     if ((sec.sh_flags & SHF_ALLOC) != 0u64) { pass true; }
-    pass s.opts.mode != LinkMode.FlatBinary && (raw is_kept_unloaded(s, sec));
+    pass s.opts.mode != LinkMode.FlatBinary && !s.opts.no_sec_headers && (raw is_kept_unloaded(s, sec));
 };
 
 // True for a section that no other may join. The members of a group are dropped together

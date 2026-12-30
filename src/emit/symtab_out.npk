@@ -90,6 +90,19 @@ func:plain_name = StrId(Session->:s, StrId:name) never fails {
     pass raw intern_str(s, base);
 };
 
+// The name of a local symbol of an input with its number behind it, if -z unique-symbol asks for
+// that: name.0, name.1 and so on. Those of the sources stay as they are.
+pub func:local_name = StrId(Session->:s, InputSym->:isym) never fails {
+    if (isym.typ == STT_SECTION) { pass NO_STR; }
+    if (!s.opts.number_locals || isym.name.i <= 0i64 || isym.typ == STT_FILE) { pass isym.name; }
+    while (s.name_counts.count <= isym.name.i) decreases (isym.name.i + 1i64) - s.name_counts.count {
+        drop list_push(@s.name_counts, 0i64);
+    }
+    int64:n = s.name_counts[isym.name.i];
+    s.name_counts[isym.name.i] = n + 1i64;
+    pass raw intern_str(s, string_concat(raw str_text(s, isym.name), string_concat(".", int_to_string(n))));
+};
+
 // True if there is a --retain-symbols-file and it doesn't have this name.
 pub func:is_unlisted = bool(Session->:s, StrId:name) never fails {
     if (s.kept_names.count == 0i64) { pass false; }
@@ -214,8 +227,7 @@ func:put_file_locals = NIL(Session->:s, SymtabOut->:o, StrTable->:names, Entries
             }
             if (!wanted && !listed) { continue; }
             if (wanted) { entries.locals[k] = o.count =>! uint32; }
-            StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
-            drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
+            drop put_symbol(s, o, names, raw local_name(s, @isym), raw local_entry(s, @isym), isym.vis);
             continue;
         }
         int64:g = isym.global_sym.i - 1i64;

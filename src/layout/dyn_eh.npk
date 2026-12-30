@@ -166,6 +166,12 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
         drop dt_value(s, DT_RELRENT, 8u64);
     }
     if (raw has_made(s, Made.RelaPlt)) {
+        if (s.opts.mark_plt) {
+            Made:stubs = is (s.marked_stubs) : Made.PltSec : Made.Plt;
+            drop dt_address(s, DT_X86_64_PLT, stubs);
+            drop dt_size(s, DT_X86_64_PLTSZ, stubs);
+            drop dt_value(s, DT_X86_64_PLTENT, 16u64);
+        }
         drop dt_address(s, DT_PLTGOT, Made.GotPlt);
         drop dt_size(s, DT_PLTRELSZ, Made.RelaPlt);
         drop dt_value(s, DT_PLTREL, DT_RELA);
@@ -179,7 +185,11 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
         drop dt_value(s, DT_TEXTREL, 0u64);
         flags = flags | DF_TEXTREL;
     }
-    if (s.opts.bsymbolic == Symbolic.SymbolicAll) { flags = flags | DF_SYMBOLIC; }
+    // This makes the loader find the library's own symbols first, those of a list too that others
+    // may replace.
+    if (s.opts.bsymbolic == Symbolic.SymbolicAll && !(raw has_dynamic_list(s)) && s.export_rules.count == 0i64) {
+        flags = flags | DF_SYMBOLIC;
+    }
     flags = flags | s.opts.dt_flags;
     if (flags != 0u64) { drop dt_value(s, DT_FLAGS, flags); }
     uint64:flags_1 = 0u64;
@@ -198,7 +208,7 @@ func:plan_dynamic = NIL(Session->:s, uint32:rpath_off) never fails {
         drop dt_address(s, DT_VERNEED, Made.VerNeed);
         drop dt_value(s, DT_VERNEEDNUM, s.dyn_tbls.verneed_num =>! uint64);
     }
-    drop dt_value(s, DT_NULL, 0u64);
+    for (int64:i in 0i64...(s.opts.spare_dynamic + 1i64)) { drop dt_value(s, DT_NULL, 0u64); }
     pass NIL;
 };
 
@@ -449,6 +459,7 @@ pub func:plan_dynamic_tables = NIL(Session->:s) never fails {
         drop set_made_size(s, Made.Property, raw property_note_size(s));
         drop set_made_size(s, Made.BuildId, raw build_id_size(s));
         drop set_made_size(s, Made.PackageNote, raw package_note_size(s));
+        if (!s.opts.no_sec_headers) { drop set_made_size(s, Made.Comment, raw signature_size(s)); }
     }
     if (!s.dyn_tbls.active) { pass NIL; }
 

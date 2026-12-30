@@ -128,7 +128,11 @@ pub func:take_wanted_members = bool(Session->:s) never fails {
         // If the index was wrong about it, a later archive may offer the name.
         StrId:name = s.symbols[sid.i - 1i64].name;
         s.strings[name.i].cand = 0i64 - 1i64;
+        int64:before = s.files.count;
         if (!(raw extract_archive_member(s, member))) { pass false; }
+        if (s.opts.why_file.len > 0i64 && s.files.count > before) {
+            drop list_push(@s.taken_members, TakenMember{ file: s.files[before].id, sym: sid });
+        }
     }
     pass true;
 };
@@ -527,9 +531,9 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
             bool:by_file = vstr.len > 1i64 && vstr.ptr[0i64] == 58u8; // -l:FILE
             if (by_file) { vstr = raw str_slice_safe(vstr, 1i64, vstr.len); }
             resolved = raw resolve_library(s, vstr, by_file, bstatic);
-        } else {
-            resolved = raw resolve_script_file(s, path, vstr, true);
+            if ((raw swap_input(s, @resolved)) == Swap.SwapOut) { continue; }
         }
+        else if (!(raw find_script_file(s, path, vstr, true, @resolved))) { continue; }
         if (resolved.len == 0i64) {
             discard(raw diag_simple(s, CLI_LIB_NOT_FOUND, vstr));
             ok = false;

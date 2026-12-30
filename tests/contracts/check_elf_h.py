@@ -16,6 +16,10 @@ ALIASES = {
     "SHT_GNU_VERSYM": "SHT_GNU_versym",
     "SEC_ABS": "0xFFFF0000u | SHN_ABS",
     "SEC_COMMON": "0xFFFF0000u | SHN_COMMON",
+    **{name: "GNU_" + name for name in ("PROPERTY_STACK_SIZE", "PROPERTY_NO_COPY_ON_PROTECTED", "PROPERTY_MEMORY_SEAL")},
+    **{name: "GNU_PROPERTY_" + name for name in (
+        "X86_FEATURE_1_AND", "X86_FEATURE_1_IBT", "X86_FEATURE_1_SHSTK", "X86_FEATURE_1_LAM_U48", "X86_FEATURE_1_LAM_U57",
+        "X86_ISA_1_NEEDED", "X86_ISA_1_BASELINE", "X86_ISA_1_V2", "X86_ISA_1_V3", "X86_ISA_1_V4")},
 }
 SKIP = {
     "ELF64_EHDR_SIZE", "ELF64_PHDR_SIZE", "ELF64_SHDR_SIZE",
@@ -26,7 +30,8 @@ SKIP = {
     "SHT_LLVM_LINKER_OPTIONS", "SHT_LLVM_ADDRSIG", "SHT_LLVM_DEPENDENT_LIBRARIES", "SHT_LLVM_CALL_GRAPH_PROFILE",
 }
 # Not in the header of glibc 2.43 (binutils has them): compared if the header defines them.
-YOUNG = re.compile(r"R_X86_64_CODE_[456]_\w+|DT_GNU_FLAGS_1|DF_GNU_1_UNIQUE")
+YOUNG = re.compile(r"R_X86_64_CODE_[456]_\w+|DT_GNU_FLAGS_1|DF_GNU_1_UNIQUE|GNU_PROPERTY_MEMORY_SEAL|"
+                   r"GNU_PROPERTY_X86_FEATURE_1_LAM_\w+")
 
 def parse_npk_val(raw: str) -> int:
     raw = raw.strip()

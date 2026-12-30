@@ -229,6 +229,7 @@ pub func:plan_object = NIL(Session->:s) never fails {
     drop set_made_size(s, Made.Property, raw property_note_size(s));
     drop set_made_size(s, Made.BuildId, raw build_id_size(s));
     drop set_made_size(s, Made.PackageNote, raw package_note_size(s));
+    drop set_made_size(s, Made.Comment, raw signature_size(s));
     pass NIL;
 };
 

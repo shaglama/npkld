@@ -32,7 +32,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-10` | `Stage 1 / Track B` | `src/input/eh_split.npk` | `PORT-04 -> NONE` | `.eh_frame` as records (`AT-05`) |
 | `WP-11` | `Stage 1 / Track B` | `src/input/script_lexer.npk`, `src/input/linker_script.npk`, `src/input/layout_script.npk`, `src/input/default_script.npk`, `src/input/script_order.npk`, `src/input/script_inputs.npk` | `PORT-03 -> NONE` | Scripts among the inputs, scripts of `-T`, and the one for `-Ttext` and its like (`AT-06`) |
 | `WP-12` | `Stage 1 / Track B` | `src/input/archive.npk` | `PORT-03, PORT-04 -> PORT-05` | Archives with an index of 32 or 64 bits, thin ones, and what kind of file an input is (`AT-06`, `AT-07`) |
-| `WP-13` | `Stage 1 / Track B` | `src/input/version_script.npk`, `src/resolve/name_rules.npk` | `PORT-03, WP-07 -> NONE` | `--version-script` and `--dynamic-list`, and which of their rules counts (`AT-07`, `AT-31`) |
+| `WP-13` | `Stage 1 / Track B` | `src/input/version_script.npk`, `src/input/name_list.npk`, `src/resolve/name_rules.npk` | `PORT-03, WP-07 -> NONE` | `--version-script` and `--dynamic-list`, and which of their rules counts; plain lists of names (`AT-07`, `AT-31`) |
 | `WP-14` | `Stage 2 / Track C` | `src/resolve/intern.npk` | `PORT-01, PORT-02 -> NONE` | Every name once (`AT-08`) |
 | `WP-15` | `Stage 2 / Track C` | `src/resolve/exports.npk` | `PORT-04 -> NONE` | What the output exports, what the loader may replace, which libraries are needed (`AT-09`, `AT-22`) |
 | `WP-16` | `Stage 2 / Track C` | `src/resolve/symtab.npk`, `src/resolve/cli_syms.npk`, `src/resolve/undefined.npk` | `PORT-04, PORT-05, WP-14, WP-15 -> PORT-06` | Doc 02 §1.1 to §1.4, common symbols, and the queue of members to take (`AT-08`, `AT-09`) |

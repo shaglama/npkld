@@ -25,7 +25,7 @@ The function `link` in `src/npkld.npk` is the whole link, one step after the oth
 ```
 command line                                              driver/cli
   │
-  ▼  read -T scripts, version scripts, lists of names     input/layout_script, version_script
+  ▼  read -T scripts, version scripts, lists of names     input/layout_script, version_script, name_list
   ▼  read the inputs, and take members from archives      input/archive, elf_reader, linker_script
   │    ... resolving symbols on the way                   resolve/symtab
   │
@@ -216,6 +216,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts and dynamic lists |
+| `src/input/name_list.npk` | the names of `--retain-symbols-file` |
 
 ### `resolve`: names, and what is kept
 

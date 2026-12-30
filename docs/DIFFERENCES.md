@@ -44,7 +44,7 @@ The others have these, and npkld refuses to do without them silently:
 | Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
 | Flat images above 1 GiB | `NPKLD-LAY-002` |
 | An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--icf`, `--gdb-index`, `--retain-symbols-file` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
+| `--icf`, `--gdb-index` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
 | Any option that isn't on that page | `NPKLD-CLI-002` |
 
 Other machines than x86-64 and other systems than Linux aren't supported.
@@ -205,6 +205,7 @@ None of these changes what a program does. They matter if you compare files byte
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
 - Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.
 - The words that the loader is going to write have their values already, as with ld.lld's `--apply-dynamic-relocs`. ld.lld leaves them 0 otherwise. GNU ld fills in addresses, but not the numbers to add to a symbol.
+- `--retain-symbols-file` chooses what stays in `.symtab`, as with GNU ld. ld.lld takes the list for a version script: the library no longer exports what isn't in it, and `.symtab` stays as it is.
 - `.symtab` has no hidden symbols that are weak and undefined. A copied object of a library stays weak if it was, as with GNU ld.
 - With `--compress-debug-sections`, the compressed sections have the alignment 8, which the numbers at their beginning need, and `-Map` shows how long the contents are, as with GNU ld. ld.lld gives them the alignment 1, and its map shows what is left of their length. All three leave the same sections as they are, those that wouldn't get shorter.
 - In a program at a fixed address, an instruction like `cmp foo@GOTPCREL(%rip), %rax` gets the address itself, and `foo` needs no slot, as with GNU ld. ld.lld does so only if the instruction has a prefix.

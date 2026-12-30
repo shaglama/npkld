@@ -3,8 +3,8 @@
 import os
 import stat
 
-from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_X, PT_LOAD, STB_GLOBAL,
-                     STB_GNU_UNIQUE, case, expect, expect_in, expect_not_in)
+from harness import (DT_NEEDED, DT_RPATH, DT_RUNPATH, DT_SONAME, PF_R, PF_W, PF_X, PT_LOAD, SHT_SYMTAB, STB_GLOBAL,
+                     STB_GNU_UNIQUE, STT_SECTION, case, expect, expect_in, expect_not_in)
 
 PT_DYNAMIC, PT_INTERP, PT_NOTE, PT_GNU_STACK, PT_GNU_EH_FRAME = 2, 3, 4, 0x6474E551, 0x6474E550
 DT_INIT, DT_FINI, DT_FLAGS, DT_FLAGS_1, DT_GNU_HASH = 12, 13, 30, 0x6FFFFFFB, 0x6FFFFEF5
@@ -460,6 +460,48 @@ def stripping(t):
     t.link("p", a, "-Wl,-s,-S")
     names = t.elf("p").section_names()
     expect((".debug_info" in names, ".symtab" in names), (False, True), "with -s -S")
+
+
+@case(differs={"lld": "reads the list as a version script, and leaves .symtab as it is"})
+def symbols_that_a_list_keeps(t):
+    """With --retain-symbols-file, .symtab has the names of a list, and what relocations need."""
+    a = t.obj("a.c", """
+        int counter = 1; static int secret = 2;
+        extern int elsewhere(int); extern int absent(void) __attribute__((weak));
+        static __attribute__((noinline)) int helper(int n) { return n + secret; }
+        __attribute__((noinline)) int work(int n) { return helper(n) + counter + (absent ? absent() : 0); }
+        int main(void) { return work(3) + elsewhere(4); }
+        """, "-g", "-O1", "-fPIC")
+    b = t.obj("b.c", "static int idle = 1; int elsewhere(int n) { return n + idle; } int unused(void) { return 9; }")
+    t.file("keep.txt", "main\n  helper\tcounter\nnowhere\nwork\n\n")
+
+    def names(elf):
+        return sorted(s["name"] for s in elf.read_symtab(SHT_SYMTAB) if s["name"] and s["type"] != STT_SECTION and s["name"] not in ("a.o", "b.o"))
+
+    listed = ["counter", "helper", "main", "work"]
+    if t.linker != "bfd":  # which names the object instead of the source
+        listed.insert(0, "a.c")
+    keep = "-Wl,--retain-symbols-file=keep.txt"
+    for options in [keep], ["-s", keep], ["-Wl,-S", keep]:
+        t.link("p", a, b, *options, "-Wl,-E")
+        elf = t.elf("p")
+        expect(names(elf), listed, f"symbols with {options}")
+        expect(".debug_info" in elf.section_names(), True, f"debug information with {options}")
+        expect("elsewhere" in elf.dynsym_names(), True, "exports")
+        expect(t.run("p").rc, 11, "result")
+    t.link("p", a, b, keep, "-Wl,-s")
+    expect(".symtab" in t.elf("p").section_names(), False, "symbols if -s comes last")
+    t.link("p", a, b, keep, "-Wl,-S")
+    elf = t.elf("p")
+    expect(("unused" in names(elf), ".debug_info" in elf.section_names()), (True, False), "the same with -S")
+
+    elf = t.elf(t.ld("j.o", a, b, "-r", "--retain-symbols-file=keep.txt"))
+    expect_in("absent", names(elf), "what a relocation refers to")
+    expect({"unused", "secret", "idle", "b.c"} & set(names(elf)), set(), "names that no list and no relocation has")
+    t.link("p", "j.o")
+    expect(t.run("p").rc, 11, "result")
+    t.refused(t.ld_try("-o", "p", a, b, "--retain-symbols-file=keep.txt", "--retain-symbols-file=keep.txt"),
+              "NPKLD-CLI-001", "retain-symbols-file")
 
 
 @case

@@ -276,6 +276,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--no-print-gc-sections` | The default. |
 | `-s`, `--strip-all` | Leave out debug sections and the symbol table. [An object](#joined-objects) keeps its global symbols. |
 | `-S`, `--strip-debug` | Leave out debug sections only. |
+| `--retain-symbols-file=FILE` | Of the symbol table, keep the names that stand in the file, separated by blanks or line ends, and those that relocations need. Debug sections stay: of this option, `-s` and `-S`, the last one counts. The names for the loader aren't affected. |
 | `--compress-debug-sections=HOW` | Compress the debug sections of the output, each one if it gets shorter: with `zlib` or `zstd`, or with `none`, the default. `gcc -gz` and `gcc -gz=zstd` pass this option. `zlib-gabi` is another name for `zlib`. |
 | `-x`, `--discard-all` | Leave out all local symbols. |
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
@@ -414,7 +415,6 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do |
 |---|---|
-| `--retain-symbols-file=FILE` | Keep only the symbols in a list. |
 | `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. |
 | `--icf=HOW` | Fold identical functions. |
 | `--gdb-index` | Make an index for GDB. |

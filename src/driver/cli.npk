@@ -73,6 +73,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("Ttext Tdata Tbss section-start Ttext-segment unresolved-symbols sort-section", name) ||
          raw one_of("pack-dyn-relocs icf compress-debug-sections split-stack-adjust-size", name) ||
          raw one_of("just-symbols f auxiliary F filter audit P depaudit default-script dT", name) ||
+         raw one_of("retain-symbols-file", name) ||
          raw one_of("warn-backrefs-exclude", name) ||
          raw one_of("O plugin plugin-opt error-limit", name);
 };
@@ -96,7 +97,7 @@ func:is_ignored_value = bool(string:name) pure never fails {
 
 // Known to other linkers and deliberately not done here.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("retain-symbols-file section-ordering-file symbol-ordering-file", name) ||
+    pass raw one_of("section-ordering-file symbol-ordering-file", name) ||
          raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name);
 };
 
@@ -569,6 +570,13 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         drop list_push(@s.opts.export_syms, raw intern_str(s, v));
         pass Applied.Yes;
     }
+    if (raw str_eq(name, "retain-symbols-file")) {
+        if (s.opts.kept_file.len > 0i64) { pass raw refuse(s, CLI_USAGE, "a second --retain-symbols-file"); }
+        s.opts.kept_file = raw str_copy(v);
+        s.opts.strip_all = false;
+        s.opts.strip_debug = false;
+        pass Applied.Yes;
+    }
     if (raw str_eq(name, "sysroot")) { s.opts.sysroot = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "sort-section")) { pass raw apply_sort_section(s, v); }
@@ -715,8 +723,12 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "no-gnu-unique")) { s.opts.gnu_unique = false; pass Applied.Yes; }
 
     // What it leaves out.
-    if (raw one_of("s strip-all", name)) { s.opts.strip_all = true; pass Applied.Yes; }
-    if (raw one_of("S strip-debug", name)) { s.opts.strip_debug = true; s.opts.strip_all = false; pass Applied.Yes; }
+    if (raw one_of("s strip-all S strip-debug", name)) {
+        s.opts.strip_all = raw one_of("s strip-all", name);
+        s.opts.strip_debug = !s.opts.strip_all;
+        s.opts.kept_file = "";
+        pass Applied.Yes;
+    }
     if (raw one_of("q emit-relocs", name)) { s.opts.emit_relocs = true; pass Applied.Yes; }
     if (raw str_eq(name, "apply-dynamic-relocs")) { s.opts.fill_places = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-apply-dynamic-relocs")) { s.opts.fill_places = false; pass Applied.Yes; }

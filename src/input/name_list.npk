@@ -1,0 +1,26 @@
+// Plain lists of names that options give: --retain-symbols-file (plan doc 03 section 4).
+
+mod:name_list;
+
+use "../contracts/handles.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+
+func:is_blank = bool(uint8:c) pure never fails {
+    pass c == 32u8 || (c >= 9u8 && c <= 13u8);
+};
+
+// Mark the names of a text in Session.kept_names. Any blanks separate them.
+pub func:read_kept_names = NIL(Session->:s, string:text) never fails {
+    List<StrId>:names = raw list_init::<StrId>(64i64);
+    int64:i = 0i64;
+    while (i < text.len) decreases text.len - i {
+        if (raw is_blank(text.ptr[i])) { i = i + 1i64; continue; }
+        int64:start = i;
+        while (i < text.len && !(raw is_blank(text.ptr[i]))) decreases text.len - i { i = i + 1i64; }
+        drop list_push(@names, raw intern_str(s, raw str_slice_safe(text, start, i)));
+    }
+    for (int64:k in 0i64...s.strings.len) { drop list_push(@s.kept_names, false); }
+    for (int64:k in 0i64...names.count) { s.kept_names[names[k].i] = true; }
+    pass NIL;
+};

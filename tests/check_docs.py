@@ -152,6 +152,7 @@ FILES = {
             .data : { *(.data .data.*) }
         }""",
     "names.list": "{ work; _st*; };",
+    "kept.list": "_start\nwork\n",
     "versions.map": "V1 { global: work; local: *; };",
 }
 
@@ -273,6 +274,7 @@ VALUES = {
     "l": "work", "library": "work",
     "T": "place.ld", "script": "place.ld", "dT": "place.ld", "default-script": "place.ld", "just-symbols": "host", "defsym": "zero=0", "section-start": ".text=0x500000",
     "version-script": "versions.map", "dynamic-list": "names.list", "export-dynamic-symbol-list": "names.list",
+    "retain-symbols-file": "kept.list",
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
     "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd", "-z cet-report": "error",

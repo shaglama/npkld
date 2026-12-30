@@ -31,6 +31,7 @@ use "./input/script_inputs.npk".*;
 use "./input/layout_script.npk".*;
 use "./input/archive.npk".*;
 use "./input/version_script.npk".*;
+use "./input/name_list.npk".*;
 use "./input/source_lines.npk".*;
 use "./resolve/name_rules.npk".*;
 use "./resolve/symtab.npk".*;
@@ -146,6 +147,11 @@ func:read_option_files = bool(Session->:s) never fails {
     for (int64:i in 0i64...s.opts.export_syms.count) {
         string:pattern = raw str_text(s, s.opts.export_syms[i]);
         drop list_push(@s.export_rules, raw name_rule(s, pattern, false, false, false, 0i64 - 1i64));
+    }
+    if (s.opts.kept_file.len > 0i64) {
+        string:text = "";
+        if (!(raw read_option_file(s, raw str_copy(s.opts.kept_file), @text))) { pass false; }
+        drop read_kept_names(s, text);
     }
     pass true;
 };

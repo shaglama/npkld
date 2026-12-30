@@ -216,6 +216,9 @@ About 32,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
+| `src/input/line_table.npk` | `.debug_line`, which has the lines of code |
+| `src/input/data_lines.npk` | `.debug_info`, for the lines of variables |
+| `src/input/dwarf_bytes.npk` | the numbers and texts of both |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |
 | `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, `--section-ordering-file`, and where each `--defsym` stands |
 | `src/input/layout_script.npk` | scripts given with `-T` |

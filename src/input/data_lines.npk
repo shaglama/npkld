@@ -1,0 +1,326 @@
+// The line of the source on which an object of data is declared, for messages about what it refers
+// to (plan doc 00 section 2). .debug_line only knows instructions. But .debug_info of DWARF 2 to 5
+// has an entry for each variable, with its address, its file and its line.
+//
+// An entry begins with a number that stands for a description in .debug_abbrev: what kind of
+// thing it is, and which attributes follow in which form. To find the variables, all other
+// attributes have to be stepped over.
+
+mod:data_lines;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "./dwarf_bytes.npk".*;
+use "./line_table.npk".*;
+
+fixed int64:NONE = -1i64;
+
+fixed uint64:TAG_VARIABLE = 034hexu64;
+fixed uint64:AT_LOCATION        = 02hexu64;
+fixed uint64:AT_STMT_LIST       = 010hexu64;
+fixed uint64:AT_ABSTRACT_ORIGIN = 031hexu64;
+fixed uint64:AT_DECL_FILE       = 03Ahexu64;
+fixed uint64:AT_DECL_LINE       = 03Bhexu64;
+fixed uint64:AT_SPECIFICATION   = 047hexu64;
+fixed uint64:AT_ADDR_BASE       = 073hexu64;
+fixed uint64:FORM_INDIRECT       = 016hexu64;
+fixed uint64:FORM_IMPLICIT_CONST = 021hexu64;
+// What an expression for the place of a variable begins with.
+fixed uint64:OP_ADDR              = 03hexu64;
+fixed uint64:OP_CONST4U           = 0Chexu64; // of a thread-local one
+fixed uint64:OP_CONST8U           = 0Ehexu64;
+fixed uint64:OP_ADDRX             = 0A1hexu64;
+fixed uint64:OP_GNU_ADDR_INDEX    = 0FBhexu64;
+
+// The header of a unit of .debug_info.
+#[derive(Copy)]
+struct:InfoUnit = {
+    int64:begin;
+    int64:stop;
+    int64:entries;       // where the first one is
+    LedTo:kinds;         // its descriptions in .debug_abbrev
+    int64:offset_size;
+    int64:address_size;
+    int64:version;
+    bool:ok;             // whether there are variables that npkld can read
+    LedTo:lines;         // its part of .debug_line
+    LedTo:addresses;     // and of .debug_addr
+};
+
+// A description in .debug_abbrev.
+#[derive(Copy)]
+struct:EntryKind = {
+    uint64:number;
+    uint64:tag;
+    int64:attributes;    // pairs of numbers, up to two zeros
+};
+
+// What an entry says about a variable, and what the first one says about the whole unit.
+#[derive(Copy)]
+struct:Variable = {
+    DwarfBytes:place;
+    uint64:file;
+    int64:line;
+    int64:same_as;       // the entry that has the rest, or -1
+    LedTo:lines;
+    LedTo:addresses;
+};
+
+struct:DieValue = {
+    int64:at;            // where it stands
+    uint64:number;
+    uint64:length;       // of a block
+};
+
+func:led_nowhere = LedTo() pure never fails { pass LedTo{ sec: NO_SEC, offset: 0u64 }; };
+
+// --- units and descriptions --------------------------------------------------
+
+// Where an offset into another section leads, which a file that has been joined with -r may have
+// without a relocation.
+func:led_or = LedTo(Session->:s, InputFile:f, InputSec->:info, int64:at, uint64:number, string:name) never fails {
+    LedTo:to = raw led_to(s, f, info, at);
+    if (to.sec.i > 0i64 || info.reloc_count > 0i64) { pass to; }
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        if (raw str_eq(raw str_text(s, s.input_secs[i].name), name)) { pass LedTo{ sec: s.input_secs[i].id, offset: number }; }
+    }
+    pass to;
+};
+
+func:read_info_unit = InfoUnit(Session->:s, InputFile:f, InputSec->:info, int64:at, int64:stop) never fails {
+    InfoUnit:u = InfoUnit{
+        begin: at, stop: stop, entries: 0i64, kinds: raw led_nowhere(), offset_size: 4i64, address_size: 8i64, version: 0i64,
+        ok: false, lines: raw led_nowhere(), addresses: raw led_nowhere()
+    };
+    DwarfBytes:r = DwarfBytes{ at: at, stop: stop, ok: true };
+    uint64:size = raw dwarf_number(s, @r, 4i64);
+    if (size == 0FFFFFFFFhexu64) { u.offset_size = 8i64; size = raw dwarf_number(s, @r, 8i64); }
+    if (!r.ok || size > ((stop - r.at) =>! uint64)) { pass u; }
+    u.stop = r.at + (size =>! int64);
+    r.stop = u.stop;
+    u.version = (raw dwarf_number(s, @r, 2i64)) =>! int64;
+    if (u.version < 2i64 || u.version > 5i64) { pass u; }
+    if (u.version == 5i64) {
+        uint64:kind = raw dwarf_number(s, @r, 1i64);
+        if (kind != 1u64 && kind != 3u64) { pass u; } // units about types, and those whose contents are elsewhere
+        u.address_size = (raw dwarf_number(s, @r, 1i64)) =>! int64;
+    }
+    int64:here = r.at;
+    uint64:kinds = raw dwarf_number(s, @r, u.offset_size);
+    u.kinds = raw led_or(s, f, info, here, kinds, ".debug_abbrev");
+    if (u.version < 5i64) { u.address_size = (raw dwarf_number(s, @r, 1i64)) =>! int64; }
+    u.entries = r.at;
+    u.ok = r.ok && u.address_size == 8i64;
+    pass u;
+};
+
+func:read_kinds = List<EntryKind>(Session->:s, InputFile:f, LedTo:from) never fails {
+    List<EntryKind>:kinds = raw list_init::<EntryKind>(64i64);
+    DwarfBytes:r = raw bytes_from(s, f, from);
+    while (r.ok && r.at < r.stop) decreases r.stop - r.at {
+        uint64:number = raw dwarf_leb(s, @r, false);
+        if (number == 0u64) { break; }
+        uint64:tag = raw dwarf_leb(s, @r, false);
+        discard(raw dwarf_number(s, @r, 1i64)); // whether others are inside of it
+        drop list_push(@kinds, EntryKind{ number: number, tag: tag, attributes: r.at });
+        while (r.ok) unbounded { // every round takes bytes
+            uint64:what = raw dwarf_leb(s, @r, false);
+            uint64:form = raw dwarf_leb(s, @r, false);
+            if (form == FORM_IMPLICIT_CONST) { discard(raw dwarf_leb(s, @r, true)); }
+            if (what == 0u64 && form == 0u64) { break; }
+        }
+    }
+    pass kinds;
+};
+
+// The description with a number, or -1. Compilers count from 1.
+func:kind_at = int64(List<EntryKind>->:kinds, uint64:number) never fails {
+    if (number <= (kinds.count =>! uint64)) {
+        int64:guess = (number =>! int64) - 1i64;
+        if ((<-kinds)[guess].number == number) { pass guess; }
+    }
+    for (int64:i in 0i64...kinds.count) {
+        if ((<-kinds)[i].number == number) { pass i; }
+    }
+    pass NONE;
+};
+
+// --- attributes --------------------------------------------------------------
+
+// The bytes that a value of this form has, -1 if they stand in front of it as a ULEB128, -2 if it's
+// one itself, and -3 for a text or a form that nobody knows.
+func:size_of_form = int64(InfoUnit->:u, uint64:form) never fails {
+    pick (form) {
+        (019hexu64, FORM_IMPLICIT_CONST) { pass 0i64; },                                      // it's there, or it's in the description
+        (0Bhexu64, 0Chexu64, 011hexu64, 025hexu64, 029hexu64) { pass 1i64; },                 // data, flag, ref, strx, addrx
+        (05hexu64, 012hexu64, 026hexu64, 02Ahexu64) { pass 2i64; },
+        (027hexu64, 02Bhexu64) { pass 3i64; },
+        (06hexu64, 013hexu64, 01Chexu64, 028hexu64, 02Chexu64) { pass 4i64; },
+        (07hexu64, 014hexu64, 020hexu64, 024hexu64) { pass 8i64; },
+        (01Ehexu64) { pass 16i64; },
+        (01hexu64) { pass u.address_size; },
+        (010hexu64) { pass is (u.version == 2i64) : u.address_size : u.offset_size; },        // a reference to another unit
+        (0Ehexu64, 017hexu64, 01Dhexu64, 01Fhexu64, 01F20hexu64, 01F21hexu64) { pass u.offset_size; },
+        (09hexu64, 018hexu64) { pass -1i64; },                                                // block, expression
+        (0Dhexu64, 0Fhexu64, 015hexu64, 01Ahexu64, 01Bhexu64, 022hexu64, 023hexu64, 01F01hexu64, 01F02hexu64) { pass -2i64; },
+        (*) { pass -3i64; }
+    }
+};
+
+// Read a value, or step over it.
+func:read_value = DieValue(Session->:s, InfoUnit->:u, DwarfBytes->:r, uint64:given) never fails {
+    uint64:form = given;
+    if (form == FORM_INDIRECT) { form = raw dwarf_leb(s, r, false); }
+    DieValue:v = DieValue{ at: r.at, number: 0u64, length: 0u64 };
+    int64:size = raw size_of_form(u, form);
+    if (form == 03hexu64 || form == 04hexu64 || form == 0Ahexu64) { // blocks with their length in 2, 4 or 1 bytes
+        v.length = raw dwarf_number(s, r, is (form == 0Ahexu64) : 1i64 : is (form == 03hexu64) : 2i64 : 4i64);
+        v.at = r.at;
+        discard(raw dwarf_take(r, v.length));
+    }
+    else if (size == -1i64) {
+        v.length = raw dwarf_leb(s, r, false);
+        v.at = r.at;
+        discard(raw dwarf_take(r, v.length));
+    }
+    else if (size == -2i64) { v.number = raw dwarf_leb(s, r, form == 0Dhexu64); }
+    else if (size >= 0i64 && size <= 8i64) { v.number = raw dwarf_number(s, r, size); }
+    else if (size > 8i64) { discard(raw dwarf_take(r, size =>! uint64)); }
+    else if (form == 08hexu64) { discard(raw dwarf_text(s, r)); }
+    else { r.ok = false; }
+    pass v;
+};
+
+func:is_far_reference = bool(uint64:form) pure never fails { pass form == 010hexu64 || form == 020hexu64 || form == 01Chexu64 || form == 024hexu64; };
+
+// Read the attributes of an entry of this kind.
+func:read_entry = Variable(Session->:s, InputFile:f, InputSec->:info, InfoUnit->:u, DwarfBytes->:r, EntryKind:kind) never fails {
+    Variable:v = Variable{
+        place: DwarfBytes{ at: 0i64, stop: 0i64, ok: false }, file: 0u64, line: 0i64, same_as: NONE,
+        lines: raw led_nowhere(), addresses: raw led_nowhere()
+    };
+    DwarfBytes:d = DwarfBytes{ at: kind.attributes, stop: s.raw_bytes.len, ok: true }; // these have been read before
+    while (r.ok) unbounded { // the description ends
+        uint64:what = raw dwarf_leb(s, @d, false);
+        uint64:form = raw dwarf_leb(s, @d, false);
+        uint64:constant = is (form == FORM_IMPLICIT_CONST) : (raw dwarf_leb(s, @d, true)) : 0u64;
+        if (!d.ok || (what == 0u64 && form == 0u64)) { break; }
+        DieValue:got = raw read_value(s, u, r, form);
+        if (!r.ok) { break; }
+        if (form == FORM_IMPLICIT_CONST) { got.number = constant; }
+        pick (what) {
+            (AT_LOCATION) { v.place = DwarfBytes{ at: got.at, stop: got.at + (got.length =>! int64), ok: got.length > 0u64 }; },
+            (AT_DECL_FILE) { v.file = got.number; },
+            (AT_DECL_LINE) { v.line = got.number =>! int64; },
+            (AT_SPECIFICATION, AT_ABSTRACT_ORIGIN) {
+                if (!(raw is_far_reference(form)) && got.number < ((u.stop - u.begin) =>! uint64)) { v.same_as = u.begin + (got.number =>! int64); }
+            },
+            (AT_STMT_LIST) { v.lines = raw led_or(s, f, info, got.at, got.number, ".debug_line"); },
+            (AT_ADDR_BASE) { v.addresses = raw led_or(s, f, info, got.at, got.number, ".debug_addr"); },
+            (*) { }
+        }
+    }
+    pass v;
+};
+
+// Where a variable is that has one address for good.
+func:address_of = LedTo(Session->:s, InputFile:f, InputSec->:info, InfoUnit->:u, DwarfBytes:place) never fails {
+    DwarfBytes:r = place;
+    uint64:op = raw dwarf_number(s, @r, 1i64);
+    if (!r.ok) { pass raw led_nowhere(); }
+    if (op == OP_ADDR || op == OP_CONST8U || op == OP_CONST4U) { pass raw led_to(s, f, info, r.at); }
+    if ((op != OP_ADDRX && op != OP_GNU_ADDR_INDEX) || u.addresses.sec.i <= 0i64) { pass raw led_nowhere(); }
+    uint64:number = raw dwarf_leb(s, @r, false);
+    if (!r.ok || number > 0FFFFFFFFhexu64) { pass raw led_nowhere(); }
+    LedTo:word = LedTo{ sec: u.addresses.sec, offset: u.addresses.offset +% (number * 8u64) };
+    DwarfBytes:there = raw bytes_from(s, f, word);
+    if (!there.ok) { pass raw led_nowhere(); }
+    pass raw led_to(s, f, @s.input_secs[word.sec.i - 1i64], there.at);
+};
+
+// --- places ------------------------------------------------------------------
+
+// The first place from number `i` on that is in the variable at `at` and has no line yet, or `to`.
+func:next_wanted = int64(List<Asked>->:asked, int64:i, int64:to, LedTo:at) never fails {
+    for (int64:k in i...to) {
+        Asked:q = (<-asked)[k];
+        if (q.sec != at.sec.i) { break; }
+        if (q.start == at.offset && q.part < 0i64) { pass k; }
+    }
+    pass to;
+};
+
+// Tell the places in the variable at `at`, of which number `first` is one, what line it's from.
+func:put_line = NIL(Session->:s, List<Asked>->:asked, int64:first, int64:to, InputFile:f, InfoUnit->:u, LedTo:at, Variable:v) never fails {
+    DwarfBytes:r = raw bytes_from(s, f, u.lines);
+    if (!r.ok || v.line <= 0i64) { pass NIL; }
+    LineUnit:lines = raw read_line_unit(s, r.at, r.stop);
+    if (!lines.ok) { pass NIL; }
+    StrId:name = raw source_name(s, f, @s.input_secs[u.lines.sec.i - 1i64], lines, v.file);
+    if (name.i <= 0i64) { pass NIL; }
+    int64:i = first;
+    while (i < to) decreases to - i {
+        Asked:q = (<-asked)[i];
+        q.part = lines.begin;
+        (<-asked)[i] = q;
+        Place:p = raw place_by(s, q.owner);
+        p.source = name;
+        p.line = v.line;
+        drop put_place_by(s, q.owner, p);
+        i = raw next_wanted(asked, i + 1i64, to, at);
+    }
+    pass NIL;
+};
+
+func:read_variables = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f, InputSec->:info, InfoUnit->:u) never fails {
+    List<EntryKind>:kinds = raw read_kinds(s, f, u.kinds);
+    DwarfBytes:r = DwarfBytes{ at: u.entries, stop: u.stop, ok: true };
+    bool:is_first = true;
+    while (r.ok && r.at < r.stop) decreases r.stop - r.at {
+        uint64:number = raw dwarf_leb(s, @r, false);
+        if (number == 0u64) { continue; } // the end of those inside of another
+        int64:k = raw kind_at(@kinds, number);
+        if (k < 0i64) { break; }
+        Variable:v = raw read_entry(s, f, info, u, @r, kinds[k]);
+        if (is_first) { u.lines = v.lines; u.addresses = v.addresses; is_first = false; }
+        if (!r.ok || kinds[k].tag != TAG_VARIABLE || !v.place.ok) { continue; }
+        LedTo:at = raw address_of(s, f, info, u, v.place);
+        if (at.sec.i <= 0i64) { continue; }
+        int64:wanted = raw next_wanted(asked, raw first_asked(asked, from, to, at.sec.i, at.offset), to, at);
+        if (wanted == to) { continue; }
+        for (int64:step in 0i64...4i64) { // its declaration in a class, or in a template
+            if (v.same_as < 0i64 || (v.line > 0i64 && v.file > 0u64)) { break; }
+            DwarfBytes:other = DwarfBytes{ at: v.same_as, stop: u.stop, ok: true };
+            int64:other_kind = raw kind_at(@kinds, raw dwarf_leb(s, @other, false));
+            if (other_kind < 0i64) { break; }
+            Variable:declared = raw read_entry(s, f, info, u, @other, kinds[other_kind]);
+            if (v.line <= 0i64) { v.line = declared.line; }
+            if (v.file == 0u64) { v.file = declared.file; }
+            v.same_as = declared.same_as;
+        }
+        drop put_line(s, asked, wanted, to, f, u, at, v);
+    }
+    pass NIL;
+};
+
+// Find the lines of the places `from` to `to`, which are all in file `f`, that .debug_line doesn't know.
+pub func:find_data_lines = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f) never fails {
+    bool:asks = false;
+    for (int64:i in from...to) { asks = asks || (<-asked)[i].part < 0i64; }
+    if (!asks) { pass NIL; }
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        InputSec:info = s.input_secs[i];
+        if (!(raw str_eq_lit(s, info.name, ".debug_info"))) { continue; }
+        DwarfBytes:r = raw bytes_from(s, f, LedTo{ sec: info.id, offset: 0u64 });
+        while (r.ok && r.at < r.stop) decreases r.stop - r.at {
+            InfoUnit:u = raw read_info_unit(s, f, @info, r.at, r.stop);
+            r.at = u.stop;
+            if (u.ok) { drop read_variables(s, asked, from, to, f, @info, @u); }
+        }
+    }
+    pass NIL;
+};

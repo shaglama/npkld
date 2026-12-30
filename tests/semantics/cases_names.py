@@ -266,6 +266,56 @@ def messages_name_function_and_line(t):
                               f" in {function} ({line})" if way else f" in {function}", r.err, f"message with {cc} {way}")
 
 
+DATA = """
+extern int lost1, lost2, lost3, lost4, lost5, lost6;
+struct Box {
+  static int *held;
+  template <class T> static int *each;
+};
+int *Box::held = &lost1;
+template <class T>
+int *Box::each = &lost2;
+template int *Box::each<int>;
+namespace deep {
+  inline int *shared = &lost3;
+}
+__attribute__((tls_model("local-exec"))) thread_local int *own = &lost4;
+static int *const fixed[] = {
+   0, &lost5 };
+extern "C" int _start(int n) {
+  static int *kept[2] = { nullptr, &lost6 };
+  return *kept[n] + *deep::shared + *own + *fixed[n];
+}
+"""
+
+
+@case(differs={"lld": "names no line for what isn't at the start of an object", "bfd": "names no line for what isn't at the start of an object"})
+def messages_name_lines_of_data(t):
+    """For a reference in data, a message says on which line the variable is declared. That's in .debug_info of DWARF 2 to 5."""
+    t.file("a.cpp", DATA)
+    compilers = {"g++": ["-g", "-gdwarf-4", "-gdwarf-3 -gstrict-dwarf", "-gdwarf-2", "-g -gdwarf64", "-g -fdata-sections -fPIC", "-gz=zstd -g"],
+                 os.path.join(LLVM_BIN, "clang++"): ["-gdwarf-5", "-gdwarf-4", "-gdwarf-2", "-gdwarf-5 -gdwarf64 -fPIC"]}
+    for cc, ways in compilers.items():
+        for way in ways:
+            t.must([cc, "-c", *way.split(), "a.cpp", "-o", "a.o"])
+            if way == "-gdwarf-4":
+                t.ld("joined.o", "-r", "a.o")
+                t.must(["mv", "joined.o", "a.o"])
+            r = t.refused(t.ld_try("-o", "p", "a.o"), "NPKLD-SYM-002")
+            # GCC names the definition, and Clang the declaration in the class.
+            lines = (7, 9, 12, 14, 15, 18) if cc == "g++" else (4, 5, 12, 14, 15, 18)
+            for number, (name, line) in enumerate(zip(("Box::held", "Box::each<int>", "deep::shared", "own", "fixed", "_start::kept"), lines), 1):
+                if t.npkld:
+                    expect_in(f" in {name} (a.cpp:{line}): undefined symbol: lost{number}\n", r.err, f"message with {cc} {way}")
+                else:
+                    expect_in(f"a.cpp:{line}", r.err, f"message with {cc} {way}")
+    # Nothing is made up if the debug information is somewhere else.
+    t.must(["g++", "-c", "-g", "-gsplit-dwarf", "a.cpp", "-o", "a.o"])
+    r = t.refused(t.ld_try("-o", "p", "a.o"), "NPKLD-SYM-002")
+    if t.npkld:
+        expect_in(" in Box::held: undefined symbol: lost1", r.err, "message without a line")
+
+
 @case
 def messages_name_lines_of_definitions(t):
     """For a function that is defined twice, both definitions are named with their lines."""

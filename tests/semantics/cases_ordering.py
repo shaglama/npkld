@@ -44,6 +44,8 @@ def sections_in_the_order_of_a_list(t):
         elf = t.elf(t.sound("p"))
         if "-u" in args:
             expect([order(elf, n) for n in (".text", ".rodata")], ["a _start", "q"], "what is left")
+            if t.npkld:
+                expect(t.must([t.ld_path, "-o", "p", a, *args, "--print-symbol-order=-"]).out, "q\na\n", "the list of what is left")
             continue
         rest = "u _start b d" if t.npkld else "_start b d u"
         expect(order(elf), f"h c a {rest}", "order of the code")
@@ -114,9 +116,9 @@ def what_a_list_does_not_move(t):
     t.prints("p", "1 2 3 main")
     expect(order(elf).split()[:2], ["main", "run3"], "what comes first")
     expect(order(elf, ".init"), "_init init1 init2 init3", "pieces of a function")
-    c = t.obj("c.s", "".join(f'.section .text.{n},"ax"\n{n}: nop; nop\n.section notes.x,"ao",@progbits,.text.{n}\n.byte {i}\n'
+    c = t.obj("c.s", "".join(f'.section .text.{n},"ax"\n{n}: nop; nop\n.section notes.x,"ao",@progbits,.text.{n}\nnote_{n}: .byte {i}\n'
                              for i, n in enumerate("abcd")) + ".text\n.globl _start\n_start: ret\n")
-    t.file("order2.txt", "d\nb\n")
+    t.file("order2.txt", "note_a\nd\nb\n")
     elf = t.elf(t.ld("q", "--symbol-ordering-file=order2.txt", c))
     expect(elf.content("notes.x"), bytes([3, 1, 0, 2]), "descriptions")
 
@@ -155,6 +157,23 @@ def order_by_who_calls_whom(t):
     again = t.elf(t.ld("q", "--symbol-ordering-file=got.txt", a))
     if t.npkld:
         expect(order(again), order(elf), "the same order again")
+
+
+@case(differs=FEW)
+def how_functions_are_put_together(t):
+    """All calls of one function by another count together. The most frequent ones are looked at first, what
+    is called often for its size stands in front, and nothing gets longer than a large page."""
+    code = "".join(f'.section .text.{n},"ax"\n{n}: .skip {size}, 0x90\n' for n, size in (
+        ("d", 4), ("a", 4), ("b", 4), ("p", 400), ("m", 4), ("q", 4), ("n", 4), ("big1", 1500000), ("big2", 1500000)))
+    a = t.obj("a.s", code + ".text\n.globl _start\n_start: ret\n")
+
+    def ordered(calls):
+        t.file("calls.txt", calls)
+        return order(t.elf(t.ld("p", "--call-graph-ordering-file=calls.txt", "--call-graph-profile-sort=hfsort", a)))
+    for calls, first in (("a d 30\nb d 40\na d 30\n", "a d b"), ("a d 10\na b 100\n", "a b d"), ("m p 100\nn q 50\n", "n q m p"),
+                         ("big1 big2 100\n", "big2 big1"),
+                         ("a b 9223372036854775807\nn q 1\na b 9223372036854775807\nm p 9223372036854775807\n", "a b m p n q")):
+        expect(ordered(calls)[:len(first)], first, f"order for {calls!r}")
 
 
 @case(differs=FEW)
@@ -296,6 +315,9 @@ def sections_in_any_other_order(t):
     expect(shuffled(".text.f0[0-3]=-1"), usual.replace("f00 f01 f02 f03", "f03 f02 f01 f00"), "turned around")
     expect(shuffled(".text.f0[0-3]=-1", ".text.f0[0-3]=-1"), usual, "and back")
     expect(shuffled("*=0") == shuffled("*=0"), False, "seed 0 means any")
+    t.file("p.ld", "SECTIONS { . = 0x400000; .text : { *(.text) *(.text.f0*) *(.text.*) } }")
+    expect(order(t.elf(t.ld("p", a, "-T", "p.ld", "--shuffle-sections=.text*=-1"))),
+           " ".join(["_start", *(f"f{n:02}" for n in (*range(9, -1, -1), *range(39, 9, -1)))]), "turned around in a script")
     for wrong in "5", "*", "*=", "*=x", "=5":
         if t.npkld or wrong != "=5":
             t.refused(t.ld_try("-o", "p", a, f"--shuffle-sections={wrong}"), "NPKLD-CLI-001", "--shuffle-sections")

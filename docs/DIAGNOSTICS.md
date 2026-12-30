@@ -15,7 +15,7 @@ npkld: NPKLD-SYM-001 [Error] b.o:.bss+0x0: duplicate symbol definition: init
   note: previous definition: a.o:.bss+0x0
 ```
 
-After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it, and the function or object that has the bytes there. If the file has debug information (`-g`), the line of the source follows in brackets. If the place refers to a symbol that the rest of the message doesn't name, that stands behind the offset, in quotes: `a.o:.text+0x7 'counter' in main (a.c:12)`.
+After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it, and the function or object that has the bytes there. If the file has debug information (`-g`), the line of the source follows in brackets: that of the code, or the one that declares the variable. If the place refers to a symbol that the rest of the message doesn't name, that stands behind the offset, in quotes: `a.o:.text+0x7 'counter' in main (a.c:12)`.
 
 Then come the text for the code and the details. Notes name other places that have to do with it.
 

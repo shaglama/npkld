@@ -498,7 +498,7 @@ def what_cannot_be_joined(t):
 
 # --- what few objects have ---------------------------------------------------
 
-CREL, CREL_LLVM = 20, 0x40000014
+SHT_REL, CREL, CREL_LLVM = 9, 20, 0x40000014
 
 
 @case(differs={"bfd": "doesn't know such sections"})
@@ -542,6 +542,7 @@ def damaged_compact_relocations(t):
                          ([0xFF] * table["sh_size"], "damaged SHT_CREL"), ([front - 4], "without addends")):
         t.refused(t.ld_try("-o", "p", changed(at, *values)), "NPKLD-ELF-009", said)
     t.refused(t.ld_try("-o", "p", changed(kinds + 40, 99)), "NPKLD-ELF-009", "sh_info")
+    t.refused(t.ld_try("-o", "p", changed(kinds, SHT_REL, 0, 0, 0)), "NPKLD-ELF-009", "SHT_REL")
 
 
 @case

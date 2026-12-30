@@ -1,0 +1,95 @@
+// The numbers and texts that debug information consists of, and where its relocations lead. A damaged
+// table is no error for npkld, so nothing here fails: what has been read behind the end is only
+// marked (plan doc 00 section 2).
+
+mod:dwarf_bytes;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/region.npk".*;
+use "./reloc_view.npk".*;
+
+#[derive(Copy)]
+pub struct:DwarfBytes = {
+    int64:at;            // the next byte, in Session.raw_bytes
+    int64:stop;
+    bool:ok;             // false as soon as something has been read behind the end
+};
+
+pub func:dwarf_take = bool(DwarfBytes->:r, uint64:n) never fails {
+    if (!r.ok || n > ((r.stop - r.at) =>! uint64)) { r.ok = false; pass false; }
+    r.at = r.at + (n =>! int64);
+    pass true;
+};
+
+// A number of `n` bytes.
+pub func:dwarf_number = uint64(Session->:s, DwarfBytes->:r, int64:n) never fails {
+    if (!(raw dwarf_take(r, n =>! uint64))) { pass 0u64; }
+    uint64:v = 0u64;
+    for (int64:i in 0i64...n) {
+        v = v | ((s.raw_bytes[(r.at - n) + i] => uint64) << ((i * 8i64) =>! uint64));
+    }
+    pass v;
+};
+
+// A number with seven bits in each byte: ULEB128, and SLEB128 if it's signed.
+pub func:dwarf_leb = uint64(Session->:s, DwarfBytes->:r, bool:is_signed) never fails {
+    uint64:v = 0u64;
+    for (int64:i in 0i64...10i64) {
+        uint64:shift = (i * 7i64) =>! uint64;
+        uint64:b = raw dwarf_number(s, r, 1i64);
+        v = v | ((b & 127u64) << shift);
+        if (b >= 128u64) { continue; }
+        if (is_signed && (b & 64u64) != 0u64 && i < 9i64) { v = v | ((~0u64) << (shift + 7u64)); }
+        pass v;
+    }
+    r.ok = false;
+    pass v;
+};
+
+// DwarfBytes of Session.raw_bytes that are a text.
+#[derive(Copy)]
+pub struct:DwarfText = { int64:at; int64:len; };
+
+// The text that comes next, up to its zero byte.
+pub func:dwarf_text = DwarfText(Session->:s, DwarfBytes->:r) never fails {
+    int64:n = is (r.ok) : (raw bytes_cstr_len(s.raw_bytes, r.at, r.stop)) : (0i64 - 1i64);
+    if (n < 0i64) { r.ok = false; pass DwarfText{ at: r.at, len: 0i64 }; }
+    int64:at = r.at;
+    r.at = at + n + 1i64;
+    pass DwarfText{ at: at, len: n };
+};
+
+// Where the word at `here` leads: a place in a section of the file.
+#[derive(Copy)]
+pub struct:LedTo = {
+    SecId:sec;           // or NO_SEC
+    uint64:offset;
+};
+
+// What the relocation says that belongs to the byte at `here` in Session.raw_bytes, which is in `table`.
+pub func:led_to = LedTo(Session->:s, InputFile:f, InputSec->:table, int64:here) never fails {
+    LedTo:nowhere = LedTo{ sec: NO_SEC, offset: 0u64 };
+    uint64:off = (here - (f.data_off + (table.sh_offset =>! int64))) =>! uint64;
+    int64:i = raw reloc_lower_bound(s, table, off);
+    if (i >= table.reloc_count) { pass nowhere; }
+    InputReloc:rel = raw reloc_get(s, table, i);
+    if (rel.r_offset != off) { pass nowhere; }
+    InputSym:y = s.input_syms[f.first_sym + rel.sym_index];
+    if (y.sec.i <= 0i64) { pass nowhere; }
+    pass LedTo{ sec: y.sec, offset: y.value +% (rel.r_addend =>! uint64) };
+};
+
+// The bytes that a section of the file has from `offset` on. None if it has no contents there.
+pub func:bytes_from = DwarfBytes(Session->:s, InputFile:f, LedTo:to) never fails {
+    DwarfBytes:none = DwarfBytes{ at: 0i64, stop: 0i64, ok: false };
+    if (to.sec.i <= 0i64) { pass none; }
+    InputSec:sec = s.input_secs[to.sec.i - 1i64];
+    if (sec.file.i != f.id.i || sec.sh_type == SHT_NOBITS || (sec.sh_flags & SHF_COMPRESSED) != 0u64) { pass none; }
+    if (to.offset >= sec.sh_size) { pass none; }
+    int64:begin = f.data_off + (sec.sh_offset =>! int64);
+    pass DwarfBytes{ at: begin + (to.offset =>! int64), stop: begin + (sec.sh_size =>! int64), ok: true };
+};

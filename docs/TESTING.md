@@ -2,6 +2,7 @@
 
 - [Running the tests](#running-the-tests)
 - [What the tests need](#what-the-tests-need)
+- [On GitHub](#on-github)
 - [The gates](#the-gates)
 - [Writing a case](#writing-a-case)
 - [When something fails](#when-something-fails)
@@ -48,6 +49,14 @@ Two more variables:
 
 - `NPKLD` is the linker that is tested, by default `build/npkld`. So a test can be run with two builds and the results compared.
 - `TMPDIR` is where the gates put their files, by default `/tmp`. A full run writes several gigabytes in all, so choose another place if there isn't room for that.
+
+## On GitHub
+
+Every pull request goes through the gates on one of GitHub's machines, and so does whatever gets into `main`. [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `scripts/verify_all.sh` there as you would here, with Ubuntu 26.04, whose GCC, GNU ld and glibc are those that the tests were written with. [`setup-tools.sh`](../.github/ci/setup-tools.sh) gets LLVM and the compiler, and stops if one of them doesn't have the checksum in `tests/tools.toml` or [`pins.env`](../.github/ci/pins.env).
+
+Six gates are left out there: `nikos`, `rung1`, and `rung3` to `rung6`. They need NIKOS, or the four repositories beside this one. So a green check doesn't replace a full run before a release.
+
+If the check is red, open the step *Gates*. Its table says which gate failed, and what that gate printed last stands below. `scripts/verify_all.sh GATE` runs the same gate here.
 
 ## The gates
 

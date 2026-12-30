@@ -1,0 +1,44 @@
+# npkld's gates (scripts/verify_all.sh) on a GitHub-hosted runner, for every pull request and
+# for what gets into main. The tools are those that tests/tools.toml and .github/ci/pins.env pin.
+# Nothing here uses a secret.
+#
+# These gates need what a hosted runner doesn't have, and aren't run here:
+#   nikos                    NIKOS, which would have to be built together with LLVM's libraries
+#   rung1, rung3 to rung6    npkcee, npkasm, npkmake and noom, built, beside this repository
+# Run scripts/verify_all.sh on a machine that has them before a release (docs/TESTING.md).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    # The version of Ubuntu whose GCC, GNU ld and glibc the tests were written with.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compiler cache (keyed by the pins and the scripts that use them)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nitpick
+          key: nitpick-ubuntu-26.04-${{ hashFiles('tests/tools.toml', 'scripts/pins.sh', 'scripts/toolchain.sh', '.github/ci/**') }}
+
+      - name: Set up the pinned tools
+        run: .github/ci/setup-tools.sh
+
+      - name: Gates
+        run: scripts/verify_all.sh --skip nikos --skip rung1 --skip rung3 --skip rung4 --skip rung5 --skip rung6

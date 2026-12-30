@@ -267,7 +267,9 @@ V2 { global: seek; extern "C++" { store::*; "store::Buffer::fill(int)"; }; } V1;
 
 If one version has the name, or `*`, behind both `global:` and `local:`, the former counts. A name that occurs twice and would mean something else each time gives a warning (`NPKLD-SCR-022`).
 
-A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this version whatever the script says about `open`; the script must have the version. The block of the version can still hide it: if `open` matches something behind `local:` there and nothing behind `global:`.
+An object can use `.symver` to define `open@@V1` (the default version) or `open@V0` (a non-default version). This takes precedence over the script's choice of version for `open`. When building a shared library, declare each version in the script. A `local:` match in that version still hides the symbol unless a `global:` pattern there also matches it.
+
+A reference to `open` can bind to `open@@V1`. A reference to `open@V1` can bind to either `open@V1` or `open@@V1`, including in an archive. A partial link (`-r`) preserves unresolved version requests. A final dynamic link needs a provider for each versioned import, even with `--unresolved-symbols=ignore-all`. Otherwise it would lose the version requirement ([NPKLD-SYM-014](DIAGNOSTICS.md#symbols)).
 
 ## Addresses and layout
 

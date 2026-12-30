@@ -98,6 +98,7 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - Libraries that an object asks for itself, as with Clang's `#pragma comment(lib, ...)`, are linked, as with ld.lld. GNU ld takes no notice of that.
 - `--unique` leaves sections with usual names together, as with GNU ld. ld.lld has it without patterns, and then joins no sections at all.
 - GNU ld adds a symbol for each version that a library has, called like the version. npkld and ld.lld don't.
+- Like GNU ld, npkld resolves a reference to `f@V1` against an object or archive member defining `f@@V1`. When a library supplies both `f` and `f@V1` through the same default definition, npkld writes one dynamic import. The pinned ld.lld rejects the first case and emits two imports in the second.
 - Relocations in the compact form that Clang writes with `--crel` are read, as by ld.lld. GNU ld refuses such objects.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word.
 

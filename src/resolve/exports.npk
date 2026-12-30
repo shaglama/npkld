@@ -126,7 +126,7 @@ func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symb
             pass n;
         }
         if (s.opts.mode == LinkMode.SharedDso) {
-            string:what = string_concat(raw str_text(s, g.name), string_concat("@", raw str_text(s, g.version)));
+            string:what = string_concat(raw sym_base_name(s, g.name), string_concat("@", raw str_text(s, g.version)));
             discard(raw diag_record(s, SYM_NO_VERSION, what,
                                     raw definition_place(s, g.def_file, g.def_sec, g.def_value, g.name)));
         }

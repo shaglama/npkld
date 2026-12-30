@@ -379,6 +379,18 @@ func:offered_name = StrId(Session->:s, StrId:name) never fails {
     pass raw intern_str(s, raw str_slice_safe(text, 0i64, at));
 };
 
+// A default definition foo@@V can satisfy either foo or foo@V. Both keys
+// refer to the same member, which can still only be extracted once.
+func:offer_definition = bool(Session->:s, StrId:name, int64:member) never fails {
+    StrId:plain = raw offered_name(s, name);
+    if (!(raw offer_member(s, plain, member))) { pass false; }
+    if (plain.i == name.i || s.archive_members[member].extracted) { pass true; }
+    string:text = raw str_text(s, name);
+    string:version = raw str_slice_safe(text, (raw str_len(s, plain)) + 1i64, text.len);
+    StrId:key = raw intern_str(s, string_concat(raw str_text(s, plain), version));
+    pass raw offer_member(s, key, member);
+};
+
 // An archive member defines `name`. The first offer of a name counts, and it's
 // taken at once if something already needs it (doc 01 section 2.2).
 func:offer_member = bool(Session->:s, StrId:name, int64:member) never fails {
@@ -420,7 +432,7 @@ func:read_index = bool(Session->:s, ArchiveScan->:ar) {
         names = names + ((raw str_len(s, name)) =>! uint64) + 1u64;
         int64:member = raw member_at(s, arc, off =>! int64);
         if (member < 0i64 || name.i <= 0i64) { continue; }
-        if (!(raw offer_member(s, raw offered_name(s, name), member))) { pass false; }
+        if (!(raw offer_definition(s, name, member))) { pass false; }
     }
     pass true;
 };
@@ -479,7 +491,7 @@ func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fa
         last_pos: s.input_pos, first_member: member, member_count: 1i64
     });
     for (int64:i in 0i64...names.count) {
-        if (!(raw offer_member(s, raw offered_name(s, names[i]), member))) { pass false; }
+        if (!(raw offer_definition(s, names[i], member))) { pass false; }
     }
     pass true;
 };

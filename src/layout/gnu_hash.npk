@@ -14,11 +14,13 @@ mod:gnu_hash;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
 use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "./made_secs.npk".*;
 
@@ -93,6 +95,12 @@ pub func:plan_dynsym_and_gnu_hash = uint64(Session->:s) never fails {
             if (!is_exp && !is_imp) { continue; }
 
             string:bname = raw sym_base_name(s, gs.name);
+            // Only the base name goes in .dynstr. Without a provider there
+            // would be no version requirement and the loader could pick any ABI.
+            if (gs.def == DefKind.None && bname.len < (raw str_len(s, gs.name))) {
+                Place:p = raw definition_place(s, gs.first_ref_file, NO_SEC, 0u64, gs.name);
+                discard(raw diag_record(s, SYM_MISSING_VERSION, raw str_text(s, gs.name), p));
+            }
             uint32:h = raw gnu_hash_str(bname);
             DynSymItem:it = DynSymItem{
                 sym: gs.id, gnu_hash: h, bucket: 0u32, dynstr_off: 0u32,

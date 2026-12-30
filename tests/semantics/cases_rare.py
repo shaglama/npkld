@@ -1,17 +1,21 @@
 """What the options do that few builds need."""
 
 import re
+import shutil
 import struct
+import subprocess
+import tarfile
+import zlib
 
 from cases_options import RET
 from cases_output import R_X86_64_JUMP_SLOT, properties, property_note
-from harness import (SHN_COMMON, STB_GLOBAL, STB_LOCAL, STT_FILE, STT_OBJECT, case, expect, expect_in,
-                     expect_not_in)
+from harness import (DT_NEEDED, SHF_COMPRESSED, SHN_COMMON, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STT_FILE, STT_OBJECT, case,
+                     expect, expect_in, expect_not_in)
 
 STT_COMMON = 5
 DT_NULL, DT_SYMBOLIC, DT_FLAGS, DT_FLAGS_1, DF_SYMBOLIC, DF_1_GROUP = 0, 16, 30, 0x6FFFFFFB, 2, 4
 DT_X86_64_PLT, DT_X86_64_PLTSZ, DT_X86_64_PLTENT = 0x70000000, 0x70000001, 0x70000003
-FEATURES, ISA_NEEDED, MEMORY_SEAL = 0xC0000002, 0xC0008002, 3
+FEATURES, ISA_NEEDED, MEMORY_SEAL, NEEDED = 0xC0000002, 0xC0008002, 3, 0xB0008000
 NONE = {"lld": "has no such option"}
 
 
@@ -59,6 +63,49 @@ def memory_that_stays_as_it_is(t):
     expect(".note.gnu.property" in elf.section_names() and MEMORY_SEAL in properties(elf), False, "sealed as its object")
 
 
+LIBRARY_AND_USER = """
+    int value = 5; int f(void) { return 2; }""", """
+    extern int value, f(void); int (*pointer)(void) = f;
+    int main(void) { return value + pointer(); }"""
+
+
+@case(differs={"lld": "never writes this property"})
+def objects_that_ask_for_no_copies(t):
+    """What -mno-direct-extern-access says about an object holds for the output, unless that has copies after all."""
+    library, user = LIBRARY_AND_USER
+    asks = t.obj("a.c", library, "-fPIC", "-mno-direct-extern-access")
+    plain = t.obj("b.c", "int other;", "-fPIC")
+    for args, objects, wanted in (([], (asks, plain), 1), ([], (plain,), None),
+                                  (["-Wl,-z,indirect-extern-access"], (plain,), 1),
+                                  (["-Wl,-z,noindirect-extern-access"], (asks,), None)):
+        elf = t.elf(t.link("lib.so", *objects, "-shared", *args))
+        found = properties(elf) if ".note.gnu.property" in elf.section_names() else {}
+        expect(found.get(NEEDED), wanted, f"the property of a library of {objects} with {args}")
+    t.link("lib.so", plain, t.obj("l.c", library, "-fPIC"), "-shared")
+    # This object has the address of the function and reads the variable without the GOT.
+    direct = t.obj("m.c", user, "-fno-pie")
+    asks = t.obj("c.c", "int nothing;", "-fPIE", "-mno-direct-extern-access")
+    elf = t.elf(t.link("p", direct, asks, "-no-pie", "lib.so"))
+    expect(properties(elf).get(NEEDED, 0), 0, "the property of a program with a copy")
+    expect(t.run("p").rc, 7, "exit code of the program with a copy")
+    elf = t.elf(t.link("p", t.obj("m.c", user, "-fPIE", "-mno-direct-extern-access"), "-pie", "lib.so"))
+    expect((properties(elf).get(NEEDED), t.run("p").rc), (1, 7), "property and exit code of a program without")
+
+
+@case(differs={"lld": "knows no such keyword"})
+def what_the_objects_ask_of_the_processor(t):
+    """-z isa-level-report names the objects that need or use an instruction set."""
+    a = t.obj("a.s", property_note(3, 4) + RET)
+    b = t.obj("b.s", property_note(3, used=1) + "nop")
+    c = t.obj("c.s", property_note(3) + "nop")
+    for how, named in ("none", []), ("needed", ["a.o"]), ("used", ["b.o"]), ("all", ["a.o", "b.o"]):
+        r = t.ld_try("-o", "p", a, b, c, "-z", "isa-level-report=" + how)
+        expect((r.rc, [o for o in ("a.o", "b.o", "c.o") if o in r.out + r.err]), (0, named), f"objects with {how}")
+        for name, there in ("x86-64-v3", "a.o" in named), ("x86-64-baseline", "b.o" in named):
+            expect(name in r.out + r.err, there, f"{name} with {how}")
+    t.refused(t.ld_try("-o", "p", a, "-z", "isa-level-report=some"), "NPKLD-CLI-002", "isa-level-report=some")
+
+
 # --- for the loader ----------------------------------------------------------
 
 @case(differs=NONE)
@@ -98,6 +145,30 @@ def a_dynamic_list_is_stronger_than_Bsymbolic(t):
         t.prints(t.link("p", main, "liba.so", "-Wl,-E"), "51")
     t.link("liba.so", a, "-shared", "-Wl,-Bsymbolic")
     t.prints(t.link("p", main, "liba.so", "-Wl,-E"), "11")
+
+
+@case(differs=NONE)
+def versions_by_the_name_of_the_library(t):
+    """--default-symver: what a library exports without a version gets one, which is called like the library."""
+    source = "int named(void){ return 3; } int other(void){ return 4; }"
+    plain = t.obj("a.c", source, "-fPIC")
+    older = t.obj("b.c", source + '__asm__(".symver old, other@V0"); int old(void){ return 5; }', "-fPIC")
+    main = t.obj("m.c", "int named(void), other(void); int main(void){ return named() * 10 + other(); }")
+    t.file("v.map", "V0 { }; V1 { global: named; };")
+
+    def versions(file):
+        return {name for name in t.versioned_names(file) if name.startswith(("named@", "other@"))}
+
+    for args, exports, needs in (
+            ((plain,), {"named@@libv.so.1", "other@@libv.so.1"}, {"named@libv.so.1", "other@libv.so.1"}),
+            ((older, "-Wl,--version-script=v.map"), {"named@@V1", "other@@libv.so.1", "other@V0"},
+             {"named@V1", "other@libv.so.1"})):
+        t.link("libv.so.1", *args, "-shared", "-Wl,--default-symver,-soname,libv.so.1")
+        expect(versions("libv.so.1"), exports, f"exports of {args}")
+        t.link("p", main, "libv.so.1")
+        expect((versions("p"), t.run("p").rc), (needs, 34), f"what a program needs, and its exit code with {args}")
+    t.link("libw.so", plain, "-shared", "-Wl,--default-symver")
+    expect(versions("libw.so"), {"named@@libw.so", "other@@libw.so"}, "the name of the file if there is no soname")
 
 
 CPP_LIBRARY = """
@@ -277,6 +348,38 @@ def lists_of_inputs_to_replace(t):
     t.refused(t.cc_link("p", main, "one.o", "-Wl,--remap-inputs-file=nowhere"), "NPKLD-CLI-004", "nowhere")
 
 
+def asks_for(*names):
+    """What Clang makes of #pragma comment(lib, "NAME")."""
+    return "".join(f'__asm__(".pushsection .deplibs,\\"MS\\",@0x6fff4c04,1\\n.asciz \\"{name}\\"\\n.popsection");\n'
+                   for name in names)
+
+
+@case(differs={"bfd": "takes no notice"})
+def libraries_that_objects_ask_for(t):
+    """An object can name libraries itself. They are searched for like those of -l, and come behind all other inputs."""
+    for name, source in (("two", "int two(void){ return 2; }"), ("three", "int three(void){ return 3; }"),
+                         ("chain", asks_for("three") + "int three(void); int chain(void){ return three() + 1; }")):
+        t.ar(f"lib/lib{name}.a", t.obj(f"{name}.c", source))
+    t.obj("lib/plain.c", "int two(void){ return 5; }")
+    calls = "int chain(void), two(void); int main(void){ return chain() * 10 + two(); }"
+    by_name = t.obj("a.c", asks_for("chain", "two") + calls)
+    for asked, value in (("chain", "two"), 42), (("chain", "plain.o"), 45), (("chain", "lib/libtwo.a"), 42), (
+            ("two", "chain", "two"), 42):
+        main = t.obj("m.c", asks_for(*asked) + calls)
+        for more in [], ["-static"]:
+            expect(t.run(t.link("p", main, "-Llib", *more)).rc, value, f"an object that asks for {asked} {more}")
+    t.ar("libown.a", t.obj("own.c", "int two(void){ return 7; }"))
+    expect(t.run(t.link("p", by_name, "-Llib", "libown.a")).rc, 47, "other inputs count first")
+    t.refused(t.cc_link("p", by_name), "NPKLD-CLI-005", "chain")
+    t.refused(t.cc_link("p", by_name, "-Llib", "-Wl,--no-dependent-libraries"), "NPKLD-SYM-002", "chain")
+    # Like other libraries, one that isn't used is only needed if it isn't --as-needed.
+    t.link("lib/libshared.so", t.obj("s.c", "int s(void){ return 0; }", "-fPIC"), "-shared", "-Wl,-soname,libshared.so")
+    main = t.obj("m.c", asks_for("shared") + "int main(void){ return 0; }")
+    for args, there in (["--no-as-needed"], True), (["--as-needed"], False):
+        needed = t.elf(t.link("p", main, "-Llib", "-Wl," + args[0])).dynamic_strings(DT_NEEDED)
+        expect("libshared.so" in needed, there, f"DT_NEEDED with {args}")
+
+
 ARCHIVES = (("one", "int two(void); int one(void){ return two(); }"), ("two", "int two(void){ return 0; }"),
             ("spare", "int spare(void){ return 0; }"))
 
@@ -356,6 +459,70 @@ def the_type_of_common_symbols(t):
     expect(t.elf("p").sym("shared")["type"], STT_OBJECT, "in a program it's an object")
 
 
+@case(differs={"bfd": "always does so"})
+def members_with_a_value_for_a_common_symbol(t):
+    """--fortran-common: a common symbol takes the member of an archive that has a value for it."""
+    t.ar("libvalue.a", t.obj("v.c", "int shared = 7;"))
+    t.ar("libnone.a", t.obj("n.c", "int shared; int unused(void){ return 1; }", "-fcommon"))
+    main = t.obj("m.c", "int shared; int main(void){ return shared; }", "-fcommon")
+    for args, value in ([], 0), (["-Wl,--fortran-common"], 7), (["-Wl,--fortran-common,--no-fortran-common"], 0):
+        elf = t.elf(t.link("p", main, "libnone.a", "libvalue.a", *args))
+        expect((t.run("p").rc, "unused" in elf.sym_names()), (value, False), f"exit code, and a member without a value {args}")
+
+
+@case(differs=NONE)
+def common_symbols_that_the_program_has(t):
+    """--no-define-common, and INHIBIT_COMMON_ALLOCATION in a script: the common symbols of a library aren't its own."""
+    a = t.obj("a.c", "int shared; int get(void){ return shared; }", "-fPIC", "-fcommon")
+    main = t.obj("m.c", "int get(void); int shared = 6; int main(void){ return get(); }", "-fPIE")
+    t.file("s.ld", "INHIBIT_COMMON_ALLOCATION\nSECTIONS { . = SIZEOF_HEADERS; .text : { *(.text) } . = ALIGN(4096);\n"
+                   ".data : { *(.data) } .dynamic : { *(.dynamic) } .got : { *(.got*) } .bss : { *(.bss) *(COMMON) } }")
+    for args, there in (["--no-define-common"], False), (["-T", "s.ld"], False), ([], True):
+        sym = t.elf(t.ld("lib.so", "-shared", a, *args)).dynsym("shared")
+        expect(sym["shndx"] != SHN_UNDEF, there, f"a place in the library with {args}")
+        expect((sym["type"], sym["bind"]), (STT_OBJECT, STB_GLOBAL), f"the symbol with {args}")
+        expect(t.run(t.link("p", main, "lib.so", "-pie")).rc, 6, f"exit code with {args}")
+    t.refused(t.ld_try("-o", "p", a, "-e", "get", "--no-define-common"), "NPKLD-CLI-007", "--no-define-common")
+
+
+@case(differs={"lld": "takes every section for itself, even .text, and knows no patterns"})
+def sections_of_one_name_stay_apart(t):
+    """--unique doesn't join the sections of unusual names, --unique=PATTERN those that fit the pattern."""
+    parts = ('.section own,"a"\n .byte 1\n .section other,"aw"\n .byte 1\n .data\n .byte 1\n'
+             ' .section .rodata.a,"a"\n .byte 1\n')
+    a = t.obj("a.s", RET + parts + ".text\n .quad __start_own, __stop_own\n")
+    b = t.obj("b.s", "nop\n" + parts)
+    names = "own", "other", ".data", ".text"
+    for args, counts in (([], (1, 1, 1, 1)), (["--unique"], (2, 2, 1, 1)), (["--unique=o?n"], (2, 1, 1, 1)),
+                         (["--unique=.data"], (1, 1, 2, 1)), (["--unique=own", "--unique=.text"], (2, 1, 1, 2))):
+        for more in [], ["-r"]:
+            found = t.elf(t.ld("p", a, b, *args, *more)).section_names()
+            expect(tuple(found.count(name) for name in names), counts, f"sections {names} with {args + more}")
+    # The symbols for a section can only be about one of them: the first.
+    elf = t.elf(t.ld("p", a, b, "--unique"))
+    expect(elf.sym("__stop_own")["value"] - elf.sym("__start_own")["value"], 1, "length of `own`")
+
+
+@case(differs={"bfd": "has no such option"})
+def any_section_can_be_compressed(t):
+    """--compress-sections=PATTERN=HOW: whatever isn't loaded. The last pattern that fits counts."""
+    a = t.obj("a.s", RET + '.section notes,""\n .fill 4000,1,65\n .section .debug_x,""\n .fill 4000,1,66\n'
+                           '.section loaded,"a"\n .fill 4000,1,67\n')
+    names = "notes", ".debug_x"
+    for args, kinds in (([], (0, 0)), (["notes=zlib"], (1, 0)), (["notes=zlib:9", ".debug*=zstd:3"], (1, 2)),
+                        (["n*=zstd", "notes=none"], (0, 0)), (["n*=zstd", "*es=zlib"], (1, 0)), (["loaded=none"], (0, 0))):
+        elf = t.elf(t.ld("p", a, *[f"--compress-sections={arg}" for arg in args]))
+        expect(tuple(struct.unpack_from("<I", elf.content(name))[0] if elf.section(name)["sh_flags"] & SHF_COMPRESSED else 0
+                     for name in names), kinds, f"how {names} are compressed with {args}")
+        if kinds[0] == 1:
+            size, = struct.unpack_from("<Q", elf.content("notes"), 8)
+            expect((size, zlib.decompress(elf.content("notes")[24:])), (4000, b"A" * 4000), f"the contents with {args}")
+    elf = t.elf(t.ld("p", a, "--compress-debug-sections=zlib", "--compress-sections=.debug*=none"))
+    expect(elf.section(".debug_x")["sh_flags"] & SHF_COMPRESSED, 0, "a debug section that a pattern names")
+    for arg, code in ("loaded=zlib", "NPKLD-CLI-007"), ("notes", "NPKLD-CLI-001"), ("notes=lzma", "NPKLD-CLI-002"):
+        t.refused(t.ld_try("-o", "p", a, "--compress-sections=" + arg), code, arg.split("=")[0])
+
+
 @case
 def images_without_section_headers(t):
     """-z nosectionheader leaves only what is loaded. The image runs all the same."""
@@ -416,6 +583,126 @@ def maps_with_more_and_less(t):
     more = t.ld_try("-o", "p", a, "-Map=-", "--gc-sections", "--print-map-discarded").out
     expect_in("a.o:(.text.unused)", more, "a map with --print-map-discarded")
     expect_not_in("a.o:(.symtab)", more, "a map with --print-map-discarded")
+
+
+@case(differs={"lld": "knows no such keyword"})
+def addresses_that_the_loader_adds_to(t):
+    """-z report-relative-reloc lists the words that depend on where the image is loaded."""
+    a = t.obj("a.s", ".globl _start\n_start: ret\n.data\nhere: .quad here + 8\n .quad _start\n"
+                     ".globl seen\nseen: .quad seen\n .quad 5\n")
+    for args, count in (["-pie"], 3), (["-shared", "-Bsymbolic"], 3), ([], 0):
+        r = t.ld_try("-o", "p", a, "-z", "report-relative-reloc", *args)
+        expect(r.rc, 0, f"exit code with {args}")
+        found = re.findall(r"R_X86_64_RELATIVE \(offset: (\w+), info: 0x0*8, addend: (\w+)\) against '(\S+)' "
+                           r"for section '(\S+)' in (\S+)", r.out + r.err)
+        expect([(name, section, file) for _, _, name, section, file in found],
+               [(name, ".data", "a.o") for name in (".data", "_start", "seen")][:count], f"what is listed with {args}")
+        expect([(int(offset, 16), int(addend, 16)) for offset, addend, *_ in found],
+               [(offset, addend) for offset, _, _, addend in t.elf("p").relocs(".rela.dyn")], f"where with {args}")
+
+
+@case(differs={"lld": "has no such option"})
+def sections_that_move_to_be_aligned(t):
+    """--warn-section-align: a warning for each section that can't begin where the script says."""
+    a = t.obj("a.s", RET + ".data\n .p2align 3\n .quad 1\n")
+    for address, moves in ("ALIGN(4096)", False), ("ALIGN(4096) + 4", True):
+        t.file("s.ld", f"SECTIONS {{ . = 0x401000; .text : {{ *(.text) }} . = {address}; .data : {{ *(.data) }} }}")
+        r = t.ld_try("-o", "p", a, "-T", "s.ld", "--warn-section-align")
+        expect((r.rc, ".data" in r.err, ".text" in r.err), (0, moves, False), f"exit code and warnings with {address}")
+        expect(t.ld_try("-o", "p", a, "-T", "s.ld").err, "", "without the option")
+    t.refused(t.ld_try("-o", "p", a, "-T", "s.ld", "--warn-section-align", "--fatal-warnings"), "NPKLD-SCR-023", ".data")
+
+
+@case
+def outputs_in_spite_of_errors(t):
+    """--noinhibit-exec writes the output all the same if there may be some use in it. The errors are only warnings then."""
+    exits = " mov $60, %eax\n xor %edi, %edi\n syscall\n"
+    main = t.obj("m.c", "extern int missing(void); int d = 1; int main(int n, char **v){ return n > 5 ? missing() : 2 + d; }")
+    whole = t.obj("w.c", "int d = 1; int main(void){ return 2 + d; }")
+    twice = t.obj("d.c", "int d = 2;")
+    far = t.obj("f.s", ".globl _start, far\n_start: movl $far, %eax\n" + exits)
+    dropped = t.obj("g.s", ".globl _start\n_start:" + exits + '.data\n .quad .Lx\n .section .gone,"a"\n.Lx: .byte 1\n')
+    t.file("drop.ld", "SECTIONS { . = 0x401000; .text : { *(.text) } . = 0x402000; .data : { *(.data) } /DISCARD/ : { *(.gone) } }")
+    t.file("assert.ld", "SECTIONS { . = 0x401000; .text : { *(.text) } ASSERT(0, \"never true\") }")
+    lazy = ["-Wl,-z,lazy"][:t.linker == "lld"]  # otherwise the loader looks for the function, and gives up
+    for args, value, code, what in (
+            ((whole, twice), 3, "NPKLD-SYM-001", "d"), ((main, *lazy), 3, "NPKLD-SYM-002", "missing"),
+            ((far, "--defsym=far=0x1234567890"), 0, "NPKLD-REL-004", "far"),
+            ((dropped, "-T", "drop.ld"), 0, "NPKLD-REL-009", ".gone"),
+            ((far, "--defsym=far=1", "-T", "assert.ld"), 0, "NPKLD-SCR-009", "never true")):
+        def link(*options):
+            if value:
+                return t.cc_link("p", *args, *["-Wl," + option for option in options])
+            return t.ld_try("-o", "p", *args, *options)
+
+        t.refused(link(), code, what)
+        expect((t.dir / "p").exists(), False, f"an output without the option for {what}")
+        if t.npkld:
+            t.refused(link("--noinhibit-exec", "--fatal-warnings"), code, what)
+        r = link("--noinhibit-exec")
+        expect(r.rc, 0, f"exit code of the link for {what} ({r.err})")
+        expect_in(what, r.err, "what is wrong")
+        if t.npkld:
+            expect_in(code + " [Warning]", r.err, "what is wrong")
+        expect(t.run("p").rc, value, f"exit code of the program for {what}")
+        (t.dir / "p").unlink()
+    # Without all inputs there is nothing to write.
+    t.refused(t.ld_try("-o", "p", far, "--noinhibit-exec", "-lnowhere"), "NPKLD-CLI-005", "nowhere")
+    expect((t.dir / "p").exists(), False, "an output without all inputs")
+
+
+@case(differs={"bfd": "has no such option"})
+def everything_to_do_a_link_again(t):
+    """--reproduce packs the arguments and all files that were read, so that someone else can do the same link."""
+    here = t.dir / "a place"
+    here.mkdir()
+    t.obj("a place/m.c", "int one(void), two(void), three(void); int main(void){ return one() * two() * three(); }")
+    t.ar("lib/libone.a", t.obj("one.c", "int one(void){ return 2; }"))
+    t.obj("lib/two.c", "int two(void){ return 3; }")
+    t.obj("three.c", "int three(void){ return 7; }")
+    t.file("lib/libboth.so", f"INPUT({t.dir}/lib/two.o)")
+    t.file("a place/list", "../three.o -Map=out/map\n")
+    (here / "out").mkdir()
+    r = subprocess.run(["gcc", "-B", t.dir / ".tools", "-o", "out/p", "m.o", "-L../lib", "-lone", "-lboth", "-Wl,@list",
+                        "-Wl,--reproduce=../case.tar"], cwd=here, capture_output=True, text=True)
+    expect(r.returncode, 0, r.stderr)
+    first, written = (here / "out/p").read_bytes(), (here / "out/map").read_bytes()
+    for name in "a place", "lib":  # it has to do without the files themselves
+        shutil.rmtree(t.dir / name)
+    with tarfile.open(t.dir / "case.tar") as tar:
+        tar.extractall(t.dir, filter="data")
+    top = t.dir / "case"
+    if t.npkld:
+        lines = [line.strip() for line in (top / "version.txt").read_text().splitlines() if line.startswith("    ")]
+        expect(len(lines), 2, "lines to type")
+        t.must(["sh", "-c", f"cd case; {lines[0]} && {lines[1].replace('npkld', str(t.ld_path), 1)}"])
+        expect((top / str(here).lstrip("/") / "out/map").read_bytes(), written, "the map")
+        again = top / str(here).lstrip("/") / "out/p"
+    else:
+        t.must(["sh", "-c", f"cd case; {t.ld_path} @response.txt -o p"])
+        again = top / "p"
+    expect(again.read_bytes(), first, "the program")
+    # One can tell what is wrong with a link that fails.
+    far = t.obj("f.s", "call nowhere")
+    t.refused(t.ld_try("-o", "p", far, "--reproduce=bad.tar"), "NPKLD-SYM-002", "nowhere")
+    with tarfile.open(t.dir / "bad.tar") as tar:
+        expect([name for name in tar.getnames() if name.endswith("/f.o")] != [], True, "the input of a link that fails")
+    if t.npkld:
+        for file in "/nowhere/x.tar", "/dev/full":
+            r = t.refused(t.ld_try("-o", "p", t.obj("s.s", RET), "--reproduce=" + file), "NPKLD-OUT-001", file)
+            expect(r.rc, 2, f"exit code with {file}")
+
+
+@case(differs={"bfd": "has no such option"})
+def absolute_names_from_somewhere_else(t):
+    """--chroot=DIR: files with absolute names are looked up below DIR."""
+    t.file("root/some/where/a.o", (t.dir / t.obj("a.s", RET)).read_bytes())
+    t.file("root/some/s.ld", "INPUT(/some/where/a.o)")
+    for file in "/some/where/a.o", "/some/s.ld":
+        t.refused(t.ld_try("-o", "p", file), "NPKLD-CLI-004", file)
+        t.ld("p", "--chroot", "root", file)
+    if t.npkld:  # for ld.lld, directories stay where they are
+        t.ld("p", "--chroot", "root", "-L/some/where", "-l:a.o")
 
 
 @case

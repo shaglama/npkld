@@ -35,6 +35,14 @@ pub func:no_place = Place() pure never fails {
     pass raw place_of(NO_STR, NO_STR, NO_STR);
 };
 
+// An archive that is being written (io/tar_file.npk).
+#[derive(Copy)]
+pub struct:TarFile = {
+    int64:file;          // its descriptor, or -1
+    Region:mem;          // the files that it gets
+    bool:failed;         // something couldn't be written
+};
+
 #[derive(Copy)]
 pub struct:RelatedPlace = {
     StrId:what;
@@ -132,6 +140,13 @@ pub struct:Remap = {
     StrId:file;          // or NO_STR, if what matches is to be left out
 };
 
+// --compress-sections=PATTERN=HOW: how to pack the sections of a name, if they aren't loaded.
+#[derive(Copy)]
+pub struct:PackRule = {
+    StrId:pattern;
+    Packing:how;
+};
+
 // The address of an output section: --section-start=NAME=ADDRESS, -Ttext and the like.
 #[derive(Copy)]
 pub struct:SectionStart = {
@@ -175,6 +190,14 @@ pub enum:OwnPages = { OwnPagesNone; OwnPagesCode; OwnPagesAll; };
 #[derive(Copy)]
 pub enum:FeatureReport = { FeatureReportNone; FeatureReportWarning; FeatureReportError; };
 
+// Whether the image says that others have to go through pointers to what it defines.
+#[derive(Copy)]
+pub enum:IndirectAccess = {
+    IndirectAsObjects;     // if some object says so
+    IndirectAlways;        // -z indirect-extern-access
+    IndirectNever;         // -z noindirect-extern-access
+};
+
 // Whether it's an error that nothing defines a symbol.
 #[derive(Copy)]
 pub enum:UndefCheck = {
@@ -206,6 +229,8 @@ pub struct:Options = {
     bool:no_dynamic_linker;
     string:soname;
     string:sysroot;
+    string:root;                // --chroot: where files with absolute names are, instead of /
+    string:repro_file;          // --reproduce
     bool:nostdlib;              // -nostdlib: search only the -L directories
     string:map_file;            // -Map=<file>, "-" for standard output
     bool:cref;                  // --cref
@@ -241,6 +266,7 @@ pub struct:Options = {
     bool:no_sec_headers;        // -z nosectionheader: only what is loaded
     bool:sign;                  // --enable-linker-version: .comment says who linked it
     Packing:packing;            // --compress-debug-sections
+    List<PackRule>:pack_rules;  // --compress-sections. The last one that fits a name counts
     bool:gc_sections;           // --gc-sections
     bool:gc_keep_exported;      // --gc-keep-exported
     bool:print_gc;              // --print-gc-sections
@@ -264,10 +290,16 @@ pub struct:Options = {
     FeatureReport:lam_u48_report; // -z lam-u48-report, -z lam-report
     FeatureReport:lam_u57_report;
     uint32:isa_needed;          // -z x86-64-v2 and the like: X86_ISA_1_*
+    bool:tell_isa_needed;       // -z isa-level-report: what every object needs,
+    bool:tell_isa_used;         // and what it uses if it's there
+    bool:tell_relative;         // -z report-relative-reloc
+    IndirectAccess:indirect;
     bool:seal_memory;           // -z memory-seal
     uint64:stack_size;          // -z stack-size
     uint32:split_stack_more;    // --split-stack-adjust-size
     bool:define_common;         // -d: common symbols get their place in a relocatable object too
+    bool:leave_common;          // --no-define-common: those of a library are left to other modules
+    bool:fortran_common;        // --fortran-common: an archive member that has a value for one is taken
     bool:join_groups;           // --force-group-allocation: section groups end with -r
     bool:z_muldefs;             // -z muldefs / --allow-multiple-definition
     bool:z_nocopyreloc;         // -z nocopyreloc
@@ -289,6 +321,7 @@ pub struct:Options = {
     List<StrId>:excused;        // --ignore-unresolved-symbol
     bool:skip_absent_weak;      // -z nodynamic-undefined-weak: what is missing now isn't looked for later
     bool:check_version_names;   // --no-undefined-version
+    bool:default_version;       // --default-symver: what has no version gets one with the library's name
     Symbolic:bsymbolic;         // -Bsymbolic, -Bsymbolic-functions and others
     bool:gnu_unique;            // --[no-]gnu-unique
     bool:disable_new_dtags;     // --disable-new-dtags
@@ -309,6 +342,10 @@ pub struct:Options = {
     string:build_id_hex;
     List<uint8>:package_metadata; // --package-metadata
     OrphanMode:orphan_handling;
+    bool:unique_orphans;        // --unique: sections that nothing has a place for aren't joined
+    List<StrId>:unique_names;   // --unique=<pattern>: and neither are these, whatever has a place for them
+    bool:warn_moved;            // --warn-section-align
+    bool:keep_anyway;           // --noinhibit-exec: errors that leave the output usable don't stop the link
     ScrSort:sort_sections;      // --sort-section, for what a script doesn't sort itself
     bool:text_prefixes;         // -z keep-text-section-prefix
     bool:nmagic;                // -n, -N: loads aren't aligned to pages
@@ -321,6 +358,8 @@ pub struct:Options = {
     List<string>:lib_paths;     // -L
     List<string>:last_paths;    // -Y, which are searched behind those
     bool:warn_search;           // --no-warn-search-mismatch turns it off
+    bool:take_asked;            // --[no-]dependent-libraries: those that objects ask for
+    InputArg:asked_like;        // and what holds for them: that is what holds behind the last option
     List<Remap>:remaps;         // --remap-inputs, --remap-inputs-file
     List<string>:rpaths;        // -rpath
     List<StrId>:undef_syms;     // -u / --undefined
@@ -472,10 +511,13 @@ pub struct:Session = {
     List<Archive>:archives;
     List<ArchiveMember>:archive_members;
     List<TakenMember>:taken_members;    // with --why-extract
+    List<SecId>:asking;                 // sections with names of libraries that their objects need
+    List<StrId>:asked;                  // those names, as far as they have been looked up
     List<ArchiveOffer>:archive_offers;  // with --warn-archive-duplicates or -y
     List<SharedVerDef>:shared_verdefs;
     List<VerNode>:ver_nodes;
     List<VerRule>:ver_rules;
+    int64:default_node;         // the version for what no version script has one for, or -1
     List<VerRule>:export_rules; // names of --dynamic-list and --export-dynamic-symbol
     List<bool>:kept_names;      // by StrId: whether --retain-symbols-file has it. Empty without that
     List<int64>:name_counts;    // by StrId: how many local symbols of this name -z unique-symbol has numbered
@@ -484,6 +526,11 @@ pub struct:Session = {
     List<StrId>:script_stack;   // active implicit scripts for cycle/depth-16 detection
     List<StrId>:foreign_libs;   // libraries for other processors that a search has passed over
     List<StrId>:read_files;     // for --dependency-file
+    TarFile:tar;                // for --reproduce (driver/reproduce.npk): the archive,
+    List<string>:said;          // the arguments that go into it,
+    string:tar_top;             // the directory that has all of it,
+    string:tar_here;            // the one where npkld was started,
+    List<StrId>:tar_names;      // and what is there already
     int64:next_file_order;
     int64:input_pos;           // InputArg.pos of the input being read
     StrId:input_given;         // its InputArg.given
@@ -516,10 +563,22 @@ pub struct:Session = {
     bool:cli_done;             // --version or --help, and nothing to link
 };
 
+// Where a file with this name is. --chroot has another place for absolute ones.
+pub func:rooted = string(Session->:s, string:path) never fails {
+    if (path.len == 0i64 || path.ptr[0i64] != 47u8) { pass string_concat("", path); }
+    pass string_concat(s.opts.root, path);
+};
+
 // Whether something looks up symbols for the output when it starts. A static PIE only
 // relocates itself.
 pub func:has_loader = bool(Session->:s) never fails {
     pass (raw link_mode_has_dynamic(s.opts.mode)) && s.opts.mode != LinkMode.StaticPie;
+};
+
+// Whether a script says what the output looks like. Others only add to npkld's own layout, or
+// set symbols.
+pub func:has_own_layout = bool(Session->:s) never fails {
+    pass s.script.given && s.script.has_sections && !s.script.built_in;
 };
 
 // Whether options list the symbols of a library that can be replaced. The others can't be then.
@@ -532,6 +591,13 @@ pub func:has_dynamic_list = bool(Session->:s) never fails {
 pub fixed uint8:ADDR32 = 067hexu8;
 pub fixed uint8:NOP    = 090hexu8;
 
+func:no_input_arg = InputArg() pure never fails {
+    pass InputArg{
+        kind: InputArgKind.ArgLib, value: NO_STR, given: NO_STR, as_needed: false, whole_archive: false,
+        bstatic: false, in_lib: false, is_data: false, format: 0i64, pos: 0i64
+    };
+};
+
 pub func:options_default = Options() never fails {
     pass Options{
         mode: LinkMode.DynamicExec,
@@ -542,6 +608,8 @@ pub func:options_default = Options() never fails {
         no_dynamic_linker: false,
         soname: "",
         sysroot: "",
+        root: "",
+        repro_file: "",
         nostdlib: false,
         map_file: "",
         cref: false,
@@ -576,6 +644,7 @@ pub func:options_default = Options() never fails {
         no_sec_headers: false,
         sign: false,
         packing: Packing.PackingNone,
+        pack_rules: raw list_init::<PackRule>(0i64),
         gc_sections: false,
         gc_keep_exported: false,
         print_gc: false,
@@ -599,10 +668,16 @@ pub func:options_default = Options() never fails {
         lam_u48_report: FeatureReport.FeatureReportNone,
         lam_u57_report: FeatureReport.FeatureReportNone,
         isa_needed: 0u32,
+        tell_isa_needed: false,
+        tell_isa_used: false,
+        tell_relative: false,
+        indirect: IndirectAccess.IndirectAsObjects,
         seal_memory: false,
         stack_size: 0u64,
         split_stack_more: 04000hexu32,
         define_common: false,
+        leave_common: false,
+        fortran_common: false,
         join_groups: false,
         z_muldefs: false,
         z_nocopyreloc: false,
@@ -624,6 +699,7 @@ pub func:options_default = Options() never fails {
         excused: raw list_init::<StrId>(0i64),
         skip_absent_weak: false,
         check_version_names: false,
+        default_version: false,
         bsymbolic: Symbolic.SymbolicNone,
         gnu_unique: true,
         disable_new_dtags: false,
@@ -644,6 +720,10 @@ pub func:options_default = Options() never fails {
         build_id_hex: "",
         package_metadata: raw list_init::<uint8>(0i64),
         orphan_handling: OrphanMode.OrphanPlace,
+        unique_orphans: false,
+        unique_names: raw list_init::<StrId>(0i64),
+        warn_moved: false,
+        keep_anyway: false,
         sort_sections: ScrSort.SortNone,
         text_prefixes: false,
         nmagic: false,
@@ -656,6 +736,8 @@ pub func:options_default = Options() never fails {
         lib_paths: raw list_init::<string>(8i64),
         last_paths: raw list_init::<string>(0i64),
         warn_search: true,
+        take_asked: true,
+        asked_like: raw no_input_arg(),
         remaps: raw list_init::<Remap>(0i64),
         rpaths: raw list_init::<string>(4i64),
         undef_syms: raw list_init::<StrId>(4i64),
@@ -756,10 +838,13 @@ pub func:session_init = Session() never fails {
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),
         taken_members: raw list_init::<TakenMember>(0i64),
+        asking: raw list_init::<SecId>(0i64),
+        asked: raw list_init::<StrId>(0i64),
         archive_offers: raw list_init::<ArchiveOffer>(4i64),
         shared_verdefs: raw list_init::<SharedVerDef>(16i64),
         ver_nodes: raw list_init::<VerNode>(8i64),
         ver_rules: raw list_init::<VerRule>(16i64),
+        default_node: 0i64 - 1i64,
         export_rules: raw list_init::<VerRule>(8i64),
         kept_names: raw list_init::<bool>(0i64),
         name_counts: raw list_init::<int64>(0i64),
@@ -768,6 +853,14 @@ pub func:session_init = Session() never fails {
         script_stack: raw list_init::<StrId>(16i64),
         foreign_libs: raw list_init::<StrId>(0i64),
         read_files: raw list_init::<StrId>(16i64),
+        tar: TarFile{
+            file: 0i64 - 1i64, mem: Region{ base: 0i64, cap: 0i64, mapped: 0i64, used: 0i64, files_end: 0i64 },
+            failed: false
+        },
+        said: raw list_init::<string>(0i64),
+        tar_top: "",
+        tar_here: "",
+        tar_names: raw list_init::<StrId>(0i64),
         next_file_order: 0i64,
         input_pos: 0i64,
         input_given: NO_STR,

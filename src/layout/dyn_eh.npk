@@ -254,8 +254,9 @@ func:export_version = uint16(Session->:s, Symbol->:g) never fails {
     pass ndx;
 };
 
-// What a library is called that has no soname: like its file, wherever that is.
-func:library_name = string(Session->:s) never fails {
+// What the output is called where the loader looks: without a soname like its file, wherever
+// that is.
+pub func:loader_name = string(Session->:s) never fails {
     if (s.opts.soname.len > 0i64) { pass raw str_copy(s.opts.soname); }
     pass raw path_basename(s.opts.output);
 };
@@ -263,7 +264,7 @@ func:library_name = string(Session->:s) never fails {
 // Number the versions of the version script and give them to the symbols.
 // Returns the size of .gnu.version_d.
 func:plan_verdefs = uint64(Session->:s) never fails {
-    if (s.soname_off == 0u32) { s.soname_off = raw dynstr_add(s, raw library_name(s)); }
+    if (s.soname_off == 0u32) { s.soname_off = raw dynstr_add(s, raw loader_name(s)); }
     uint64:size = 28u64; // the library itself, version 1
     uint16:ndx = 2u16;
     for (int64:i in 0i64...s.ver_nodes.count) {
@@ -541,7 +542,7 @@ func:put_verdef = int64(uint8[]:img, int64:pos, uint16:flags, uint16:ndx, uint32
 };
 
 func:emit_verdefs = NIL(Session->:s, uint8[]:img) never fails {
-    uint32:hash = raw elf_sysv_hash(raw library_name(s));
+    uint32:hash = raw elf_sysv_hash(raw loader_name(s));
     int64:left = raw named_versions(s);
     int64:pos = raw put_verdef(img, raw made_pos(s, Made.VerDef), VER_FLG_BASE, 1u16,
                                hash, s.soname_off, 0u32, left == 0i64);

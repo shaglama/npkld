@@ -139,6 +139,23 @@ pub func:str_eq = bool(string:a, string:b) pure never fails {
     pass true;
 };
 
+// Is `name` one of these words?
+pub func:one_of = bool(string:words, string:name) pure never fails {
+    if (name.len == 0i64) { pass false; }
+    int64:i = 0i64;
+    while (i < words.len) decreases words.len - i {
+        int64:n = 0i64;
+        while ((i + n) < words.len && words.ptr[i + n] != 32u8) decreases words.len - (i + n) { n = n + 1i64; }
+        if (n == name.len) {
+            int64:same = 0i64;
+            while (same < n && words.ptr[i + same] == name.ptr[same]) decreases n - same { same = same + 1i64; }
+            if (same == n) { pass true; }
+        }
+        i = i + n + 1i64;
+    }
+    pass false;
+};
+
 pub func:str_starts = bool(string:s, string:prefix) pure never fails {
     if (prefix.len > s.len) { pass false; }
     for (int64:i in 0i64...prefix.len) {

@@ -162,7 +162,7 @@ pub func:emit_object = bool(Session->:s) never fails {
     drop copy_records(s, raw region_view(s.img_map));
     drop put_groups(s, @groups);
     drop put_marks(s, @kept);
-    drop pack_debug_sections(s);
+    drop pack_sections(s);
     drop place_relocs(s, @kept);
 
     StrTable:sym_names = raw str_table_new(s);

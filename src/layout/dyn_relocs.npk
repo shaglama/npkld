@@ -10,6 +10,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../reloc/addresses.npk".*;
 use "./made_secs.npk".*;
+use "./relative_report.npk".*;
 use "./relr.npk".*;
 use "../io/cursor.npk".*;
 use "../io/region.npk".*;
@@ -87,6 +88,7 @@ func:table_pos = int64(Session->:s, Made:which) never fails {
 
 // Write the tables. The relocations of the sections must have been applied.
 pub func:emit_dyn_relocs = NIL(Session->:s, uint8[]:img) never fails {
+    if (s.opts.tell_relative) { drop report_relative(s, img); }
     List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.len + 1i64);
     int64:plt_pos = raw table_pos(s, Made.RelaPlt);
     int64:iplt_pos = raw table_pos(s, Made.RelaIplt);

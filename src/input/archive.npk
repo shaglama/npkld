@@ -83,33 +83,37 @@ func:member_path = string(Session->:s, Archive:arc, StrId:name) never fails {
     pass raw path_join(raw str_text(s, arc.dir), text);
 };
 
+// The member that has the bytes of member `i`, once they are there: that is itself, or one of
+// another archive that a thin one names. -1 after an error, which has been recorded.
+func:member_with_bytes = int64(Session->:s, int64:i) never fails {
+    ArchiveMember:mem = s.archive_members[i];
+    Archive:arc = s.archives[mem.archive_idx];
+    if (mem.data_off >= 0i64) { pass i; }
+    Place:by = raw place_of(arc.path, mem.name, NO_STR);
+    string:path = raw member_path(s, arc, mem.name);
+    if (mem.inside > 0i64) { pass raw member_of_nested(s, path, by, mem.inside); }
+    int64:off = 0i64;
+    int64:len = 0i64;
+    if (!(raw load_file_for(s, path, by, @off, @len))) { pass 0i64 - 1i64; }
+    s.archive_members[i].data_off = off;
+    s.archive_members[i].data_len = len;
+    pass i;
+};
+
 // Take a member into the link, once.
 func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     ArchiveMember:mem = s.archive_members[mem_idx];
     if (mem.extracted) { pass true; }
     s.archive_members[mem_idx].extracted = true;
-    Archive:arc = s.archives[mem.archive_idx];
-    int64:off = mem.data_off;
-    int64:len = mem.data_len;
-    if (arc.is_thin) {
-        Place:by = raw place_of(arc.path, mem.name, NO_STR);
-        string:path = raw member_path(s, arc, mem.name);
-        if (mem.inside == 0i64) {
-            if (!(raw load_file_for(s, path, by, @off, @len))) { pass false; }
-        } else {
-            int64:inner = raw member_of_nested(s, path, by, mem.inside);
-            if (inner < 0i64) { pass false; }
-            if (s.archive_members[inner].extracted) { pass true; }
-            s.archive_members[inner].extracted = true;
-            arc.path = s.archives[s.archive_members[inner].archive_idx].path;
-            mem.name = s.archive_members[inner].name;
-            off = s.archive_members[inner].data_off;
-            len = s.archive_members[inner].data_len;
-        }
-    }
+    int64:at = raw member_with_bytes(s, mem_idx);
+    if (at < 0i64) { pass false; }
+    if (at != mem_idx && s.archive_members[at].extracted) { pass true; }
+    s.archive_members[at].extracted = true;
+    ArchiveMember:real = s.archive_members[at];
+    StrId:path = s.archives[real.archive_idx].path;
     s.next_file_order = s.next_file_order + 1i64;
-    s.input_given = arc.given;
-    FileId:fid = raw read_elf_file(s, arc.path, mem.name, off, len, s.next_file_order, false, false);
+    s.input_given = s.archives[mem.archive_idx].given;
+    FileId:fid = raw read_elf_file(s, path, real.name, real.data_off, real.data_len, s.next_file_order, false, false);
     s.input_given = NO_STR;
     if (fid.i == 0i64) { pass false; }
     if (s.files[fid.i - 1i64].kind != InputFileKind.ObjFile) { pass true; }
@@ -117,6 +121,22 @@ func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     drop trace_file(s, fid);
     drop resolve_object_symbols(s, fid);
     pass true;
+};
+
+// Whether a member has a value for a common symbol (--fortran-common). It may have nothing better
+// than another common symbol.
+func:has_value_for = bool(Session->:s, int64:member, StrId:name) never fails {
+    int64:at = raw member_with_bytes(s, member);
+    if (at < 0i64) { pass false; }
+    ArchiveMember:mem = s.archive_members[at];
+    if (!(raw has_elf_magic(s, mem.data_off, mem.data_len))) { pass false; }
+    List<StrId>:names = raw list_init::<StrId>(64i64);
+    Place:place = raw file_place(s.archives[mem.archive_idx].path, mem.name);
+    if (!(raw defined_names(s, place, mem.data_off, mem.data_len, false, @names))) { pass false; }
+    for (int64:i in 0i64...names.count) {
+        if ((raw offered_name(s, names[i])).i == name.i) { pass true; }
+    }
+    pass false;
 };
 
 // Take the members that queued references want, and whatever those want in turn.
@@ -128,6 +148,7 @@ pub func:take_wanted_members = bool(Session->:s) never fails {
         // If the index was wrong about it, a later archive may offer the name.
         StrId:name = s.symbols[sid.i - 1i64].name;
         s.strings[name.i].cand = 0i64 - 1i64;
+        if (s.symbols[sid.i - 1i64].def == DefKind.CommonDef && !(raw has_value_for(s, member, name))) { continue; }
         int64:before = s.files.count;
         if (!(raw extract_archive_member(s, member))) { pass false; }
         if (s.opts.why_file.len > 0i64 && s.files.count > before) {
@@ -419,7 +440,7 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
 // once something wants it, and not before, even with --whole-archive.
 func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fails {
     List<StrId>:names = raw list_init::<StrId>(64i64);
-    if (!(raw defined_names(s, path, off, len, @names))) { pass false; }
+    if (!(raw defined_names(s, raw file_place(path, NO_STR), off, len, true, @names))) { pass false; }
     int64:member = s.archive_members.count;
     drop list_push(@s.archive_members, ArchiveMember{
         archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, inside: 0i64,

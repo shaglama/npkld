@@ -1,0 +1,159 @@
+// --reproduce: an archive with which a link can be done again somewhere else (plan doc 05 WP-35).
+//
+// It has every file that was read, below its absolute name, and the arguments as they were. In
+// front of these stands --chroot, with which absolute names are those of the files in the archive,
+// also in linker scripts and for the usual directories. Files are added as they are read, so that
+// the archive is of use too if npkld doesn't come to an end.
+
+mod:reproduce;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/session.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/paths.npk".*;
+use "../io/tar_file.npk".*;
+use "../io/text_buf.npk".*;
+use "../resolve/intern.npk".*;
+
+// Whether a name wasn't in the archive so far.
+func:is_new = bool(Session->:s, string:name) never fails {
+    StrId:id = raw intern_str(s, name);
+    for (int64:i in 0i64...s.tar_names.count) {
+        if (s.tar_names[i].i == id.i) { pass false; }
+    }
+    drop list_push(@s.tar_names, id);
+    pass true;
+};
+
+func:add_directory = NIL(Session->:s, string:name) never fails {
+    if (name.len == 0i64 || !(raw is_new(s, name))) { pass NIL; }
+    drop tar_directory(@s.tar, string_concat(s.tar_top, name));
+    pass NIL;
+};
+
+// The name of a file or directory in the archive: its absolute one without `.` and `..`. What such
+// a path goes through has to be there as well.
+func:inner_name = string(Session->:s, string:path) never fails {
+    string:full = is (raw str_starts(path, "/")) : (raw str_copy(path)) : (raw path_in(s.tar_here, path));
+    string:name = "";
+    int64:start = 0i64;
+    for (int64:i in 0i64...(full.len + 1i64)) {
+        if (i < full.len && full.ptr[i] != 47u8) { continue; }
+        string:part = raw str_slice_safe(full, start, i);
+        start = i + 1i64;
+        if (part.len == 0i64 || raw str_eq(part, ".")) { continue; }
+        if (!(raw str_eq(part, ".."))) {
+            name = is (name.len == 0i64) : (raw str_copy(part)) : (raw path_in(name, part));
+            continue;
+        }
+        drop add_directory(s, name);
+        name = raw path_dirname(name);
+        if (raw str_eq(name, ".")) { name = ""; }
+    }
+    pass name;
+};
+
+// Add a file that has been read. Pipes and devices have nothing more to give.
+pub func:reproduce_file = NIL(Session->:s, string:path) never fails {
+    if (s.tar.file < 0i64) { pass NIL; }
+    string:from = raw rooted(s, path);
+    if (raw path_is_special(from)) { pass NIL; }
+    string:name = raw inner_name(s, path);
+    if (raw is_new(s, name)) { drop tar_copy(@s.tar, string_concat(s.tar_top, name), from); }
+    pass NIL;
+};
+
+// The directory for a file that is going to be written.
+func:make_room_for = NIL(Session->:s, string:path) never fails {
+    if (path.len == 0i64 || raw str_eq(path, "-")) { pass NIL; }
+    drop add_directory(s, raw inner_name(s, raw path_dirname(path)));
+    pass NIL;
+};
+
+// Whether there is nothing in an argument that a shell would understand: only letters, digits and
+// _ @ + , - . / % : =
+func:is_plain = bool(string:a) pure never fails {
+    for (int64:i in 0i64...a.len) {
+        uint8:c = a.ptr[i];
+        bool:is_word = (c >= 48u8 && c <= 57u8) || (c >= 64u8 && c <= 90u8) || c == 95u8 || (c >= 97u8 && c <= 122u8);
+        if (!is_word && !(c >= 43u8 && c <= 47u8) && c != 37u8 && c != 58u8 && c != 61u8) { pass false; }
+    }
+    pass a.len > 0i64;
+};
+
+// An argument on a line of its own, as a shell needs it and a response file as well.
+func:put_argument = NIL(TextBuf->:t, string:a) never fails {
+    if (raw is_plain(a)) { drop text_put(t, a); drop text_put(t, "\n"); pass NIL; }
+    drop text_byte(t, 39u8);
+    for (int64:i in 0i64...a.len) {
+        if (a.ptr[i] == 39u8) { drop text_put(t, "'\\'"); }
+        drop text_byte(t, a.ptr[i]);
+    }
+    drop text_put(t, "'\n");
+    pass NIL;
+};
+
+// The way from the directory where npkld was started to the top of the archive.
+func:way_up = string(string:here) never fails {
+    if (here.len == 0i64) { pass "."; }
+    string:way = "..";
+    for (int64:i in 0i64...here.len) {
+        if (here.ptr[i] == 47u8) { way = string_concat(way, "/.."); }
+    }
+    pass way;
+};
+
+// Make the archive, with the arguments and with the version. False after an error.
+pub func:begin_reproduction = bool(Session->:s) never fails {
+    if (s.opts.repro_file.len == 0i64 || s.again) { pass true; }
+    string:to = raw rooted(s, s.opts.repro_file);
+    if (!(raw tar_open(@s.tar, to))) {
+        discard(raw diag_simple(s, OUT_WRITE, string_concat(s.opts.repro_file, raw why_unwritten(to))));
+        pass false;
+    }
+    Result<string>:here = sys_cwd();
+    if (!here.is_error) { s.tar_here = raw str_copy(here.value); }
+    string:top = raw path_basename(s.opts.repro_file);
+    if (top.len > 4i64 && raw str_eq(raw str_slice_safe(top, top.len - 4i64, top.len), ".tar")) {
+        top = raw str_slice_safe(top, 0i64, top.len - 4i64);
+    }
+    s.tar_top = string_concat(top, "/");
+    string:inner = raw inner_name(s, s.tar_here);
+    string:way = raw way_up(inner);
+
+    TextBuf:t = raw text_new();
+    drop text_put(@t, "--chroot=");
+    drop put_argument(@t, way);
+    for (int64:i in 0i64...s.said.count) { drop put_argument(@t, s.said[i]); }
+    drop tar_text(@s.tar, string_concat(s.tar_top, "response.txt"), @t);
+
+    TextBuf:v = raw text_new();
+    drop text_put(@v, raw signature());
+    drop text_put(@v, "\n\nTo do this link again:\n\n");
+    if (inner.len > 0i64) {
+        drop text_put(@v, "    cd ");
+        drop put_argument(@v, inner);
+    }
+    drop text_put(@v, "    npkld @");
+    drop text_put(@v, raw path_in(way, "response.txt"));
+    drop text_put(@v, "\n\nAll files that it reads and writes are below this directory, also those with absolute names.\n");
+    drop tar_text(@s.tar, string_concat(s.tar_top, "version.txt"), @v);
+
+    drop add_directory(s, inner);
+    drop make_room_for(s, s.opts.output);
+    drop make_room_for(s, s.opts.map_file);
+    drop make_room_for(s, s.opts.dep_file);
+    drop make_room_for(s, s.opts.why_file);
+    drop make_room_for(s, s.opts.stats_file);
+    drop make_room_for(s, s.opts.json_diag_file);
+    pass true;
+};
+
+// Once everything has been read, also if something was wrong with it.
+pub func:end_reproduction = bool(Session->:s) never fails {
+    if (s.tar.file < 0i64 || raw tar_close(@s.tar)) { pass true; }
+    discard(raw diag_simple(s, OUT_WRITE, string_concat(s.opts.repro_file, ": some of it is missing")));
+    pass false;
+};

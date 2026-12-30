@@ -180,7 +180,7 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
         if (st.non_split.i == 0i64) {
             discard(raw diag_record(s, REL_SPLIT_STACK, "__morestack_non_split isn't defined", raw reloc_place(s, sec, ri)));
             st.mixed = false; // once is enough
-            pass false;
+            pass raw is_forgiven(s, REL_SPLIT_STACK);
         }
         uint64:stop = is (fun.size > (sec.sh_size - fun.start)) : sec.sh_size : (fun.start + fun.size);
         if (raw ask_for_more(img, (sec_off + fun.start) =>! int64, (sec_off + stop) =>! int64, s.opts.split_stack_more)) {
@@ -191,7 +191,7 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
             // The other note says that the file has functions without a check.
             discard(raw diag_record(s, REL_SPLIT_STACK, "its check of the stack has an unknown form",
                                     raw reloc_place(s, sec, ri)));
-            ok = false;
+            ok = raw is_forgiven(s, REL_SPLIT_STACK);
         }
     }
     if (last < 0i64) { pass ok; }
@@ -210,7 +210,7 @@ pub func:widen_stacks = bool(Session->:s, SplitStacks->:st, uint8[]:img, InputSe
         if (!fun.changed || fun.asks) { continue; }
         discard(raw diag_record(s, REL_SPLIT_STACK, "it has no direct call of __morestack",
                                 raw definition_place(s, sec.file, sec.id, fun.start, fun.name)));
-        ok = false;
+        ok = raw is_forgiven(s, REL_SPLIT_STACK);
     }
     pass ok;
 };

@@ -77,7 +77,7 @@ pub func:check_required_symbols = bool(Session->:s) never fails {
         SymId:sid = raw sym_find(s, s.opts.req_def_syms[i]);
         if (s.symbols[sid.i - 1i64].def != DefKind.None) { continue; }
         discard(raw diag_simple(s, SYM_REQUIRE_DEF, raw str_text(s, s.opts.req_def_syms[i])));
-        ok = false;
+        ok = raw is_forgiven(s, SYM_REQUIRE_DEF);
     }
     pass ok;
 };
@@ -118,7 +118,7 @@ pub func:define_cli_aliases = bool(Session->:s) never fails {
             string:why = is (t.def == DefKind.CommonDef) : (raw no_place_yet()) : "";
             why = string_concat(raw str_text(s, d.target), string_concat(" (named by --defsym)", why));
             discard(raw diag_record(s, SYM_UNDEFINED, why, p));
-            ok = false;
+            ok = raw is_forgiven(s, SYM_UNDEFINED);
             continue;
         }
         drop forget_definition(@g);

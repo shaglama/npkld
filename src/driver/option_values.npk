@@ -20,23 +20,6 @@ use "../io/paths.npk".*;
 #[derive(Copy)]
 pub enum:Applied = { Yes; No; Refused; };
 
-// Is `name` one of these words?
-pub func:one_of = bool(string:words, string:name) pure never fails {
-    if (name.len == 0i64) { pass false; }
-    int64:i = 0i64;
-    while (i < words.len) decreases words.len - i {
-        int64:n = 0i64;
-        while ((i + n) < words.len && words.ptr[i + n] != 32u8) decreases words.len - (i + n) { n = n + 1i64; }
-        if (n == name.len) {
-            int64:same = 0i64;
-            while (same < n && words.ptr[i + same] == name.ptr[same]) decreases n - same { same = same + 1i64; }
-            if (same == n) { pass true; }
-        }
-        i = i + n + 1i64;
-    }
-    pass false;
-};
-
 pub func:refuse = Applied(Session->:s, int64:code, string:what) never fails {
     discard(raw diag_simple(s, code, what));
     pass Applied.Refused;
@@ -222,6 +205,26 @@ pub func:apply_compression = Applied(Session->:s, string:v) never fails {
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--compress-debug-sections=", v));
     }
     pass raw refuse(s, CLI_OPTION, string_concat("--compress-debug-sections=", v));
+};
+
+// --compress-sections=PATTERN=HOW. ld.lld takes a level behind that, as in zlib:9. There are none
+// here.
+pub func:add_pack_rule = Applied(Session->:s, string:v) never fails {
+    int64:eq = v.len - 1i64;
+    while (eq > 0i64 && v.ptr[eq] != 61u8) decreases eq { eq = eq - 1i64; }
+    if (eq <= 0i64) { pass raw refuse(s, CLI_USAGE, string_concat("--compress-sections needs PATTERN=HOW: ", v)); }
+    string:how = raw str_slice_safe(v, eq + 1i64, v.len);
+    int64:colon = raw index_of(how, 58u8);
+    uint64:level = 0u64;
+    if (colon > 0i64 && raw parse_number(raw str_slice_safe(how, colon + 1i64, how.len), @level)) {
+        how = raw str_slice_safe(how, 0i64, colon);
+    }
+    Packing:packing = Packing.PackingNone;
+    if (raw str_eq(how, "zlib")) { packing = Packing.PackingZlib; }
+    else if (raw str_eq(how, "zstd")) { packing = Packing.PackingZstd; }
+    else if (!(raw str_eq(how, "none"))) { pass raw refuse(s, CLI_OPTION, string_concat("--compress-sections=", v)); }
+    drop list_push(@s.opts.pack_rules, PackRule{ pattern: raw intern_str(s, raw str_slice_safe(v, 0i64, eq)), how: packing });
+    pass Applied.Yes;
 };
 
 pub func:apply_packing = Applied(Session->:s, string:v) never fails {

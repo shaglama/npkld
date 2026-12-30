@@ -106,6 +106,7 @@ pub fixed int64:SCR_INSERT          = SCR + 19i64;
 pub fixed int64:SCR_INPUT_SECTIONS  = SCR + 20i64;
 pub fixed int64:SCR_CROSS_REF       = SCR + 21i64;
 pub fixed int64:SCR_VER_TWICE       = SCR + 22i64;
+pub fixed int64:SCR_MOVED           = SCR + 23i64;
 
 // Symbol resolution
 pub fixed int64:SYM_DUPLICATE       = SYM + 1i64;  // doc 02 section 1.2: NPKLD-SYM-001
@@ -167,7 +168,7 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
         pass DiagSeverity.Fatal;
     }
     if (code == CLI_FOREIGN_LIBRARY || code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
-        code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SYM_BACKREF ||
+        code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SCR_MOVED || code == SYM_BACKREF ||
         code == REL_CHANGED_TEXT ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK || code == LAY_NO_FEATURE ||
         code == EHF_UNSUPPORTED_AUG || code == EHF_DUP_FDE) {
@@ -224,6 +225,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_INPUT_SECTIONS)  { pass "a script among the inputs adds its sections behind all others, where -T would make it the layout"; }
     if (code == SCR_CROSS_REF)       { pass "reference between output sections that NOCROSSREFS keeps apart"; }
     if (code == SCR_VER_TWICE)       { pass "a version script has a name twice, and only one of them counts"; }
+    if (code == SCR_MOVED)           { pass "output section moves up to be aligned"; }
     if (code == SYM_DUPLICATE)       { pass "duplicate symbol definition"; }
     if (code == SYM_UNDEFINED)       { pass "undefined symbol"; }
     if (code == SYM_COPY_PROTECTED)  { pass "a program cannot take over a protected symbol of a shared library"; }

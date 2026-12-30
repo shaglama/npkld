@@ -219,6 +219,7 @@ class Box:
         return out
 
     def ar(self, name, *members, flags="rcsD"):
+        (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
         self.must(["ar", flags, name, *members])
         return name
 

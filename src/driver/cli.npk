@@ -43,6 +43,7 @@ struct:Parse = {
     int64:groups;        // begun with --start-group and not ended
     bool:in_lib;         // behind --start-lib and before --end-lib
     bool:is_data;        // -b binary
+    bool:unsaid;         // --reproduce leaves the last option out
     int64:pos;           // of the last input
     InputState:state;
     List<InputState>:saved;
@@ -61,6 +62,7 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("just-symbols f auxiliary F filter audit P depaudit default-script dT", name) ||
          raw one_of("retain-symbols-file spare-dynamic-tags ignore-unresolved-symbol Y a rsp-quoting", name) ||
          raw one_of("remap-inputs remap-inputs-file why-extract print-archive-stats undefined-glob", name) ||
+         raw one_of("compress-sections reproduce chroot", name) ||
          raw one_of("warn-backrefs-exclude", name) ||
          raw one_of("O plugin plugin-opt flto-partition fuse-ld error-limit A architecture G gpsize hash-size max-cache-size assert", name);
 };
@@ -75,8 +77,8 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
          raw one_of("no-warn-mismatch warn-common no-warn-common rosegment no-rosegment secure-plt", name) ||
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
-         raw one_of("no-fortran-common strip-discarded discard-sframe Qy", name) ||
-         raw one_of("no-use-android-relr-tags no-dependent-libraries no-debug-names no-optimize-bb-jumps", name) ||
+         raw one_of("strip-discarded discard-sframe Qy", name) ||
+         raw one_of("no-use-android-relr-tags no-debug-names no-optimize-bb-jumps", name) ||
          raw one_of("no-ctf-variables no-accept-unknown-input-arch plugin-save-temps", name) ||
          // For other kinds of files and other systems.
          raw one_of("qmagic traditional-format embedded-relocs force-exe-suffix flto", name) ||
@@ -88,10 +90,15 @@ func:is_ignored_value = bool(string:name) pure never fails {
          raw one_of("A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
-// Known to other linkers and deliberately not done here.
+// Known to other linkers and deliberately not done here. docs/OPTIONS.md says why.
 func:is_unsupported = bool(string:name) pure never fails {
     pass raw one_of("section-ordering-file symbol-ordering-file", name) ||
-         raw one_of("EB add-needed copy-dt-needed-entries gdb-index", name);
+         raw one_of("EB accept-unknown-input-arch add-needed copy-dt-needed-entries", name) ||
+         raw one_of("gdb-index debug-names ctf-variables ctf-share-types no-strip-discarded", name) ||
+         raw one_of("default-imported-symver optimize-bb-jumps fat-lto-objects", name) ||
+         raw one_of("enable-non-contiguous-regions enable-non-contiguous-regions-warnings", name) ||
+         raw one_of("c mri-script split-by-file split-by-reloc time-trace time-trace-granularity", name) ||
+         raw one_of("execute-only out-implib use-android-relr-tags", name);
 };
 
 // --- messages ----------------------------------------------------------------
@@ -148,7 +155,7 @@ func:script_arg = ScriptArg(Session->:s, Parse->:ps, string:name) never fails {
 
 // -R means either of two things: the names of a program, or a directory to search at run time.
 func:apply_run_path = Applied(Session->:s, Parse->:ps, string:name, string:v) never fails {
-    if (raw str_eq(name, "just-symbols") || (raw str_eq(name, "R") && raw path_is_file(v))) {
+    if (raw str_eq(name, "just-symbols") || (raw str_eq(name, "R") && raw path_is_file(raw rooted(s, v)))) {
         drop add_input(s, ps, InputArgKind.ArgNames, v);
         pass Applied.Yes;
     }
@@ -272,6 +279,8 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "sysroot")) { s.opts.sysroot = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "chroot")) { s.opts.root = raw str_copy(v); ps.unsaid = true; pass Applied.Yes; }
+    if (raw str_eq(name, "reproduce")) { s.opts.repro_file = raw str_copy(v); ps.unsaid = true; pass Applied.Yes; }
     if (raw str_eq(name, "Map")) { s.opts.map_file = raw str_copy(v); pass Applied.Yes; }
     if (raw str_eq(name, "sort-section")) { pass raw apply_sort_section(s, v); }
     if (raw str_eq(name, "dependency-file")) { s.opts.dep_file = raw str_copy(v); pass Applied.Yes; }
@@ -299,6 +308,7 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "compress-debug-sections")) { pass raw apply_compression(s, v); }
+    if (raw str_eq(name, "compress-sections")) { pass raw add_pack_rule(s, v); }
     if (raw str_eq(name, "icf")) {
         if (raw str_eq(v, "none")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--icf=", v));
@@ -402,7 +412,9 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw one_of("shared Bshareable", name)) { ps.shared = true; pass Applied.Yes; }
     if (raw one_of("r relocatable i Ur", name)) { ps.relocatable = true; pass Applied.Yes; }
     if (raw one_of("d dc dp", name)) { s.opts.define_common = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-define-common")) { s.opts.leave_common = true; pass Applied.Yes; }
     if (raw str_eq(name, "force-group-allocation")) { s.opts.join_groups = true; pass Applied.Yes; }
+    if (raw str_eq(name, "unique")) { s.opts.unique_orphans = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-dynamic-linker")) { s.opts.no_dynamic_linker = true; pass Applied.Yes; }
     // Programs that aren't mapped page by page are for no loader either.
     if (raw one_of("n nmagic N omagic", name)) {
@@ -434,8 +446,15 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "dynamic-list-cpp-typeinfo")) { s.opts.list_typeinfo = true; pass Applied.Yes; }
     if (raw str_eq(name, "disable-new-dtags")) { s.opts.disable_new_dtags = true; pass Applied.Yes; }
     if (raw str_eq(name, "enable-new-dtags")) { s.opts.disable_new_dtags = false; pass Applied.Yes; }
+    if (raw str_eq(name, "default-symver")) { s.opts.default_version = true; pass Applied.Yes; }
     if (raw str_eq(name, "gnu-unique")) { s.opts.gnu_unique = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-gnu-unique")) { s.opts.gnu_unique = false; pass Applied.Yes; }
+
+    // What it takes from archives and libraries.
+    if (raw str_eq(name, "fortran-common")) { s.opts.fortran_common = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-fortran-common")) { s.opts.fortran_common = false; pass Applied.Yes; }
+    if (raw str_eq(name, "dependent-libraries")) { s.opts.take_asked = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-dependent-libraries")) { s.opts.take_asked = false; pass Applied.Yes; }
 
     // What it leaves out.
     if (raw one_of("s strip-all S strip-debug", name)) {
@@ -481,6 +500,8 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-ifunc-textrel")) { s.opts.warn_ifunc_textrel = false; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-search-mismatch")) { s.opts.warn_search = false; pass Applied.Yes; }
+    if (raw str_eq(name, "noinhibit-exec")) { s.opts.keep_anyway = true; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-section-align")) { s.opts.warn_moved = true; pass Applied.Yes; }
     if (raw str_eq(name, "warn-backrefs")) { s.opts.warn_backrefs = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-warn-backrefs")) { s.opts.warn_backrefs = false; pass Applied.Yes; }
     if (raw str_eq(name, "warn-archive-duplicates")) { s.opts.warn_dup_archive = true; pass Applied.Yes; }
@@ -530,6 +551,7 @@ func:apply_optional = Applied(Session->:s, string:name, string:v) never fails {
         pass Applied.Yes;
     }
     if (raw str_eq(name, "demangle")) { pass raw apply_demangle(s, v); }
+    if (raw str_eq(name, "unique")) { drop list_push(@s.opts.unique_names, raw intern_str(s, v)); pass Applied.Yes; }
     if (raw one_of("threads color-diagnostics sort-common flto", name)) { pass Applied.Yes; }
     pass Applied.No;
 };
@@ -720,7 +742,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
     Parse:ps = Parse{
         is_static: false, pie: false, shared: false, relocatable: false, has_interp: false,
         done: false, asks_version: false, asks_format: false, asks_sysroot: false,
-        groups: 0i64, in_lib: false, is_data: false, pos: 0i64,
+        groups: 0i64, in_lib: false, is_data: false, unsaid: false, pos: 0i64,
         state: InputState{ as_needed: false, whole_archive: false, bstatic: false },
         saved: raw list_init::<InputState>(4i64)
     };
@@ -729,6 +751,7 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
         string:a = string_from_bytes(args[i].ptr, args[i].len);
         bool:has_next = (i + 1i64) < args.count;
         i = i + 1i64;
+        drop list_push(@s.said, raw str_copy(a));
         if (a.len == 0i64) { continue; }
         if (a.ptr[0i64] != 45u8 || a.len == 1i64) {
             drop add_input(s, @ps, InputArgKind.ArgPath, a);
@@ -741,8 +764,11 @@ pub func:parse_cli = bool(Session->:s, List<string>->:argv) never fails {
             s.cli_failed = true;
             pass false;
         }
-        if (used) { i = i + 1i64; }
+        if (used) { i = i + 1i64; drop list_push(@s.said, raw str_copy(next)); }
+        if (ps.unsaid) { drop list_truncate(@s.said, s.said.count - (is (used) : 2i64 : 1i64)); }
+        ps.unsaid = false;
     }
+    s.opts.asked_like = raw new_input(s, @ps, InputArgKind.ArgLib, NO_STR);
     if (!ps.done) { drop print_answers(s, @ps); }
     s.cli_done = ps.done;
     if (ps.done) { pass true; }

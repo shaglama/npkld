@@ -111,7 +111,8 @@ pub func:wanted_member = int64(Session->:s, SymId:sid) never fails {
     Symbol->:g = @s.symbols[sid.i - 1i64];
     int64:member = s.strings[g.name.i].cand;
     if (raw should_extract_archive(g.refs, g.def, member >= 0i64)) { pass member; }
-    pass 0i64 - 1i64;
+    // A common symbol has a definition, but takes the one of a member that has a value for it.
+    pass is (s.opts.fortran_common && g.def == DefKind.CommonDef) : member : 0i64 - 1i64;
 };
 
 // Queue what the references of a file want from archives. The queue is taken
@@ -370,11 +371,19 @@ pub func:resolve_object_symbols = NIL(Session->:s, FileId:fid) never fails {
 
 // Give every common symbol that is left a section of its own, which goes behind
 // all others. To everything that follows it's then an object like any other.
+// With --no-define-common those of a library stay undefined, so that whoever uses it has them.
 pub func:allocate_commons = NIL(Session->:s) never fails {
     StrId:small = raw intern_str(s, "COMMON");
     StrId:large = raw intern_str(s, "LARGE_COMMON");
     for (int64:i in 0i64...s.symbols.len) {
         if (s.symbols[i].def != DefKind.CommonDef) { continue; }
+        if (s.opts.leave_common) {
+            Symbol->:left = @s.symbols[i];
+            drop forget_definition(left);
+            left.def_type = STT_OBJECT;
+            left.refs = raw ref_add(left.refs, REF_STRONG_OBJ);
+            continue;
+        }
         Symbol:g = s.symbols[i];
         bool:is_large = g.def_shndx == SEC_LARGE_COMMON;
         InputSec:sec = raw no_input_sec();

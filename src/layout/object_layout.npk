@@ -105,7 +105,7 @@ func:takes = bool(Home->:h, StrId:name, uint64:kind) never fails {
 func:settle_section = NIL(Session->:s, Homes->:h, int64:i, int64:about) never fails {
     InputSec:sec = s.input_secs[i];
     drop list_push(@h.settled, i);
-    if (raw stands_alone(s, @sec)) { h.places[i] = raw add_orphan(s, sec.name); pass NIL; }
+    if (raw stands_alone(s, @sec) || raw is_unique(s, @sec)) { h.places[i] = raw add_orphan(s, sec.name); pass NIL; }
     StrId:name = is (raw is_common(@sec)) : (raw home_of_commons(s, sec.sh_flags)) : sec.name;
     uint64:kind = sec.sh_flags & KIND;
     while (h.describing.count <= about) decreases about - h.describing.count { drop list_push(@h.describing, NONE); }

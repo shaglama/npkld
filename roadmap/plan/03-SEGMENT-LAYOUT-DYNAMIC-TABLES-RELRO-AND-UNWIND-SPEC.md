@@ -272,7 +272,7 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 
 ## 8. Compressed debug sections (`src/emit/pack_debug.npk`)
 
-`--compress-debug-sections` packs the sections of the output whose names begin with `.debug_` and that aren't loaded, each for itself. By then they are complete, with their relocations applied.
+`--compress-debug-sections` packs the sections of the output whose names begin with `.debug_` and that aren't loaded, each for itself. By then they are complete, with their relocations applied. `--compress-sections=PATTERN=HOW` does it for any others that aren't loaded, and says for all of them how; the last pattern that fits counts.
 
 - A packed section has the flag `SHF_COMPRESSED` and begins with an `Elf64_Chdr`: the method (1 for zlib, 2 for Zstandard), four bytes of zero, then the size and the alignment of what's inside. The section's own alignment is 8, for the sake of these numbers. `ld.lld` gives it 1.
 - One that doesn't get shorter, its header counted, stays as it is.

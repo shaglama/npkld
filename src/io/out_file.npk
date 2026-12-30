@@ -29,7 +29,7 @@ func:write_to = bool(Session->:s, int64:code, string:shown, uint8->:path, oflags
                      uint8[]:bytes, int64:mode) never fails {
     int32:flags = (how | O_CLOEXEC) => int32;
     Result<int64>:opened = sys(raw SYS_OPENAT(), raw AT_FDCWD(), path, flags, mode);
-    if (opened.is_error) { pass raw fail_write(s, code, shown, raw why_unwritten(shown)); }
+    if (opened.is_error) { pass raw fail_write(s, code, shown, raw why_unwritten(raw rooted(s, shown))); }
     fd:file = (opened.value =>! int32) =>! fd;
     int64:written = raw bytes_write_fd(bytes, file => int64);
     Result<NIL>:closed = close(file);
@@ -46,21 +46,22 @@ func:write_to = bool(Session->:s, int64:code, string:shown, uint8->:path, oflags
 // which has been recorded: `code`, or OUT_RENAME when the finished file couldn't
 // be put in its place.
 pub func:write_out_file = bool(Session->:s, int64:code, string:path, uint8[]:bytes, int64:mode) never fails {
-    Result<cstring>:final = to_cstring(path);
+    string:place = raw rooted(s, path);
+    Result<cstring>:final = to_cstring(place);
     if (final.is_error) { pass raw fail_write(s, code, path, ""); }
     uint8->:to = final.value.ptr =>! uint8->;
-    if (raw path_is_special(path)) { pass raw write_to(s, code, path, to, O_WRONLY, bytes, mode); }
+    if (raw path_is_special(place)) { pass raw write_to(s, code, path, to, O_WRONLY, bytes, mode); }
 
     int64:me = 0i64;
     Result<int64>:rpid = sys(raw SYS_GETPID());
     if (!rpid.is_error) { me = rpid.value; }
-    Result<cstring>:beside = to_cstring(string_concat(path, string_concat(".npkld.tmp.", int_to_string(me))));
+    Result<cstring>:beside = to_cstring(string_concat(place, string_concat(".npkld.tmp.", int_to_string(me))));
     if (beside.is_error) { pass raw fail_write(s, code, path, ""); }
     uint8->:tmp = beside.value.ptr =>! uint8->;
     if (raw write_to(s, code, path, tmp, (O_WRONLY | O_CREAT) | O_TRUNC, bytes, mode)) {
         Result<int64>:renamed = sys(raw NR_RENAME(), tmp, to);
         if (!renamed.is_error) { pass true; }
-        discard(raw fail_write(s, OUT_RENAME, path, raw why_unwritten(path)));
+        discard(raw fail_write(s, OUT_RENAME, path, raw why_unwritten(place)));
     }
     Result<int64>:gone = sys(raw NR_UNLINK(), tmp);
     if (gone.is_error) { }

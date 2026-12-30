@@ -224,14 +224,13 @@ def options_in_code():
         elif 'if (raw str_eq(v, "none")) { pass Applied.Yes;' in action: # refused with any other value
             silent |= words(condition, "name")
             refused |= words(condition, "name")
-    keywords = words(bodies["apply_z"], "a") | words(bodies["apply_z"], "key")
-    known |= {f"-z {word}" for word in keywords}
+    closed = words(bodies["is_unsupported_z"], "a")
+    known |= {f"-z {word}" for word in words(bodies["apply_z"], "a") | words(bodies["apply_z"], "key") | closed}
+    refused |= {f"-z {word}" for word in closed}
     for condition, action in BRANCH.findall(bodies["apply_z"]):
         found = {f"-z {word}" for word in words(condition, "a")}
         if action.strip() == "pass Applied.Yes;":
             silent |= found
-        elif "CLI_UNSUPPORTED_OPT" in action:
-            refused |= found
     return known - {"z"}, silent, refused, words(source, "v")
 
 
@@ -284,13 +283,14 @@ VALUES = {
     "demangle": "gnu-v3", "sort-section": "name", "a": "default", "rsp-quoting": "posix",
     "remap-inputs": "nothing.o=other.o", "remap-inputs-file": "files.list", "why-extract": "why.txt",
     "print-archive-stats": "stats.txt", "undefined-glob": "wor?", "N": "3",
+    "compress-sections": ".comm*=zlib", "reproduce": "case.tar", "-z isa-level-report": "all",
     "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),
             "end-group": ("--start-group", None), ")": ("-(", None),
             "start-lib": (None, "--end-lib"), "end-lib": ("--start-lib", None),
-            **{name: ("-shared", None) for name in ("F", "filter", "f", "auxiliary")}}
+            **{name: ("-shared", None) for name in ("F", "filter", "f", "auxiliary", "no-define-common")}}
 # With these, a shared library is an error.
 ONLY_STATIC = {"r", "i", "relocatable", "Ur"}
 
@@ -446,7 +446,7 @@ def check_messages(links, codes):
 
 # A statement with each word that is refused, and whether it stands in a section.
 UNSUPPORTED = {
-    "INHIBIT_COMMON_ALLOCATION": "INHIBIT_COMMON_ALLOCATION", "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
+    "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
 }
 
 

@@ -197,6 +197,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/driver/z_keywords.npk` | the keywords of `-z` |
 | `src/driver/search_paths.npk` | where libraries and scripts are looked for, and which files take the place of others |
 | `src/driver/trace.npk` | `-y`, which tells where a symbol is defined and used |
+| `src/driver/reproduce.npk` | `--reproduce`, which packs all that is needed to do a link again |
 
 ### `input`: reading
 
@@ -208,6 +209,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/unpack.npk` | compressed sections |
 | `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/names_file.npk` | the names of another program, for `--just-symbols` |
+| `src/input/asked_libs.npk` | the libraries that objects ask for themselves |
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
@@ -265,6 +267,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/layout/gnu_hash.npk` | the order of `.dynsym`, `.gnu.hash`, `.hash` |
 | `src/layout/dyn_relocs.npk` | `.rela.dyn`, `.rela.plt`, `.rela.iplt` |
 | `src/layout/relr.npk` | `.relr.dyn`, the packed form |
+| `src/layout/relative_report.npk` | `-z report-relative-reloc` |
 | `src/layout/eh_frame_hdr.npk` | `.eh_frame` and its search table |
 | `src/layout/property_note.npk` | `.note.gnu.property` |
 | `src/layout/package_note.npk` | `.note.package`, and npkld's name in `.comment` |
@@ -290,7 +293,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/object_out.npk` | the file for `-r` |
 | `src/emit/object_syms.npk` | its symbol table |
 | `src/emit/kept_relocs.npk` | the relocations in it, and those that `--emit-relocs` keeps in an image |
-| `src/emit/pack_debug.npk` | `--compress-debug-sections` |
+| `src/emit/pack_debug.npk` | `--compress-debug-sections`, `--compress-sections` |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |
 | `src/emit/cross_table.npk` | `--cref` |
@@ -305,6 +308,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/region.npk` | memory: regions, copying, comparing, loading and storing numbers |
 | `src/io/cursor.npk` | reading inputs with checks |
 | `src/io/out_file.npk` | writing files |
+| `src/io/tar_file.npk` | writing archives for `tar` |
 | `src/io/paths.npk` | names of files, and why one can't be read or written |
 | `src/io/diag_json.npk` | messages, as text and as JSON |
 | `src/io/text_buf.npk` | putting text together |

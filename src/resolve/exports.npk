@@ -114,7 +114,8 @@ func:excluded_archives = List<bool>(Session->:s) never fails {
     pass move(out);
 };
 
-// The version a symbol of this output gets: a node of the version script, or -1.
+// The version a symbol of this output gets: a node of the version script or of --default-symver,
+// or -1.
 func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symbol:g, bool->:hide) never fails {
     int64:none = 0i64 - 1i64;
     if (g.version.i > 0i64) {
@@ -131,11 +132,12 @@ func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symb
         }
         pass none;
     }
-    if (s.ver_rules.count == 0i64) { pass none; }
+    if (s.ver_rules.count == 0i64) { pass s.default_node; }
     int64:rule = raw version_rule(s, exact, name);
-    if (rule < 0i64) { pass none; }
+    if (rule < 0i64) { pass s.default_node; }
     if (s.ver_rules[rule].is_local) { (<-hide) = true; pass none; }
-    pass s.ver_rules[rule].node_idx;
+    int64:node = s.ver_rules[rule].node_idx;
+    pass is (s.ver_nodes[node].name.i > 0i64) : node : s.default_node;
 };
 
 // --no-undefined-version: what a version script names, and not only by a pattern, has to

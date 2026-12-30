@@ -18,6 +18,11 @@ use "../resolve/symtab.npk".*;
 use "../input/reloc_view.npk".*;
 use "../io/diag_json.npk".*;
 
+// Whether undefined symbols only give warnings.
+pub func:excuses_undefined = bool(Session->:s) never fails {
+    pass s.opts.warn_undefined || raw is_forgiven(s, SYM_UNDEFINED);
+};
+
 // How many further places a message names.
 fixed int64:MAX_PLACES = 3i64;
 
@@ -91,7 +96,7 @@ pub func:report_undefined = NIL(Session->:s) never fails {
 // a library leaves undefined is up to the program that uses it.
 pub func:forgive_undefined = NIL(Session->:s) never fails {
     if (s.opts.mode == LinkMode.SharedDso) { pass NIL; }
-    bool:all = s.opts.warn_undefined || !(raw reports_undefined(s, s.opts.undefined));
+    bool:all = (raw excuses_undefined(s)) || !(raw reports_undefined(s, s.opts.undefined));
     if (!all && s.opts.excused.count == 0i64) { pass NIL; }
     for (int64:i in 0i64...s.symbols.len) {
         Symbol->:g = @s.symbols[i];

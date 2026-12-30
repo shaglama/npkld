@@ -18,13 +18,9 @@ pub func:package_note_size = uint64(Session->:s) never fails {
     pass 16u64 + (raw align_up((n + 1i64) =>! uint64, 4u64));
 };
 
-func:signature = string() never fails {
-    pass string_concat("npkld ", LINKER_VERSION);
-};
-
-// With the zero at the end.
+// With the zero at the end. A script says itself where it's to stand, with LINKER_VERSION.
 pub func:signature_size = uint64(Session->:s) never fails {
-    pass is (s.opts.sign) : (((raw signature()).len + 1i64) =>! uint64) : 0u64;
+    pass is (s.opts.sign && !(raw has_own_layout(s))) : (((raw signature()).len + 1i64) =>! uint64) : 0u64;
 };
 
 pub func:emit_signature = NIL(Session->:s, uint8[]:img) never fails {

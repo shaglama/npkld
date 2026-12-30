@@ -383,7 +383,7 @@ pub func:emit_output = bool(Session->:s) never fails {
         List<SecHeader>:headers = raw list_init::<SecHeader>(s.out_secs.count + 4i64);
         int64:sections = 0i64;
         if (!s.opts.no_sec_headers) {
-            drop pack_debug_sections(s);
+            drop pack_sections(s);
             sections = raw append_tables(s, @headers);
         }
         uint8[]:img = raw region_view(s.img_map);

@@ -1,0 +1,152 @@
+// Writing archives for tar (POSIX.1, the format "ustar"): file behind file, each with a header of
+// 512 bytes in front of it. Whatever is written at once counts, so that an archive is of use even
+// if the program that writes it doesn't get to its end.
+
+mod:tar_file;
+
+use "../../.nitpick/lib/nsys.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "./region.npk".*;
+use "./text_buf.npk".*;
+
+fixed int64:BLOCK = 512i64;
+fixed int64:NAME_MOST = 100i64;
+fixed int64:DIR_MOST = 155i64;     // what stands in front of the last part of a longer name
+fixed int64:SIZE_LIMIT = 8589934592i64; // the size of a file has 11 octal digits
+
+// The kinds of entries: a file, a directory, and a longer name for the next entry.
+fixed uint8:A_FILE = 48u8;
+fixed uint8:A_DIRECTORY = 53u8;
+fixed uint8:A_NAME = 120u8;
+
+// Begin a new archive at `path`. False if it can't be made.
+pub func:tar_open = bool(TarFile->:t, string:path) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass false; }
+    uint8->:at = name.value.ptr =>! uint8->;
+    int32:flags = ((O_WRONLY | O_CREAT) | (O_TRUNC | O_CLOEXEC)) => int32;
+    Result<int64>:opened = sys(raw SYS_OPENAT(), raw AT_FDCWD(), at, flags, 438i64); // rw-rw-rw-
+    if (opened.is_error) { pass false; }
+    t.file = opened.value;
+    t.mem = raw region_reserve((raw address_room()) / 4i64);
+    pass true;
+};
+
+func:put = NIL(TarFile->:t, uint8[]:b) never fails {
+    if ((raw bytes_write_fd(b, t.file)) < b.len) { t.failed = true; }
+    pass NIL;
+};
+
+// Contents fill whole blocks.
+func:put_contents = NIL(TarFile->:t, uint8[]:b) never fails {
+    drop put(t, b);
+    uint8[512]:zeros = [];
+    int64:over = b.len % BLOCK;
+    if (over > 0i64) { drop put(t, zeros[0i64...BLOCK - over]); }
+    pass NIL;
+};
+
+func:put_octal = NIL(uint8[]:b, int64:at, int64:digits, uint64:v) never fails {
+    uint64:rest = v;
+    for (int64:i in 0i64...digits) {
+        b[at + (digits - 1i64 - i)] = 48u8 + ((rest % 8u64) =>! uint8);
+        rest = rest / 8u64;
+    }
+    pass NIL;
+};
+
+func:put_header = NIL(TarFile->:t, string:dir, string:name, uint8:kind, int64:size) never fails {
+    uint8[512]:h = [];
+    drop bytes_put_string(h[0i64...BLOCK], 0i64, name);
+    drop put_octal(h[0i64...BLOCK], 100i64, 7i64, is (kind == A_DIRECTORY) : 493u64 : 420u64); // rwxr-xr-x, rw-r--r--
+    drop put_octal(h[0i64...BLOCK], 108i64, 7i64, 0u64);  // nobody's,
+    drop put_octal(h[0i64...BLOCK], 116i64, 7i64, 0u64);
+    drop put_octal(h[0i64...BLOCK], 124i64, 11i64, size =>! uint64);
+    drop put_octal(h[0i64...BLOCK], 136i64, 11i64, 0u64); // and from no time
+    drop bytes_put_string(h[0i64...BLOCK], 148i64, "        ");
+    h[156i64] = kind;
+    drop bytes_put_string(h[0i64...BLOCK], 257i64, "ustar");
+    drop bytes_put_string(h[0i64...BLOCK], 263i64, "00");
+    drop bytes_put_string(h[0i64...BLOCK], 345i64, dir);
+    uint64:sum = 0u64; // of all bytes, with blanks in the place of the sum
+    for (int64:i in 0i64...BLOCK) { sum = sum + (h[i] => uint64); }
+    drop put_octal(h[0i64...BLOCK], 148i64, 6i64, sum);
+    h[154i64] = 0u8;
+    drop put(t, h[0i64...BLOCK]);
+    pass NIL;
+};
+
+// The '/' at which a name of more than 100 bytes becomes two that fit, or -1.
+func:cut_of = int64(string:name) never fails {
+    int64:i = is ((name.len - 1i64) < DIR_MOST) : (name.len - 1i64) : DIR_MOST;
+    while (i > 0i64 && (name.len - i) <= (NAME_MOST + 1i64)) decreases i {
+        if (name.ptr[i] == 47u8 && (i + 1i64) < name.len) { pass i; }
+        i = i - 1i64;
+    }
+    pass 0i64 - 1i64;
+};
+
+// A line that says what the next entry is called. It begins with its own length.
+func:put_long_name = NIL(TarFile->:t, string:name) never fails {
+    string:rest = string_concat(" path=", string_concat(name, "\n"));
+    int64:n = rest.len + 1i64;
+    while ((rest.len + (int_to_string(n)).len) != n) unbounded { n = rest.len + (int_to_string(n)).len; }
+    string:line = string_concat(int_to_string(n), rest);
+    int64:at = raw region_room(@t.mem, n);
+    if (at < 0i64) { t.failed = true; pass NIL; }
+    uint8[]:mem = raw region_view(t.mem);
+    drop bytes_put_string(mem, at, line);
+    drop put_header(t, "", "long-name", A_NAME, n);
+    drop put_contents(t, mem[at...at + n]);
+    pass NIL;
+};
+
+func:put_entry = NIL(TarFile->:t, string:name, uint8:kind, int64:size) never fails {
+    if (name.len <= NAME_MOST) { drop put_header(t, "", name, kind, size); pass NIL; }
+    int64:cut = raw cut_of(name);
+    if (cut > 0i64) {
+        drop put_header(t, raw str_slice_safe(name, 0i64, cut), raw str_slice_safe(name, cut + 1i64, name.len), kind, size);
+        pass NIL;
+    }
+    drop put_long_name(t, name);
+    drop put_header(t, "", raw str_slice_safe(name, 0i64, NAME_MOST), kind, size);
+    pass NIL;
+};
+
+pub func:tar_text = NIL(TarFile->:t, string:name, TextBuf->:text) never fails {
+    uint8[]:b = raw text_view(text);
+    drop put_entry(t, name, A_FILE, b.len);
+    drop put_contents(t, b);
+    pass NIL;
+};
+
+pub func:tar_directory = NIL(TarFile->:t, string:name) never fails {
+    drop put_entry(t, string_concat(name, "/"), A_DIRECTORY, 0i64);
+    pass NIL;
+};
+
+// Add the file at `path`, which the archive calls `name`.
+pub func:tar_copy = NIL(TarFile->:t, string:name, string:path) never fails {
+    Result<cstring>:from = to_cstring(path);
+    if (from.is_error) { pass NIL; }
+    Result<fd>:file = open(from.value, ((O_RDONLY | O_CLOEXEC) => int32) => int64, 0i64);
+    if (file.is_error) { t.failed = true; pass NIL; }
+    int64:n = 0i64;
+    int64:at = raw region_load_fd(@t.mem, file.value => int64, @n);
+    Result<NIL>:closed = close(file.value);
+    if (closed.is_error || at < 0i64 || n >= SIZE_LIMIT) { t.failed = true; pass NIL; }
+    uint8[]:files = raw region_view(t.mem);
+    drop put_entry(t, name, A_FILE, n);
+    drop put_contents(t, files[at...at + n]);
+    pass NIL;
+};
+
+// Finish the archive. False if some of it is missing.
+pub func:tar_close = bool(TarFile->:t) never fails {
+    uint8[1024]:zeros = [];
+    drop put(t, zeros[0i64...1024i64]);
+    Result<NIL>:closed = close((t.file =>! int32) =>! fd);
+    t.file = 0i64 - 1i64;
+    pass !t.failed && !closed.is_error;
+};

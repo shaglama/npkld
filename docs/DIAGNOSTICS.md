@@ -82,11 +82,11 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-002` | Fatal | unknown option | There is no such option. [OPTIONS.md](OPTIONS.md) lists those that there are. |
 | `NPKLD-CLI-003` | Fatal | unsupported option | npkld knows the option but [doesn't do what it asks for](OPTIONS.md#refused). |
 | `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. With the line of a script, it's a file that [only a pattern names](LINKER-SCRIPTS.md#files-that-a-script-names). If you mean a member of an archive, write `archive.a:member.o`, or `*member.o`. |
-| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
+| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l`, or an object by itself (`#pragma comment(lib, ...)`), asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
-| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections. |
+| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` or `--no-define-common` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections, or `--compress-sections` with one that is loaded. |
 | `NPKLD-CLI-008` | Warning | library is for another kind of processor, so the search goes on | `-l` has found a library for another processor, or for programs of 32 bits, and takes the next one of this name. If there is none, you have only the wrong one. `--no-warn-search-mismatch` turns this off. |
-| `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
+| `NPKLD-OUT-001` | Fatal | failed to write output file | The output, a report, the dependency file or the archive of `--reproduce` can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
 
@@ -144,6 +144,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
 | `NPKLD-SCR-021` | Error | reference between output sections that NOCROSSREFS keeps apart | Also for `NOCROSSREFS_TO`, and for `NOCROSSREFS` in an [`OVERLAY`](LINKER-SCRIPTS.md#overlays). Such sections may never be in memory together. Move what both need to a section that always is. |
 | `NPKLD-SCR-022` | Warning | a version script has a name twice, and only one of them counts | It's the one in the first version, and the one behind `global:` if both are in the same one. See [which line counts](OPTIONS.md#version-scripts). |
+| `NPKLD-SCR-023` | Warning | output section moves up to be aligned | Only with `--warn-section-align`. What's in the section has to be aligned, and `.` isn't in front of it, so there is a gap. |
 
 ### Symbols
 

@@ -25,6 +25,20 @@ func:apply_report = Applied(Session->:s, string:key, string:v) never fails {
     pass Applied.Yes;
 };
 
+// Which reports there are about the instruction sets of the objects.
+func:apply_isa_report = Applied(Session->:s, string:v) never fails {
+    if (!(raw one_of("none all needed used", v))) { pass raw refuse(s, CLI_OPTION, string_concat("-z isa-level-report=", v)); }
+    s.opts.tell_isa_needed = raw one_of("all needed", v);
+    s.opts.tell_isa_used = raw one_of("all used", v);
+    pass Applied.Yes;
+};
+
+// Known to other linkers and deliberately not done here.
+func:is_unsupported_z = bool(string:a) pure never fails {
+    pass raw one_of("rel noreloc-overflow nognustack extern-protected-data", a) ||
+         raw one_of("retpolineplt rodynamic ifunc-noplt wxneeded", a);
+};
+
 func:isa_bit = uint32(string:a) pure never fails {
     if (raw str_eq(a, "x86-64-v2")) { pass X86_ISA_1_V2; }
     if (raw str_eq(a, "x86-64-v3")) { pass X86_ISA_1_V3; }
@@ -132,16 +146,24 @@ pub func:apply_z = Applied(Session->:s, string:a) never fails {
     // .rela.dyn is always sorted, and .lrodata always behind .bss. Addends always stand in the
     // relocations.
     if (raw one_of("combreloc nocombreloc lrodata-after-bss rela", a)) { pass Applied.Yes; }
-    // Newer features of GNU ld that aren't here, turned off.
-    if (raw one_of("noindirect-extern-access noextern-protected-data", a)) { pass Applied.Yes; }
+    if (raw str_eq(a, "indirect-extern-access")) { // the others can't have copies then
+        s.opts.indirect = IndirectAccess.IndirectAlways;
+        s.opts.z_nocopyreloc = true;
+        pass Applied.Yes;
+    }
+    if (raw str_eq(a, "noindirect-extern-access")) { s.opts.indirect = IndirectAccess.IndirectNever; pass Applied.Yes; }
+    if (raw str_eq(a, "report-relative-reloc")) { s.opts.tell_relative = true; pass Applied.Yes; }
+    if (raw str_eq(a, "noextern-protected-data")) { pass Applied.Yes; } // the other way is refused
     if (raw str_eq(a, "keep-text-section-prefix")) { s.opts.text_prefixes = true; pass Applied.Yes; }
     if (raw str_eq(a, "nokeep-text-section-prefix")) { s.opts.text_prefixes = false; pass Applied.Yes; }
+    if (raw is_unsupported_z(a)) { pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("-z ", a)); }
     int64:eq = raw index_of(a, 61u8);
     if (eq < 0i64) { pass raw refuse(s, CLI_OPTION, string_concat("-z ", a)); }
     string:key = raw str_slice_safe(a, 0i64, eq);
     if (raw one_of("cet-report lam-report lam-u48-report lam-u57-report", key)) {
         pass raw apply_report(s, key, raw str_slice_safe(a, eq + 1i64, a.len));
     }
+    if (raw str_eq(key, "isa-level-report")) { pass raw apply_isa_report(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
     if (raw str_eq(key, "start-stop-visibility")) { pass raw apply_start_stop(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
     if (raw str_eq(key, "call-nop")) { pass raw apply_call_nop(s, raw str_slice_safe(a, eq + 1i64, a.len)); }
     uint64:n = 0u64;

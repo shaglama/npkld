@@ -4,7 +4,7 @@ import struct
 import subprocess
 
 from harness import (LINKERS, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
-                     SHF_WRITE, SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in)
+                     SHF_WRITE, SHN_ABS, SHN_COMMON, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in)
 
 SHT_PROGBITS, SHT_NOTE, SHT_NOBITS = 1, 7, 8
 DT_TEXTREL = 22
@@ -1298,14 +1298,33 @@ def wrong_syntax_is_refused_with_its_line(t):
         t.refused(r, code, also)
 
 
+@case(differs={"lld": "knows no such command"})
+def common_symbols_of_objects_get_their_place(t):
+    """FORCE_COMMON_ALLOCATION: with -r, common symbols go into .bss, as with -d."""
+    a = t.obj("a.c", "int shared;", "-fcommon")
+    for args, there in ([], False), ([script(t, "FORCE_COMMON_ALLOCATION")], True), (["s.ld"], True), (["-d"], True):
+        elf = t.elf(t.ld("o.o", "-r", a, *args))
+        expect((elf.home("shared") == ".bss", elf.sym("shared")["shndx"] == SHN_COMMON), (there, not there), f"with {args}")
+
+
+@case(differs={"lld": "knows no such command"})
+def the_name_of_the_linker_in_a_section(t):
+    """LINKER_VERSION puts the linker's name where it stands, if --enable-linker-version is given."""
+    a = t.obj("a.s", RET + '.data\n .byte 1\n')
+    place = script(t, "SECTIONS { . = 0x401000; .text : { *(.text) } . = 0x402000; .data : { *(.data) LINKER_VERSION; BYTE(7) } }")
+    expect(t.elf(t.ld("p", a, place)).content(".data"), b"\1\7", "without the option")
+    data = t.elf(t.ld("p", a, "--enable-linker-version", place)).content(".data")
+    who = b"npkld " if t.npkld else b"GNU ld "
+    expect((data[:1 + len(who)], data[-2:], data.count(b"\0")), (b"\1" + who, b"\0\7", 1), "with it")
+
+
 @case
 def unsupported_commands_are_named(t):
     """The parts of the language that npkld doesn't have are refused, not ignored."""
     a = t.obj("a.s", RET)
     if not t.npkld:
         return
-    for text, what in (("INHIBIT_COMMON_ALLOCATION", "INHIBIT_COMMON_ALLOCATION"),
-                       ("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
+    for text, what in (("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
                        ("SECTIONS { .text : SPECIAL { *(.text) } }", "SPECIAL")):
         t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", what)
     for text in "OUTPUT_FORMAT(elf32-i386)", "TARGET(elf32-i386)":

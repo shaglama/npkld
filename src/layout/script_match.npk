@@ -226,7 +226,7 @@ func:first_violated = int64(Session->:s) never fails {
 pub func:is_orphan = bool(Session->:s, int64:si) never fails {
     int64:home = s.script.homes[si];
     if (home == HOME_DISCARD) { pass false; }
-    if (home != HOME_NONE && !(raw stands_alone(s, @s.input_secs[si]))) { pass false; }
+    if (home != HOME_NONE && !(raw stands_alone(s, @s.input_secs[si])) && !(raw is_set_apart(s, @s.input_secs[si]))) { pass false; }
     if (s.input_secs[si].body == SecBody.Records) { pass s.input_secs[si].live && !s.input_secs[si].discarded; }
     pass raw goes_out(s, @s.input_secs[si]);
 };
@@ -258,7 +258,7 @@ pub func:match_inputs = NIL(Session->:s) never fails {
         if (o.thrown_out) {
             s.input_secs[i].discarded = true;
             s.script.homes[i] = HOME_DISCARD;
-        } else if (o.unloaded && !(raw stands_alone(s, @s.input_secs[i]))) {
+        } else if (o.unloaded && !(raw is_orphan(s, i))) {
             s.input_secs[i].sh_flags = s.input_secs[i].sh_flags & (~SHF_ALLOC);
         }
     }

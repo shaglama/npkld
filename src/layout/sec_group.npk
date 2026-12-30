@@ -10,6 +10,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../resolve/str_merge.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/sort.npk".*;
@@ -112,6 +113,37 @@ func:standard_name = StrId(Session->:s, InputSec->:sec) never fails {
     if (family.len == 0i64) { pass sec.name; }
     if (s.opts.text_prefixes && raw str_eq(family, ".text")) { family = raw code_section(raw str_text(s, sec.name)); }
     pass raw intern_str(s, family);
+};
+
+// Names that GNU ld's own scripts have a place for. That for objects knows no families.
+func:is_usual_name = bool(Session->:s, string:name) never fails {
+    if (raw str_starts(name, ".debug_") || raw str_starts(name, ".stab") || raw str_starts(name, ".gnu.linkonce.")) { pass true; }
+    if (raw one_of(".interp .init .fini .eh_frame .gcc_except_table .jcr .data1 .rodata1 .comment", name)) { pass true; }
+    if (s.opts.mode != LinkMode.Relocatable) {
+        if ((raw family_of(name)).len > 0i64) { pass true; }
+        pass raw one_of(".ctors .dtors .note.ABI-tag .note.build-id .note.package .note.dlopen .note.GNU-stack", name);
+    }
+    pass raw one_of(".text .rodata .data .bss .tdata .tbss .lrodata .ldata .lbss", name);
+};
+
+// Whether --unique=PATTERN names a section. Then it's one of the output by itself, even if a
+// script has a place for it.
+pub func:is_set_apart = bool(Session->:s, InputSec->:sec) never fails {
+    if (s.opts.unique_names.count == 0i64 || sec.file.i <= 0i64) { pass false; }
+    if (sec.body == SecBody.Records || raw is_common(sec)) { pass false; }
+    for (int64:i in 0i64...s.opts.unique_names.count) {
+        if (raw glob_match(raw str_text(s, s.opts.unique_names[i]), raw str_text(s, sec.name))) { pass true; }
+    }
+    pass false;
+};
+
+// The same for a section that no script has a place for: --unique keeps all of these apart that
+// aren't usual.
+pub func:is_unique = bool(Session->:s, InputSec->:sec) never fails {
+    if (raw is_set_apart(s, sec)) { pass true; }
+    if (!s.opts.unique_orphans || sec.file.i <= 0i64 || raw is_common(sec)) { pass false; }
+    bool:is_scripted = s.script.has_sections && s.script.given;
+    pass is_scripted || !(raw is_usual_name(s, raw str_text(s, sec.name)));
 };
 
 // The place of a constructor section: by its number, and those without one
@@ -220,14 +252,16 @@ func:enter_name = NIL(Session->:s, OutSecId:id) never fails {
     pass NIL;
 };
 
-// The output section for a name and flags. Loaded and other sections can't
-// share one, and neither can thread-local and other ones, or large and other data.
+// What the sections that share an output section have in common. Loaded and other ones can't be
+// together, and neither can thread-local and other ones, or large and other data.
+fixed uint64:SHARED_KINDS = SHF_ALLOC | SHF_TLS | SHF_X86_64_LARGE;
+
+// The output section for a name and flags.
 func:out_sec_for = OutSecId(Session->:s, StrId:name, uint64:flags) never fails {
-    uint64:kinds = SHF_ALLOC | SHF_TLS | SHF_X86_64_LARGE;
-    uint64:kind = flags & kinds;
+    uint64:kind = flags & SHARED_KINDS;
     OutSecId:at = s.strings[name.i].out;
     while (at.i > 0i64) unbounded {
-        if ((s.out_secs[at.i - 1i64].sh_flags & kinds) == kind) { pass at; }
+        if ((s.out_secs[at.i - 1i64].sh_flags & SHARED_KINDS) == kind) { pass at; }
         at = s.out_secs[at.i - 1i64].same_name;
     }
     at = raw add_out_sec(s, name);
@@ -657,8 +691,15 @@ pub func:group_sections = bool(Session->:s) never fails {
     int64:n = s.input_secs.len; // the pools come behind
     for (int64:i in 0i64...n) {
         if (!(raw goes_out(s, @s.input_secs[i]))) { continue; }
-        StrId:name = raw standard_name(s, @s.input_secs[i]);
-        drop join_out_sec(s, i, raw out_sec_for(s, name, s.input_secs[i].sh_flags));
+        uint64:flags = s.input_secs[i].sh_flags;
+        if (raw is_unique(s, @s.input_secs[i])) {
+            // No name leads there until all of them are in order.
+            OutSecId:own = raw add_out_sec(s, s.input_secs[i].name);
+            s.out_secs[own.i - 1i64].sh_flags = flags & SHARED_KINDS;
+            drop join_out_sec(s, i, own);
+        } else {
+            drop join_out_sec(s, i, raw out_sec_for(s, raw standard_name(s, @s.input_secs[i]), flags));
+        }
         if (s.input_secs[i].body == SecBody.Pieces) { discard(raw choose_pool(s, i)); }
     }
     drop fill_pools(s);

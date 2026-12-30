@@ -11,6 +11,7 @@
 
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,14 @@ from common import (
 
 NPKCEE_DIR = REPOS / "npkcee"
 NOOM_DIR = REPOS / "noom"
+
+
+def end_of_the_tour() -> str:
+    """How 720 tics of the game end, as its own README says. That changes with the game."""
+    said = re.search(r"final_act=\d+ awakened=\d+ complete=\d+ secrets=\d+ journals=\d+ digest=[0-9a-f]{16}",
+                     (NOOM_DIR / "README.md").read_text())
+    assert said, "the README of noom doesn't say how its tour of 720 tics ends"
+    return "tics=720 " + said.group()
 
 
 def main():
@@ -118,7 +127,7 @@ def main():
                 "--trace-hashes", str(ed / "hashes.tsv"),
             ], env=env, timeout=60)
             assert ro.returncode == 0, f"noom-{tag} run failed: {ro.stderr}"
-            assert "tics=720 final_act=4 awakened=1 complete=1 secrets=1 journals=1 digest=2102df0305e182c1" in ro.stdout, (
+            assert end_of_the_tour() in ro.stdout, (
                 f"noom-{tag} unexpected summary: {ro.stdout}"
             )
             print(f"  [Rung 6c-{tag}] {ro.stdout.strip()}")

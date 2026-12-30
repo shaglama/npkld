@@ -14,16 +14,22 @@ use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/paths.npk".*;
 use "../io/region.npk".*;
+use "./reproduce.npk".*;
 
-// Note a file that the output depends on, for --dependency-file.
+// Note a file that the output depends on, for --dependency-file and --reproduce.
 pub func:note_read = NIL(Session->:s, string:path) never fails {
     if (s.opts.dep_file.len > 0i64) { drop list_push(@s.read_files, raw intern_str(s, path)); }
+    drop reproduce_file(s, path);
     pass NIL;
+};
+
+func:is_readable = bool(Session->:s, string:path) never fails {
+    pass raw path_readable(raw rooted(s, path));
 };
 
 // Read all of a file. False if that's impossible.
 pub func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
-    Result<cstring>:cp = to_cstring(path);
+    Result<cstring>:cp = to_cstring(raw rooted(s, path));
     if (cp.is_error) { pass false; }
     Result<string>:r = read_file(cp.value);
     if (r.is_error) { pass false; }
@@ -122,8 +128,8 @@ func:is_foreign = bool(string:path) never fails {
 // Whether a library that a search has come to is there, and can be used. If it's for another
 // processor, that's worth a message, but only once.
 func:is_usable = bool(Session->:s, string:path) never fails {
-    if (!(raw path_readable(path))) { pass false; }
-    if (!(raw is_foreign(path))) { pass true; }
+    if (!(raw is_readable(s, path))) { pass false; }
+    if (!(raw is_foreign(raw rooted(s, path)))) { pass true; }
     StrId:id = raw intern_str(s, path);
     for (int64:i in 0i64...s.foreign_libs.count) {
         if (s.foreign_libs[i].i == id.i) { pass false; }
@@ -194,25 +200,25 @@ pub func:resolve_library = string(Session->:s, string:name, bool:is_exact_file, 
 pub func:resolve_script_file = string(Session->:s, string:script_path, string:target, bool:beside_first) never fails {
     if (raw str_starts(target, "=") || raw str_starts(target, "$SYSROOT")) {
         string:under = raw expand_sysroot(s, target);
-        if (raw path_readable(under)) { pass under; }
+        if (raw is_readable(s, under)) { pass under; }
         pass "";
     }
     if (raw str_starts(target, "/")) {
         if (s.opts.sysroot.len > 0i64 && raw str_starts(script_path, s.opts.sysroot)) {
             string:under = string_concat(s.opts.sysroot, target);
-            if (raw path_readable(under)) { pass under; }
+            if (raw is_readable(s, under)) { pass under; }
         }
-        if (raw path_readable(target)) { pass raw str_copy(target); }
+        if (raw is_readable(s, target)) { pass raw str_copy(target); }
         pass "";
     }
     string:beside = raw path_join(raw path_dirname(script_path), target);
-    if (beside_first && raw path_readable(beside)) { pass beside; }
-    if (raw path_readable(target)) { pass raw str_copy(target); }
+    if (beside_first && raw is_readable(s, beside)) { pass beside; }
+    if (raw is_readable(s, target)) { pass raw str_copy(target); }
     for (int64:i in 0i64...(raw named_dirs(s))) {
         string:path = raw path_join(raw named_dir(s, i), target);
-        if (raw path_readable(path)) { pass path; }
+        if (raw is_readable(s, path)) { pass path; }
     }
-    if (raw path_readable(beside)) { pass beside; }
+    if (raw is_readable(s, beside)) { pass beside; }
     pass "";
 };
 

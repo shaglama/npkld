@@ -58,7 +58,7 @@ pub func:note_value = NIL(Eval->:ev, uint64:v) never fails {
 // Something is wrong with the statement at hand.
 pub func:script_error = NIL(Session->:s, Eval->:ev, int64:code, string:what) never fails {
     if (!ev.report) { pass NIL; }
-    ev.ok = false;
+    if (!(raw is_forgiven(s, code))) { ev.ok = false; }
     if (ev.line <= 0i64) { discard(raw diag_record(s, code, what, raw script_place(ev.file))); pass NIL; }
     discard(raw diag_record(s, code, raw at_line(ev.line, what), raw script_place(ev.file)));
     pass NIL;

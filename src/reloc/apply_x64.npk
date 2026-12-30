@@ -34,17 +34,18 @@ func:value_fits = bool(uint32:rt, uint64:val) pure never fails {
     pass raw fits_i8(val);
 };
 
+// False after an error, which has been recorded.
 func:check_value = bool(Session->:s, InputSec->:sec, int64:ri, uint64:val) never fails {
     uint32:rt = (raw reloc_get(s, sec, ri)).r_type;
     if (raw value_fits(raw reloc_base(rt), val)) { pass true; }
     string:what = string_concat(raw reloc_name(rt), string_concat(" with the value ", raw hex_text(val)));
     discard(raw diag_record(s, REL_OVERFLOW, what, raw reloc_place(s, sec, ri)));
-    pass false;
+    pass raw is_forgiven(s, REL_OVERFLOW); // then the lowest bits have to do
 };
 
 func:store_value = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:ri,
                         uint32:rt, int64:dst, uint64:val) never fails {
-    if (!(raw value_fits(rt, val))) { pass raw check_value(s, sec, ri, val); }
+    if (!(raw value_fits(rt, val)) && !(raw check_value(s, sec, ri, val))) { pass false; }
     pick (raw reloc_width(rt)) {
         (8i64) { drop patch_u64(img, dst, val); },
         (4i64) { drop patch_u32(img, dst, (val & 0FFFFFFFFhexu64) =>! uint32); },

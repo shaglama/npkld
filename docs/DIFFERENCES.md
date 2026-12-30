@@ -21,7 +21,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - **Archives may stand in any order.** npkld goes back to earlier archives as ld.lld does, so groups aren't needed. A program can therefore get another definition than with GNU ld if several archives have one. `--warn-backrefs` finds links that depend on it.
 - **An executable stack needs `-z execstack`.** GNU ld gives a program one if any object asks for it, or lacks the note that it doesn't need it.
 - **Text relocations need `-z notext`**, as with ld.lld. GNU ld only warns when the loader has to change code or constants.
-- **A common symbol doesn't take a member out of an archive** that defines it with a value. ld.lld doesn't do that either.
+- **A common symbol doesn't take a member out of an archive** that defines it with a value, unless `--fortran-common` is given. It's the same with ld.lld.
 - **Functions are bound at the start**, unless `-z lazy` is given.
 - **Link-time optimization isn't there.** GCC's plugin isn't loaded.
 
@@ -89,7 +89,10 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - What a library has in `DT_AUDIT` joins the `DT_DEPAUDIT` of programs that need it, as with GNU ld, which also takes it from libraries that `--as-needed` leaves out. ld.lld knows neither.
 - What a dynamic list names can be replaced even in a library with `-Bsymbolic`, as with GNU ld. ld.lld sets `DF_SYMBOLIC` all the same, and with it the loader takes the library's own definition.
 - With `-z start-stop-visibility=default`, another module can replace `__start_NAME`, as with ld.lld. GNU ld never lets it, and exports the names even if they're hidden.
-- The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word, and so are clang's notes about libraries to link (`#pragma comment(lib, ...)`).
+- Libraries that an object asks for itself, as with Clang's `#pragma comment(lib, ...)`, are linked, as with ld.lld. GNU ld takes no notice of that.
+- `--unique` leaves sections with usual names together, as with GNU ld. ld.lld has it without patterns, and then joins no sections at all.
+- GNU ld adds a symbol for each version that a library has, called like the version. npkld and ld.lld don't.
+- The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word.
 
 ## Linker scripts
 
@@ -198,6 +201,9 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 - `-y` also names definitions in archives that weren't used.
 - `--warn-backrefs-exclude` also takes the path of the archive alone, as in `*/libc.a`. For ld.lld the pattern has to fit the member behind it too, as in `*/libc.a(*)`.
 - An object that asks for an executable stack gives a warning (`NPKLD-LAY-020`), which GNU ld gives unless its distribution turned it off.
+- `--noinhibit-exec` together with `--fatal-warnings` writes nothing if something is wrong, as with ld.lld. GNU ld does.
+- The archive of `--reproduce` has the arguments as they were given, behind a `--chroot` that leads to its files. So the link is done again in the directory that has the name of the one where it was done, and scripts and `@FILE`s needn't change. ld.lld changes the paths instead. An archive of one can't be used with the other.
+- `-z report-relative-reloc` names the symbol for each slot of the GOT, and the output as its place. GNU ld names the object that needed the slot first.
 
 ## How the files look
 
@@ -206,7 +212,7 @@ None of these changes what a program does. They matter if you compare files byte
 - The order of sections, and the padding between them, is npkld's own. Padding in code is `INT3`, as in ld.lld; only `.init` and `.fini` have NOPs, because control runs through them.
 - Code that a compiler marks as hot, cold, or for the start or the end of the program is grouped [in the order of GNU ld](OPTIONS.md#keywords-of--z). ld.lld keeps the order of the inputs. It also knows `--sort-section` only for linker scripts.
 - The stubs of the PLT are the same as in GNU ld and ld.lld, also those with `ENDBR64`, but an IFUNC of the program always has its stub in `.iplt`. There's no unwind information for them, as in ld.lld.
-- The property note says what all objects say about IBT and shadow stacks, and which level of the instruction set they need. ld.lld leaves out the latter, and GNU ld adds a few more properties.
+- The property note says what all objects say about IBT and shadow stacks, which level of the instruction set they need, and whether others may have copies of the output's objects. ld.lld leaves out the last two, and GNU ld adds a few more properties.
 - Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
 - Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.
@@ -218,4 +224,5 @@ None of these changes what a program does. They matter if you compare files byte
 - The versions of a shared library without a soname begin with the name of its file. ld.lld takes the whole path as it was given with `-o`.
 - The build ID has 16 bytes. Those of the others have 20, as `--build-id=sha1` gives.
 - `.comment` doesn't say who linked the file, unless `--enable-linker-version` is given, as with GNU ld. ld.lld always says it.
+- `.ctf` sections, in which `gcc -gctf` describes the types of C, stand behind each other, so that only the first is found, as with ld.lld. GNU ld makes one of them.
 - `.sframe` sections are left out, as npkld doesn't merge them. GNU ld does; ld.lld puts them behind each other, so that only the first is found.

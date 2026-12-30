@@ -11,10 +11,10 @@ R_X86_64_JUMP_SLOT = 7
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 
 
-def property_note(features=None, isa=None):
+def property_note(features=None, isa=None, used=None):
     """Assembler for a .note.gnu.property with these values."""
     words = []
-    for number, value in ((0xC0000002, features), (0xC0008002, isa)):
+    for number, value in ((0xC0000002, features), (0xC0008002, isa), (0xC0010002, used)):
         if value is not None:
             words += [number, 4, value, 0]
     body = "".join(f" .long {w}\n" for w in words)

@@ -325,14 +325,15 @@ func:scan_reloc = bool(Session->:s, Scan:m, InputSec->:sec, int64:ri) never fail
     Target:t = raw target_of(s, @s.input_syms[k]);
     if (t.dropped) {
         if (m.may_drop) { pass true; }
-        pass raw bad_reloc(s, sec, ri, REL_DISCARDED, "");
+        discard(raw bad_reloc(s, sec, ri, REL_DISCARDED, ""));
+        pass raw is_forgiven(s, REL_DISCARDED); // then it's 0
     }
     if (t.undefined) {
         Symbol->:g = @s.symbols[t.sym.i - 1i64];
         // No other module can define a symbol that isn't visible there.
         if ((raw ref_has_strong(g.refs)) && (g.visibility != STV_DEFAULT || (m.strict && !(raw is_excused(s, g.name))))) {
             drop note_undefined(s, t.sym, sec.id, ri);
-            if (!s.opts.warn_undefined) { pass false; }
+            if (!(raw excuses_undefined(s))) { pass false; }
         }
     }
 

@@ -22,6 +22,7 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
 - Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
 - An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
+- Libraries that an object names itself are inputs too (§1.8).
 - `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
 - Symbol, string and relocation tables are about the object and never contents, whatever their flags say.
 - Fixtures: 65,279, 65,280 and 65,281 sections; a name table at index 65,279 and 65,280; a symbol in section 65,280; each table missing or one entry short.
@@ -69,6 +70,12 @@ Such a file has no code, so it says nothing about stacks and processor features,
 The file has to be `ET_EXEC`, since only then the values are addresses (`NPKLD-ELF-002`), and have a `.symtab` (`NPKLD-ELF-008`).
 
 Such a definition is weaker than any other in an object, a script or an option, in every order, and stronger than those of shared libraries. The first of several files counts. The names of doc 02 §1.6 are never taken from there, as `npkld` defines them itself. With `-r`, only the names that something refers to are written.
+
+### 1.8 Libraries that objects ask for (`src/input/asked_libs.npk`)
+
+A section of the type `SHT_LLVM_DEPENDENT_LIBRARIES` (`0x6FFF4C04`), which Clang calls `.deplibs`, has names with a zero byte behind each. They are looked up when all inputs of the command line and the archive members they need are there, each name once, in the order of the objects: first as `-lNAME` would do it, then as a file NAME in the directories of `-L` or here. A name that leads nowhere is `NPKLD-CLI-005`. `-Bstatic` and `--as-needed` hold as they do at the end of the command line. What is found this way can take members and ask for more libraries in turn.
+
+A section that goes with a dropped group asks for nothing. With `-r` the names stay in the object, and with `--no-dependent-libraries` nobody looks at them.
 
 ## 2. Archives (`src/input/archive.npk`)
 

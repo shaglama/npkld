@@ -11,12 +11,23 @@
 
 ## Running the tests
 
+Start with the [build tools](../README.md#build-from-source), Python 3, Make, GCC and G++, GNU binutils, Clang and `llvm-ar`. From the repository root, choose the scope that fits your checkout.
+
 ```bash
-scripts/verify_all.sh --quick     # nearly everything, in about two minutes
-scripts/verify_all.sh             # everything, with more random inputs: about five minutes
+# Standalone checkout, including the README's GCC and Clang examples
+scripts/verify_all.sh semantics docs
+
+# Compare the same cases with both reference linkers and an unoptimized build
+scripts/verify_all.sh semantics semantics-O0 semantics-bfd semantics-lld
+
+# With all the dependencies below installed
+scripts/verify_all.sh --quick
+scripts/verify_all.sh
 ```
 
-These times are those of a machine with 16 processors. Both commands build npkld first, at `-O0` and at `-O2`. Then the *gates* run side by side, and a table says which of them passed. What a gate printed is in `build/verify/GATE.log`.
+The script builds npkld at `-O0` and `-O2`, runs the selected test groups (called gates) in parallel, and prints a summary. Each run replaces the previous logs in `build/verify/`. Look in `build/verify/GATE.log` for a gate's full output. A requested gate that fails to report a result counts as a failure.
+
+`--quick` reduces the random inputs and skips `rung1`, `rung3` and `rung5`. It still runs `nikos`, `rung4` and `rung6`, which require additional tools and adjacent repositories. For a standalone checkout with the CI tools installed, use the [CI command](#on-github).
 
 | Command | What it does |
 | --- | --- |
@@ -26,7 +37,7 @@ These times are those of a machine with 16 processors. Both commands build npkld
 | `JOBS=4 scripts/verify_all.sh` | runs four at a time instead of one for each processor |
 | `python3 tests/semantics/run_semantics.py weak` | runs only the small links whose name contains "weak", which takes a second |
 
-While you work on something, the last one is the quickest check. Run `--quick` before a commit and all of it before a release.
+After rebuilding, run a single case for fast feedback. Run the full suite before a release.
 
 ## What the tests need
 
@@ -34,8 +45,8 @@ They were written for Ubuntu on x86-64. The outputs are compared with those of p
 
 | What | Needed for | Variable, and where it's looked for without it |
 | --- | --- | --- |
-| LLVM 20.1.8: `clang`, `ld.lld`, `opt`, `llc`, `llvm-as`, `llvm-dwarfdump` | building npkld, and most gates | `LLVM_BIN`, `/usr/lib/llvm-20/bin` |
-| GCC, GNU ld, `ar`, `readelf` | most gates | `PATH` |
+| LLVM 20.1.8 with `clang`, `clang++`, `ld.lld`, `opt`, `llc`, `llvm-as`, `llvm-ar` and `llvm-dwarfdump` | building npkld, and most gates | `LLVM_BIN`, `/usr/lib/llvm-20/bin` |
+| GCC, G++, GNU Make and GNU binutils including `ld.bfd`, `ar`, `objcopy` and `readelf` | most gates | `PATH` |
 | Python 3 (3.14 for the part of `unpack` that is about Zstandard) | all gates | `PATH` |
 | GDB | `unwind` | `PATH` |
 | QEMU for x86-64 | `rung2` | `PATH` |
@@ -44,7 +55,7 @@ They were written for Ubuntu on x86-64. The outputs are compared with those of p
 | a Python with the package `jsonschema` | `stage1`, `stage4`, `thin` | `JSONSCHEMA`, a virtual environment in `~/.cache`, or the Python that runs the test |
 | the repositories `npkcee`, `npkasm`, `npkmake` and `noom`, built, beside this one | `rung1`, `rung3` to `rung6` | `..` |
 
-Leave out what you can't run with `--skip`. The gate `semantics` alone, which needs only LLVM and GCC, already covers most of what npkld does.
+Use `--skip` for gates whose prerequisites are unavailable. Explicit gate names select only those gates.
 
 Two more variables:
 
@@ -55,7 +66,13 @@ Two more variables:
 
 Every pull request goes through the gates on one of GitHub's machines, and so does whatever gets into `main`. [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs `scripts/verify_all.sh` there as you would here, with Ubuntu 26.04, whose GCC, GNU ld and glibc are those that the tests were written with. [`setup-tools.sh`](../.github/ci/setup-tools.sh) gets LLVM and the compiler, and stops if one of them doesn't have the checksum in `tests/tools.toml` or [`pins.env`](../.github/ci/pins.env).
 
-Six gates are left out there: `nikos`, `rung1`, and `rung3` to `rung6`. They need NIKOS, or the four repositories beside this one. So a green check doesn't replace a full run before a release.
+To run the same 20 gates locally, use
+
+```bash
+scripts/verify_all.sh --skip nikos --skip rung1 --skip rung3 --skip rung4 --skip rung5 --skip rung6
+```
+
+These six exclusions cover NIKOS and the projects normally built beside npkld. The remaining gates still need GDB, QEMU, `jsonschema` and the compiler tools listed above.
 
 If the check is red, open the step *Gates*. Its table says which gate failed, and what that gate printed last stands below. `scripts/verify_all.sh GATE` runs the same gate here.
 
@@ -88,7 +105,7 @@ The numbers `AT-01` to `AT-32` are those of [the plan](../roadmap/plan/05-MASTER
 | `rung4` | Thread-local variables with many threads, IFUNC, `dlopen`, and Lua with a module. |
 | `rung5` | QOI, xxHash, LZ4, Lua, SQLite, zlib, libpng and chibicc, linked by npkld, pass their own tests. |
 | `rung6` | The Nitpick compiler, the C compiler npkcee, and the game noom, linked by npkld. |
-| `docs` | These pages: every option and every code is described, links lead somewhere, examples work. |
+| `docs` | Checks the options, diagnostics, script examples, gate names, source inventory and local links. Compiles and runs the README's C program with GCC and Clang, verifying that both used npkld. |
 
 `stage1`, `stage2` and `demangle` also run small Nitpick programs that call parts of npkld directly. They are built in `build/units` whenever something in `src/` has changed, which takes a quarter of a minute for each.
 
@@ -144,7 +161,7 @@ If npkld differs from both others on purpose, [DIFFERENCES.md](DIFFERENCES.md) s
 python3 tests/bench.py
 ```
 
-links a small program, a large one and one full of debug information with npkld, ld.lld and GNU ld in turn, and prints a table with times and memory. `python3 tests/bench.py hello` does only the small one. [PERFORMANCE.md](PERFORMANCE.md) has results and explains them.
+links a small program, a large one and one full of debug information with npkld, ld.lld and GNU ld in turn, and prints a table with times and memory. `python3 tests/bench.py hello` runs only the small one. The optional `python3 tests/bench.py inputs` stresses large argument lists, response files and versioned imports. [Performance](PERFORMANCE.md) describes the inputs and measurements.
 
 ## Larger trials
 

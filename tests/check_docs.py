@@ -3,6 +3,7 @@
 
     python3 tests/check_docs.py
 
+- The README's GCC and Clang examples both invoke npkld and run the resulting executable.
 - docs/OPTIONS.md describes the options that the parser in src/driver/ knows, and no others. npkld
   takes each of them in every form in which it may be written. What is described as the
   default or as without effect doesn't change the output, and what is described as refused is.
@@ -58,9 +59,10 @@ def headings(text):
 
 
 def section(text, name):
-    """What stands under a heading, up to the next one of its level."""
-    m = re.search(rf"^(#+) {re.escape(name)}$(.*?)(?=^#{{1,2}} |\Z)", text, re.M | re.S)
-    return m[2] if m else ""
+    """Find headings outside code blocks, keeping the original example text."""
+    masked = FENCE.sub(lambda match: " " * len(match[0]), text)
+    m = re.search(rf"^(#+) {re.escape(name)}$(.*?)(?=^#{{1,2}} |\Z)", masked, re.M | re.S)
+    return text[m.start(2):m.end(2)] if m else ""
 
 
 def rows(text):
@@ -486,6 +488,30 @@ def check_scripts(links):
     return f"{len(known)} words of scripts, {len(examples)} examples"
 
 
+def check_quick_start():
+    """Run the C example as printed, in a clean directory with just the linker."""
+    where = "README.md"
+    page = section(read(where), "Link a C program")
+    blocks = [body for language, body in FENCE.findall(page) if language == "bash"]
+    if len(blocks) != 1:
+        fault(where, "expected a single GCC and Clang example under 'Link a C program'")
+        return ""
+    version = subprocess.check_output([NPKLD, "--version"], text=True).strip()
+    with tempfile.TemporaryDirectory() as folder:
+        build = pathlib.Path(folder) / "build"
+        build.mkdir()
+        (build / "npkld").symlink_to(NPKLD)
+        result = subprocess.run(["bash", "-eu", "-c", blocks[0]], cwd=folder,
+                                env=dict(os.environ, LLVM_BIN=LLVM_BIN),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = result.stdout.splitlines()
+    if result.returncode or lines.count(version) != 2 or lines.count("Hello from npkld") != 2:
+        fault(where, f"the GCC and Clang example failed:\n{result.stdout[-1000:]}")
+    if version.split(" (")[0] not in page:
+        fault(where, f"update the expected linker version to {version}")
+    return "GCC and Clang quick start"
+
+
 # --- gates, source files, links ------------------------------------------------------------
 
 def check_lists():
@@ -549,7 +575,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         links = Links(folder)
         done = [check_options(links), check_names(links), check_messages(links, codes), check_scripts(links)]
-    done += [check_lists(), check_markdown(codes)]
+    done += [check_quick_start(), check_lists(), check_markdown(codes)]
     if faults:
         print("\n".join(faults))
         sys.exit(f"{len(faults)} faults in the documents")

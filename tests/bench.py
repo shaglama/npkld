@@ -1,6 +1,6 @@
 """How fast npkld links, next to ld.lld and GNU ld. docs/PERFORMANCE.md has results.
 
-    python3 tests/bench.py [--rounds N] [hello] [llvm] [debug]
+    python3 tests/bench.py [--rounds N] [hello] [llvm] [debug] [inputs]
 
 `hello` is a C program with the shared glibc. `llvm` is a program with LLVM's X86 back
 end and optimizer from its static libraries (llvm-20-dev on Debian and Ubuntu), about
@@ -9,6 +9,8 @@ end and optimizer from its static libraries (llvm-20-dev on Debian and Ubuntu), 
 sections as they are, with compressed ones in the inputs (`debug-zlib`, `debug-zstd`), and
 with compressed ones in the output (`debug-to-zlib`, `debug-to-zstd`). To compile them takes
 half a minute.
+The optional `inputs` group stresses response file parsing, --defsym and explicit
+version lookups. The default run includes only hello, llvm and debug.
 
 The linkers take turns, so that whatever else the machine does slows all of them down
 alike. The table has the size of npkld's output, the median of the times and the peak
@@ -101,6 +103,28 @@ def link_arguments(folder, name, source, libs=()):
     return out
 
 
+def input_links(folder):
+    """Keep the program small and vary the work in the front end of the linker."""
+    args = link_arguments(folder, "inputs", HELLO)
+    (folder / "defs.rsp").write_text("".join(f"--defsym=a{i}={i}\n" for i in range(15000)))
+    (folder / "long.rsp").write_text('--soname="lib' + 'a' * 25000 + '.so"\n')
+    yield "defsym", [*args, "@defs.rsp"]
+    yield "response", [*args, "@long.rsp"]
+
+    # Build a library and a client that requests a particular version of every export.
+    names = range(10000)
+    (folder / "lib.s").write_text(".text\n" + "".join(
+        f".globl f{i}\n.type f{i},@function\nf{i}: ret\n" for i in names))
+    (folder / "refs.s").write_text(".data\n" + "".join(
+        f".symver ref{i}, f{i}@V1\n.quad ref{i}\n" for i in names))
+    (folder / "v.map").write_text("V1 { global: f*; };\n")
+    for name in ("lib", "refs"):
+        subprocess.run(["as", "--noexecstack", f"{name}.s", "-o", f"{name}.o"], cwd=folder, check=True)
+    subprocess.run(["ld.bfd", "-shared", "--version-script=v.map", "lib.o", "-o", "libmany.so"],
+                   cwd=folder, check=True)
+    yield "versions", [*args, "refs.o", "libmany.so", "-rpath", "$ORIGIN"]
+
+
 def run(command, folder):
     """Seconds and megabytes that the command takes."""
     began = time.perf_counter()
@@ -120,9 +144,9 @@ def measure(name, args, linkers, rounds, folder):
             results[label].append(run([*command, "-o", f"{name}.out", *args], folder))
             sizes[label] = (folder / f"{name}.out").stat().st_size / 1e6
             # The output has to work, or the time means nothing.
-            said = subprocess.run([f"./{name}.out"], cwd=folder, capture_output=True, text=True).stdout
-            if said != "it runs\n":
-                sys.exit(f"the program that {label} linked for {name} doesn't work")
+            result = subprocess.run([f"./{name}.out"], cwd=folder, capture_output=True, text=True)
+            if result.returncode or result.stdout != "it runs\n":
+                sys.exit(f"the program that {label} linked for {name} failed ({result.returncode}): {result.stderr}")
     times = [statistics.median(t for t, _ in runs) for runs in results.values()]
     memory = [statistics.median(m for _, m in runs) for runs in results.values()]
     print(f"| `{name}`, {sizes['npkld']:.3g} MB | " + " | ".join(
@@ -134,10 +158,12 @@ def measure(name, args, linkers, rounds, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rounds", type=int, default=7, help="how often each linker links the large programs")
-    parser.add_argument("links", nargs="*", metavar="LINK", help="hello, llvm or debug; all without this")
+    parser.add_argument("links", nargs="*", metavar="LINK", help="hello, llvm, debug (defaults) or inputs")
     options = parser.parse_args()
     links = options.links or ["hello", "llvm", "debug"]
-    unknown = set(links) - {"hello", "llvm", "debug"}
+    if options.rounds < 1:
+        parser.error("--rounds must be positive")
+    unknown = set(links) - {"hello", "llvm", "debug", "inputs"}
     if unknown:
         parser.error(f"unknown link: {', '.join(unknown)}")
 
@@ -154,6 +180,9 @@ def main():
         folder = pathlib.Path(name)
         if "hello" in links:
             measure("hello", link_arguments(folder, "hello", HELLO), linkers, options.rounds * 6, folder)
+        if "inputs" in links:
+            for name, args in input_links(folder):
+                measure(name, args, linkers, options.rounds, folder)
         if "llvm" in links:
             libs = sorted(glob.glob(str(LLVM_BIN.parent / "lib/libLLVM*.a")))
             if libs:

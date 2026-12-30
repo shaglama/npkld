@@ -107,6 +107,10 @@ For each name, a `Symbol` keeps apart who refers to it, who defines it and how, 
 
 An archive's index is read when the archive is met, and its members are taken when something asks for them, whether that comes before or after the archive. That is how ld.lld does it. An object behind `--start-lib` is entered as an archive with one member. `--warn-backrefs` reports where a linker that reads from left to right wouldn't find a symbol.
 
+An archive member defining `f@@V1` can satisfy requests for both `f` and `f@V1`. For explicit versions, `src/resolve/symtab.npk` indexes each shared library's definitions by name and version on demand. It combines the two names when they resolve to the same default definition, before section collection for objects and after `--as-needed` for libraries. This keeps a single dynamic symbol and set of relocation slots.
+
+Common definitions become zero-filled input sections. Ordinary commons use `COMMON` and normally go in `.bss`. Thread-local commons use `.tcommon`, carry the TLS flag and normally go in `.tbss`. The distinction lets the loader allocate independent storage for each thread.
+
 `src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output. Which line of a version script counts for a symbol is up to `src/resolve/name_rules.npk`.
 
 The tables only have symbols as the objects do. What one stands for in C++ or Rust is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Rust's newer symbols read like what they stand for, so `src/resolve/rust_name.npk` writes the text at once. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
@@ -171,7 +175,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## Rules the code keeps
 
-- **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs. Only `--build-id=uuid` asks for a random number.
+- **The same inputs give the same bytes by default.** Input order determines the order of output records. The explicit exceptions are `--build-id=uuid` and a zero seed for `--shuffle-sections`.
 - **One thread.** What this costs and why it is still fast is explained in [PERFORMANCE.md](PERFORMANCE.md).
 - **No library but Nitpick's own.** npkld is a static program without libc and talks to the kernel itself.
 - **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. `src/io/child.npk` has pointers for what the kernel needs to start a program. All other code uses slices and lists, whose accesses the language checks.

@@ -206,6 +206,7 @@ If a unique or an IFUNC symbol is defined, the header's OSABI is GNU.
 - A relocation may fill in addresses, but not the length of a record, its ID, or the format that a CIE states: then the table wouldn't be what was read. That's `NPKLD-EHF-001`, like a record that is longer than its section.
 - An FDE belongs to the section that its first address's **relocation** points to. If that section was dropped, so is the FDE. A CIE that no FDE uses is dropped. CIEs are equal, and become one, if their bytes are and their relocations have the same targets.
 - The output has all CIEs first, then the FDEs in the order of the inputs, each with a new ID, and 4 bytes of zero.
+- **Addresses become distances** in an image that can be loaded anywhere. Code that wasn't made for that has formats without `pcrel`, and the loader would have to change what's read-only. So 8 bytes with an address get `pcrel` and `sdata8`, 4 bytes `pcrel` and `sdata4`, and the CIE says so. The routine that `P` names is mostly in a library. Then the format is `indirect` too, and the distance is one to its slot in `.got`. A 0, which says that there's none, stays 0. Only a CIE that has no `R` can't say how its FDEs hold addresses. It stays as it is, which is an error (`NPKLD-REL-003`).
 - `.eh_frame_hdr`, for `--eh-frame-hdr`: `01 1B 03 3B`, the address of `.eh_frame`, the count, then pairs `(first address, record)`, both relative to the header, sorted by address. A distance that doesn't fit 32 bits is an error. With sections that were copied as they are, it only says where they begin, and that it has no table: `01 1B FF FF` and the address.
 - A record for no bytes, as Clang writes for an empty block, isn't in the table: a search would find it in place of the record for what begins at the same address, and the exception would find nobody to catch it. If there are still two records for one address, the first is kept, with a warning.
 
@@ -308,6 +309,7 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 | `GOTTPOFF`, or `GOTPC32_TLSDESC`, now local-exec | `TPOFF32`, but none for `_TLS_MODULE_BASE_` | + 4 | same |
 | `GOTPC32_TLSDESC`, now initial-exec | `GOTTPOFF` | same | same |
 | `TLSDESC_CALL` of either | none | | |
+| an address in `.eh_frame`, now a distance (§5.1) | `PC64` or `PC32`; `GOTPCREL64` or `GOTPCREL` if it's one to a slot | same | same |
 
 **Symbols.** Those that relocations need are in `.symtab`, whatever `-x`, `-X` and `-s` say, with those of sections first. With `-s` there are no others.
 

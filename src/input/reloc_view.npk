@@ -26,6 +26,8 @@ fixed uint8:STATE_TLS_MASK    = 7u8;
 fixed uint8:STATE_GOT_RELAXED = 8u8;
 fixed uint8:STATE_CONSUMED    = 16u8;
 fixed uint8:STATE_REDIRECTED  = 32u8;
+fixed uint8:STATE_AS_DISTANCE = 64u8;
+fixed uint8:STATE_BY_SLOT     = 128u8;
 
 pub func:reloc_get = InputReloc(Session->:s, InputSec->:sec, int64:ri) never fails {
     if (ri < 0i64 || ri >= sec.reloc_count) { !!! OutOfBounds; }
@@ -140,5 +142,27 @@ pub func:reloc_redirected = bool(Session->:s, InputSec->:sec, int64:ri) never fa
 pub func:reloc_set_redirected = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
     int64:at = sec.first_reloc + ri;
     s.rel_state[at] = s.rel_state[at] | STATE_REDIRECTED;
+    pass NIL;
+};
+
+// An address in .eh_frame that the output has as a distance (doc 03 section 5.1): the one to what
+// it refers to, or to the GOT slot that holds the address.
+pub func:reloc_as_distance = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass (s.rel_state[sec.first_reloc + ri] & STATE_AS_DISTANCE) != 0u8;
+};
+
+pub func:reloc_set_as_distance = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = s.rel_state[at] | STATE_AS_DISTANCE;
+    pass NIL;
+};
+
+pub func:reloc_by_slot = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
+    pass (s.rel_state[sec.first_reloc + ri] & STATE_BY_SLOT) != 0u8;
+};
+
+pub func:reloc_set_by_slot = NIL(Session->:s, InputSec->:sec, int64:ri) never fails {
+    int64:at = sec.first_reloc + ri;
+    s.rel_state[at] = s.rel_state[at] | STATE_BY_SLOT;
     pass NIL;
 };

@@ -821,6 +821,51 @@ def truncated_unwind_record(t):
     refuses(t, "NPKLD-EHF-001", b, "-e", "main", "--eh-frame-hdr")
 
 
+@case(differs={"bfd": "copies it as it is"})
+def lengths_beyond_all_bounds(t):
+    """Unwind records with lengths that are too large for a sum with what stands before them."""
+    everything = ", ".join(["0xff"] * 9 + ["1"])
+    start = '.globl _start\n_start: ret\n.section .eh_frame,"a",@unwind\n'
+    long = t.obj("long.s", start + ".long -1\n.quad -1\n.long 0\n")
+    refuses(t, "NPKLD-EHF-001", long, "--eh-frame-hdr", also="extends past")
+    # The length of what an FDE says for the language. That it has none is all that a linker can make of it.
+    data = t.obj("data.s", start + f"""
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string "zLR"
+        .byte 1, 0x78, 16, 2, 0x1b, 0x1b, 0x0c, 7, 8
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b, _start - ., 1
+        .byte {everything}
+        .balign 8
+        5:""")
+    t.ld("out", data, "--eh-frame-hdr")
+
+
+@case(differs={"bfd": "gives it the letters for that"})
+def unwind_record_without_a_format(t):
+    """A common record from before there were letters for the format of addresses. They can only stay what they are."""
+    a = t.obj("a.s", """
+        .globl _start
+        _start: ret
+        .section .eh_frame,"a",@unwind
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string ""
+        .byte 1, 0x78, 16, 0x0c, 7, 8, 0x90, 1
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b
+        .quad _start, 1
+        .balign 8
+        5:""")
+    t.ld("fixed", a, "--eh-frame-hdr")
+    refuses(t, "NPKLD-REL-003", a, "-pie", "--eh-frame-hdr", also="recompile with -fPIE")
+
+
 @case(differs={"lld": "writes over it", "bfd": "writes over it"})
 def relocated_unwind_record(t):
     """A relocation that changes the length of a record, its kind, or the format that it states."""

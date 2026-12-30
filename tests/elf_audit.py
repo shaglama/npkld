@@ -1440,7 +1440,7 @@ def decode_eh_ptr(buf: bytes, pos: int, enc: int, field_va: int):
         pos += 8
     else:
         return 0, pos
-    if app == 0x10:  # DW_EH_PE_pcrel
+    if app == 0x10 and v:  # DW_EH_PE_pcrel. 0 says that there's none
         v = (field_va + v) & 0xFFFFFFFFFFFFFFFF
     return v, pos
 
@@ -1550,8 +1550,18 @@ def check_unwind_table(elf: ElfFile) -> dict:
 
     findings = []
     examined = 0
-    cies = {}  # offset_in_eh -> fde_enc
+    cies = {}  # offset_in_eh -> fde_enc, lsda_enc
     fdes = {}  # fde_va -> pc_begin
+    # What can be loaded anywhere holds no address, unless the loader fills it in.
+    moves = eh_sh and elf.e_type == 3
+    filled = KeptFields(elf).loader if moves else {}
+
+    def pointer(at: int, enc: int, what: str) -> int:
+        """The pointer at `at` of .eh_frame, and the end of it."""
+        value, end = decode_eh_ptr(raw, at, enc, eh_sh["sh_addr"] + at)
+        if moves and value and enc != 0xFF and not enc & 0x70 and eh_sh["sh_addr"] + at not in filled:
+            findings.append(f".eh_frame+{at:#x} holds the address of {what} as it is, and it moves")
+        return value, end
 
     if eh_sh:
         raw = elf.section_bytes(eh_sh)
@@ -1589,7 +1599,7 @@ def check_unwind_table(elf: ElfFile) -> dict:
                     p += 1
                 else:
                     _, p = read_uleb(raw, p)
-                fde_enc = 0x00
+                fde_enc, lsda_enc = 0x00, 0xFF
                 if aug.startswith("z"):
                     alen, p = read_uleb(raw, p)
                     aend = p + alen
@@ -1598,21 +1608,27 @@ def check_unwind_table(elf: ElfFile) -> dict:
                             fde_enc = raw[p]
                             p += 1
                         elif ch == "L" and p < aend:
+                            lsda_enc = raw[p]
                             p += 1
                         elif ch == "P" and p < aend:
                             penc = raw[p]
                             p += 1
-                            _, p = decode_eh_ptr(raw, p, penc, eh_sh["sh_addr"] + p)
-                cies[pos] = fde_enc
+                            _, p = pointer(p, penc, "a routine")
+                cies[pos] = fde_enc, lsda_enc
             else:
                 cie_off = (pos + hdr_sz) - cid
                 if cie_off not in cies:
                     findings.append(f".eh_frame FDE at +{pos:#x} has invalid CIE_pointer -> {cie_off:#x}")
                 else:
-                    fde_enc = cies[cie_off]
-                    pc_pos = pos + hdr_sz + 4
-                    pc_begin, _ = decode_eh_ptr(raw, pc_pos, fde_enc, eh_sh["sh_addr"] + pc_pos)
+                    fde_enc, lsda_enc = cies[cie_off]
+                    pc_begin, p = pointer(pos + hdr_sz + 4, fde_enc, "code")
                     fdes[eh_sh["sh_addr"] + pos] = pc_begin
+                    p += decode_eh_ptr(bytes(8), 0, fde_enc & 0x0F, 0)[1]  # how long the code is
+                    if lsda_enc != 0xFF and p < rec_end:
+                        alen, p = read_uleb(raw, p)
+                        size = decode_eh_ptr(bytes(8), 0, lsda_enc, 0)[1]
+                        if size <= alen <= rec_end - p:
+                            pointer(p, lsda_enc, "language data")
             pos = rec_end
 
     if hdr_sh:

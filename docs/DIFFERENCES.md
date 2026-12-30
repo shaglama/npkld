@@ -150,6 +150,7 @@ Where npkld isn't like GNU ld:
 - A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
 - With `-z notext`, a program at a fixed address still has copies of a library's objects, as with GNU ld. Where there can't be one, because the object is protected or `-z nocopyreloc` is given, the loader fills in the address, as with ld.lld.
 - `-z notext` doesn't help a static program that can be loaded anywhere. The others link it, and it crashes at the start.
+- Code that wasn't compiled for being moved has unwind records with addresses. In a program or library that is moved, they become distances, and that needs no `-z notext`. ld.lld refuses such records. GNU ld refuses those with short addresses, and leaves some of the others to the loader. Records that don't even say that they hold addresses, which no compiler writes, are an error (`NPKLD-REL-003`). GNU ld makes them longer, so that they can say it.
 - TLS descriptors are filled when the module is loaded, as with ld.lld. GNU ld fills them at the first use.
 - A label behind the last string or constant of a mergeable section is taken, as GNU ld does, and the section stays as it is. ld.lld refuses that.
 - An offset in the module's block (`foo@dtpoff`) that stands in data stays one, as with GNU ld. ld.lld takes data for code, and in a program puts the offset from the thread pointer there.

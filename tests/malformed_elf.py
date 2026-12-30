@@ -14,8 +14,8 @@ Every damaged input runs with bounded time and output size:
     linker script or thin archive names a file that isn't there
   - exit 3 (internal defect / failsafe!), signal, or timeout is a FAILURE!
 
-Two of five are linked with compressed debug sections, one in each format, and every third
-one with --emit-relocs. Every tenth one is also joined with -r, by the same rules and in two of
+Two of five are linked with compressed debug sections, one in each format, every third one
+with --emit-relocs, and a quarter with one of the options in RARE. Every tenth one is also joined with -r, by the same rules and in two of
 three cases with compression. The object that comes out must then link or fail as the input
 itself did. Another tenth is linked once more between --start-lib and --end-lib. And with
 another one, a damaged program gives its names to --just-symbols, by the same rules.
@@ -42,10 +42,21 @@ AUDIT_MEMORY = 2 << 30
 THIN = b"!<thin>"
 BINARIES = (b"\x7fELF\x02\x01\x01", b"!<arch>", THIN)
 PACKED = [["--compress-debug-sections=zlib"], ["--compress-debug-sections=zstd"]]
+# Options that make npkld look at more of an input, say more about it, or do more with it.
+RARE = [["--gc-sections"], ["-z", "notext"], ["--why-extract=/dev/null"], ["-Map=/dev/null", "--print-map-discarded"], ["--cref"],
+        ["-z", "unique-symbol"], ["-z", "mark-plt"], ["-z", "nosectionheader"], ["--fortran-common"], ["--reproduce=/dev/null"],
+        ["--unique"], ["--compress-sections=.debug*=zlib"], ["--compress-sections=.comment=zstd"], ["--default-symver"],
+        ["-z", "report-relative-reloc"], ["-z", "isa-level-report=all"], ["-z", "indirect-extern-access"], ["-pie"],
+        ["--warn-section-align"], ["--noinhibit-exec"], ["-z", "pack-relative-relocs", "-pie"], ["-shared", "-u", "_start"], ["-s"], ["-S"],
+        ["-x"], ["--trace"], ["-N"], ["-n"], ["--oformat=binary"], ["--warn-common"], ["--no-relax"], ["--hash-style=both"],
+        ["--export-dynamic"], ["--package-metadata={}"], ["--just-symbols=program"], ["--no-gc-sections"]]
+# With these, the output isn't what the audit is about.
+UNLIKE = ("nosectionheader", "-N", "-n", "--oformat=binary")
 
 
 # Something of everything that an object can ask of a linker.
 RICH_OBJECT = r"""
+#pragma comment(lib, "ok.a")
 __thread int counted = 5;
 static __thread int zeros[3];
 int common[4];
@@ -255,7 +266,7 @@ def damaged(seeds: list, number: int) -> tuple:
     """The damaged input of this number, and the options that it's linked with."""
     rng = random.Random(0xA7250000 + number)
     base = bytearray(rng.choice(seeds))
-    op = rng.randint(0, 5)
+    op = rng.randint(0, 6)
     if op == 0 and len(base) > 4:
         # Flip 1..4 random bytes
         for _ in range(rng.randint(1, 4)):
@@ -279,6 +290,13 @@ def damaged(seeds: list, number: int) -> tuple:
         hi = min(len(base), lo + rng.randint(1, 32))
         for p in range(lo, hi):
             base[p] = 0
+    elif op == 5 and base[:4] == b"\x7fELF":
+        # A few fields side by side get extreme values, in a section that may be a small one
+        sections = [sh for sh in elf_audit.ElfFile(bytes(base), "").shdrs[1:] if sh["sh_type"] != 8 and sh["sh_size"] >= 4]
+        chosen = rng.choice(sections)
+        pos = chosen["sh_offset"] + rng.randrange(0, chosen["sh_size"] - 3, rng.choice((1, 4)))
+        value = rng.choice((b"\xff\xff\xff\xff", b"\xff\xff\xff\x7f", b"\0\0\0\x80", b"\1\0\0\0")) * rng.randint(1, 5)
+        base[pos:pos + len(value)] = value
     else:
         # Splice two seeds
         other = rng.choice(seeds)
@@ -288,7 +306,11 @@ def damaged(seeds: list, number: int) -> tuple:
     # -static doesn't look into shared libraries.
     options = ["-static"] if rng.random() < 0.5 else []
     options += ([[], [], [], *PACKED])[number % 5]
-    return bytes(base), options + ["--emit-relocs"] * (number % 3 == 1)
+    if rng.random() < 0.25:
+        options += rng.choice(RARE)
+    if number % 3 == 1 and not any(option in ("nosectionheader", "--oformat=binary") for option in options):
+        options += ["--emit-relocs"]
+    return bytes(base), options
 
 
 def npkld(corpus: str, *args) -> subprocess.CompletedProcess:
@@ -301,8 +323,8 @@ def bad_exit(r: subprocess.CompletedProcess, data: bytes) -> str:
     """What is wrong with how npkld ended, or "" if nothing is."""
     if r.returncode == 1:
         return "" if b"NPKLD-" in r.stderr else f"exit 1 without NPKLD- diag: {r.stderr[:120]!r}"
-    names_files = data[:7] == THIN or data[:7] not in BINARIES
-    unread = names_files and b"NPKLD-CLI-004" in r.stderr
+    names_files = data[:7] == THIN or data[:7] not in BINARIES or b".deplibs" in data
+    unread = names_files and (b"NPKLD-CLI-004" in r.stderr or b"NPKLD-CLI-005" in r.stderr)
     if r.returncode == 0 or (r.returncode == 2 and (unread or b"NPKLD-OUT-001" in r.stderr)):
         return ""
     return f"BAD EXIT {r.returncode}: {r.stderr[:160]!r}"
@@ -331,7 +353,7 @@ def fields_overlap(data: bytes) -> bool:
 def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path: pathlib.Path) -> str:
     """What is wrong with how npkld took this input, or "" if nothing is."""
     why = bad_exit(r, data)
-    if why or r.returncode != 0 or data[:7] not in BINARIES:
+    if why or r.returncode != 0 or data[:7] not in BINARIES or any(option in UNLIKE for option in options):
         return why
     # An output with absurd sizes mustn't cost the machine its memory.
     limits = resource.getrlimit(resource.RLIMIT_AS)
@@ -346,8 +368,15 @@ def verdict(r: subprocess.CompletedProcess, data: bytes, options: list, out_path
     bad = [c for c in rep["checks"] if c["result"] == "Failed"]
     if b"NPKLD-EHF-003" in r.stderr:  # it says that .eh_frame was copied as it was
         bad = [c for c in bad if c["name"] != "UnwindTable"]
+    # What a damaged input says wrongly of itself, the output says too: an address far outside, the distance to a
+    # function where its unwind record promises the address, or two values for one place.
+    own = ("is no address of the image", "as it is, and it moves")
     if bad and fields_overlap(data):
         bad = [c for c in bad if c["name"] != "KeptRelocations"]
+        own += ("is moved twice",)
+    for check in bad:
+        check["findings"] = [finding for finding in check["findings"] if not finding.endswith(own)]
+    bad = [c for c in bad if c["findings"]]
     return f"exit 0 failed audit: {bad}" if bad else ""
 
 

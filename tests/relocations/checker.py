@@ -848,6 +848,18 @@ def trimmed(instructions):
     return instructions.rstrip(b"\0")
 
 
+def loosened(about):
+    """What a CIE says of an input that holds addresses, in an output that can be loaded anywhere: that has the
+    distances to the same places, or to a slot of the GOT that holds the address of a routine in a library."""
+    ways = dict(about[6])
+    for letter, way in ways.items():
+        if way != 0xFF and not way & 0x70:
+            ways[letter] = way & 0x80 | 0x10 | {3: 0x0B, 0x0B: 0x0B}.get(way & 0x0F, 0x0C)
+            if letter == "P" and about[5][0] != "at":
+                ways[letter] |= 0x80
+    return (*about[:6], tuple(sorted(ways.items())), *about[7:])
+
+
 def follow_frames(output, followers, result):
     """Every function that is in the output keeps its record in .eh_frame, and there are no others."""
     header = output.sections.get(".eh_frame")
@@ -887,6 +899,8 @@ def follow_frames(output, followers, result):
             for position, where, *record in read_frames(obj.bytes_of(target["idx"]), here):
                 if where and where[0] == "gone":
                     continue
+                if output.file.e_type == 3:
+                    record[-1] = loosened(record[-1])
                 result.count["records in .eh_frame"] += 1
                 if where is None or where[0] != "at":
                     follower.wrong(".eh_frame", position, "has a function whose place isn't clear")

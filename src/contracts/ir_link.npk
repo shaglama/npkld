@@ -431,10 +431,15 @@ pub struct:EhCie = {
     bool:is_64bit_len;
     uint8:fde_enc;       // 'R' pointer encoding
     uint8:lsda_enc;      // 'L' pointer encoding
+    uint8:pers_enc;      // 'P' pointer encoding
+    uint64:fde_enc_at;   // where its section has these three, or 0
+    uint64:lsda_enc_at;
+    uint64:pers_enc_at;
     int64:pers_rel;      // the relocation of its personality routine, or -1
     int64:first_rel;     // relocations that may lie in the record, numbered in its section
     int64:rel_count;
     bool:live;
+    bool:loose;          // the output has distances for the addresses that it and its FDEs hold
     int64:canon_cie;     // deduplicated canonical CIE index
     uint64:out_offset;
 };

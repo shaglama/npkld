@@ -63,10 +63,22 @@ func:describe_access = bool(Session->:s, InputSec->:sec, TlsRelaxKind:relax, Inp
     pass true;
 };
 
+// An address of a record in .eh_frame that is stored as a distance.
+func:describe_distance = NIL(Session->:s, InputSec->:sec, int64:ri, InputReloc->:rel) never fails {
+    bool:long = rel.r_type == R_X86_64_64;
+    if (raw reloc_by_slot(s, sec, ri)) { rel.r_type = is (long) : R_X86_64_GOTPCREL64 : R_X86_64_GOTPCREL; }
+    else { rel.r_type = is (long) : R_X86_64_PC64 : R_X86_64_PC32; }
+    pass NIL;
+};
+
 // Change `rel`, which is relocation `ri` of a section, to what the finished image needs in
 // its place. False if it needs none.
 pub func:as_rewritten = bool(Session->:s, InputSec->:sec, int64:ri, InputReloc->:rel) never fails {
     if (raw reloc_consumed(s, sec, ri)) { pass false; }
+    if (raw reloc_as_distance(s, sec, ri)) {
+        drop describe_distance(s, sec, ri, rel);
+        pass true;
+    }
     if (raw reloc_got_relaxed(s, sec, ri)) {
         drop describe_load(s, sec, rel);
         pass true;

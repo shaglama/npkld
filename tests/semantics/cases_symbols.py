@@ -6,6 +6,7 @@ from harness import (DT_NEEDED, DT_RUNPATH, LLVM_BIN, PT_LOAD, SHN_ABS, SHN_UNDE
                      STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_DEFAULT, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
                      expect_not_in)
 
+DT_TEXTREL = 22
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
 
@@ -65,6 +66,94 @@ def record_of_no_code_hides_no_other(t):
     result = t.cc_link("p", "m.o", "a.o", cc="g++")
     expect((result.rc, result.err), (0, ""), "the link")
     t.prints("p", "caught")
+
+
+# Functions that call each other, down to one that throws. Their unwind records hold addresses, of 8 bytes and of 4.
+OWN_RECORDS = """
+        .text
+        .hidden wide, short
+        .globl wide
+        wide: sub $8, %rsp
+        call thrower
+        add $8, %rsp
+        ret
+        .globl short
+        short: sub $8, %rsp
+        call wide
+        add $8, %rsp
+        ret
+        end:
+        .section .eh_frame,"a",@unwind
+        .macro record format, size, code, stop
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string "zR"
+        .byte 1, 0x78, 16, 1, \\format, 0x0c, 7, 8, 0x90, 1
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b
+        .\\size \\code, \\stop - \\code
+        .byte 0, 0x44, 0x0e, 16, 0x49, 0x0e, 8
+        .balign 8
+        5:
+        .endm
+        record 0, quad, wide, short
+        record 3, long, short, end
+"""
+
+
+@case(differs={"lld": "refuses it", "bfd": "refuses short addresses"})
+def unwind_records_need_no_loader(t):
+    """Where an image can be loaded anywhere, addresses in its unwind records become distances. The loader has
+    nothing to do with them, so -z notext isn't needed either."""
+    # Of this one, nothing but the record holds addresses, since it catches without naming a type.
+    guard = t.obj("guard.cc", """
+        int shorter(int) __asm__("short");
+        int guard(int n) { try { return shorter(n); } catch (...) { return n + 1; } }""", "-O1", "-fno-pie")
+    expect({r[1] for r in t.elf(guard).relocs(".rela.eh_frame")}, {2, 10}, "types of relocations in it")
+    main = t.obj("main.cc", """
+        #include <cstdio>
+        int guard(int); int main() { printf("%d\\n", guard(4)); }""", "-fPIC")
+    parts = [guard, t.obj("own.s", OWN_RECORDS), t.obj("thrower.cc", 'extern "C" void thrower(int n) { throw n; }', "-fPIC")]
+    t.link("libguard.so", *parts, "-shared", cc="g++")
+    for name, args in (("moved", [main, *parts, "-pie"]), ("alone", [main, *parts, "-static-pie"]),
+                       ("fixed", [main, *parts, "-no-pie"]), ("user", [main, "libguard.so"])):
+        t.prints(t.link(name, *args, cc="g++"), "5")
+    for name in ("moved", "alone", "libguard.so"):
+        elf = t.elf(name)
+        start, size = (elf.section(".eh_frame")[what] for what in ("sh_addr", "sh_size"))
+        expect([r for r in elf.relocs(".rela.dyn") if start <= r[0] < start + size], [], f"what the loader changes in {name}")
+        expect(elf.dynamic(DT_TEXTREL), [], f"mark of {name}")
+    # With --emit-relocs they say what's there now: distances (2, 24), or some to a slot (9).
+    elf = t.elf(t.link("kept", main, *parts, "-pie", "-Wl,--emit-relocs", cc="g++"))
+    kept = {(r[1], r[2]) for r in elf.kept_relocs(".eh_frame")}
+    for one in ((9, "__gxx_personality_v0"), (24, "wide"), (2, "short"), (2, ".gcc_except_table")):
+        expect_in(one, kept, "relocations that are kept")
+    expect({r[1] for r in elf.kept_relocs(".eh_frame")} - {2, 9, 24}, set(), "other types")
+
+
+@case(differs={"lld": "refuses it"})
+def unwind_records_without_their_routine(t):
+    """If nobody defines a weak routine for exceptions, they pass by. That it's absent isn't a distance."""
+    parts = [t.obj("m.cc", """
+        #include <cstdio>
+        extern "C" void thrower() { throw 3; }
+        extern "C" void between();
+        int main() { try { between(); } catch (int n) { std::printf("%d\\n", n); } }""", "-fPIC"), t.obj("between.s", """
+        .weak nobody
+        .globl between
+        .type between, @function
+        between: .cfi_startproc
+        .cfi_personality 0, nobody
+        sub $8, %rsp
+        .cfi_adjust_cfa_offset 8
+        call thrower@PLT
+        add $8, %rsp
+        ret
+        .cfi_endproc""")]
+    for kind in "-pie", "-no-pie", "-static", "-static-pie":
+        t.prints(t.link("p", *parts, kind, cc="g++"), "3")
 
 
 @case

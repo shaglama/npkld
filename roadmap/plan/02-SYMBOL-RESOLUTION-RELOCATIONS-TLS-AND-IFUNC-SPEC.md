@@ -151,7 +151,7 @@ Each accepted type has a fixture with bytes worked out by hand at its smallest a
 | `PLT32`, `PLTOFF64` to such a symbol | its stub | its stub | its stub |
 | `SIZE32`, `SIZE64` of such a symbol | the same against the symbol | the same | the same |
 
-These errors are `NPKLD-REL-005`. A dynamic relocation in a section that isn't writable is one too (`NPKLD-REL-003`), unless `-z notext` is given: then `.dynamic` has `DT_TEXTREL` and `DF_TEXTREL`, and `--warn-textrel` names the sections (`NPKLD-REL-012`). The output section counts if a script says which one it is. In `.eh_frame`, and in a static PIE, which no loader moves, it stays an error. Doc 03 §2.4 has the tables that the loader reads.
+These errors are `NPKLD-REL-005`. A dynamic relocation in a section that isn't writable is one too (`NPKLD-REL-003`), unless `-z notext` is given: then `.dynamic` has `DT_TEXTREL` and `DF_TEXTREL`, and `--warn-textrel` names the sections (`NPKLD-REL-012`). The output section counts if a script says which one it is. `.eh_frame` gets distances in place of addresses, so it needs none (doc 03 §5.1). In a static PIE, which no loader moves, it stays an error. Doc 03 §2.4 has the tables that the loader reads.
 
 ### 2.3 Loads from the GOT that needn't be
 

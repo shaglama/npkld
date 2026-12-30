@@ -58,7 +58,8 @@ WAYS = {
     "gcc -O2 -fPIC -mtls-dialect=gnu2 -fno-plt": [
         "library -pie", "half -no-pie", "program -static"],
     "gcc -O2 -fno-pie -mcmodel=medium": ["program -no-pie", "program -static"],
-    "gcc -O2 -fno-pie -mcmodel=large": ["program -static", "half -no-pie"],
+    "gcc -O2 -fno-pie -mcmodel=large": [
+        "program -static", "half -no-pie", "program -pie -Wl,-z,notext", "half -pie -Wl,-z,notext"],
     "gcc -O2 -fPIC -mcmodel=large": ["library -pie", "program -pie"],
     "gcc -O1 -fPIE -fsplit-stack": ["program -pie -fsplit-stack"],
     "gcc -O0 -g -gz=zlib -fPIE": ["program -pie", "program -pie -Wl,--compress-debug-sections=zlib"],
@@ -76,7 +77,7 @@ WAYS = {
         f"program -pie {GC}", f"joined -static-pie {GC}"],
     "clang -O2 -fPIC -mtls-dialect=gnu2 -fno-plt": ["library -pie -Wl,-z,pack-relative-relocs", "program -pie"],
     "clang -O2 -fPIC -mcmodel=medium": ["library -pie", "program -pie"],
-    "clang -O2 -fno-pie -mcmodel=large": ["program -static"],
+    "clang -O2 -fno-pie -mcmodel=large": ["program -static", "program -pie -Wl,-z,notext"],
     "clang -O2 -fPIC -fbasic-block-sections=all": ["program -pie", "program -static"],
     "clang -O2 -fPIC -fpatchable-function-entry=4,2 -ffunction-sections -fstack-size-section": [f"library -pie {GC}"],
 }

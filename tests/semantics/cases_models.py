@@ -286,6 +286,27 @@ def exceptions_in_far_code(t):
             t.prints(t.link(f"p_{name}", *objs, kind, cc="g++"), "gone\ngone\ncaught one\n101 one")
 
 
+@case(differs={"lld": "refuses unwind records that hold addresses"})
+def far_code_for_one_place_is_moved(t):
+    """-z notext takes code that wasn't made for being moved, and exceptions find their way through that too."""
+    main = """
+        #include <cstdio>
+        #include <stdexcept>
+        int through(int); int caught(int); extern int gone;
+        int main(){
+            int first = caught(3);
+            try { through(5); } catch (const std::exception &e) { std::printf("%d %d %s\\n", first, gone, e.what()); } }"""
+    there = """
+        #include <stdexcept>
+        int gone; struct Guard { ~Guard(){ gone++; } };
+        int through(int n){ Guard g; if (n > 1) throw std::runtime_error("from there"); return n; }
+        int caught(int n){ try { return through(n); } catch (const std::exception &) { return 40 + gone; } }"""
+    objs = [t.obj(f"{name}.cc", src, "-O1", "-fno-pie", "-mcmodel=large") for name, src in (("main", main), ("there", there))]
+    t.prints(t.link("p", *objs, "-pie", "-Wl,-z,notext", cc="g++"), "41 2 from there")
+    t.link("libthere.so", objs[1], "-shared", "-Wl,-z,notext", cc="g++")
+    t.prints(t.link("q", objs[0], "libthere.so", "-pie", "-Wl,-z,notext", cc="g++"), "41 2 from there")
+
+
 @case(differs={"lld": "keeps the slot for operations without a prefix"})
 def operations_hold_addresses(t):
     """In a program at a fixed address, an operation with a slot of the GOT takes the address instead."""

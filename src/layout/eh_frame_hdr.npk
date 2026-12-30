@@ -88,6 +88,26 @@ func:has_copied_records = bool(Session->:s) never fails {
     pass false;
 };
 
+// For every live CIE, find the first one that is equal to it.
+pub func:match_cies = NIL(Session->:s) never fails {
+    int64:cap = 64i64;
+    while (cap < (s.eh_cies.count * 2i64)) decreases (s.eh_cies.count * 2i64) - cap { cap = cap * 2i64; }
+    List<int64>:seen = raw list_init::<int64>(cap); // hash table of CIE number + 1
+    for (int64:i in 0i64...cap) { drop list_push(@seen, 0i64); }
+    for (int64:ci in 0i64...s.eh_cies.count) {
+        if (!s.eh_cies[ci].live) { continue; }
+        int64:slot = ((raw cie_hash(s, @s.eh_cies[ci])) =>! int64) & (cap - 1i64);
+        int64:first = ci;
+        while (seen[slot] != 0i64 && first == ci) unbounded { // never more than half full
+            if (raw cies_equal(s, @s.eh_cies[seen[slot] - 1i64], @s.eh_cies[ci])) { first = seen[slot] - 1i64; }
+            else { slot = (slot + 1i64) & (cap - 1i64); }
+        }
+        if (first == ci) { seen[slot] = ci + 1i64; }
+        s.eh_cies[ci].canon_cie = first;
+    }
+    pass NIL;
+};
+
 // Find the CIEs that are equal, and give the live records their places. That
 // fixes the size of both sections.
 pub func:plan_eh_frame = NIL(Session->:s) never fails {
@@ -102,30 +122,17 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
     }
     int64:listed = 0i64;
     // Keep one of several equal live CIEs (doc 03 §5.1).
+    drop match_cies(s);
     uint64:off = 0u64;
-    int64:cap = 64i64;
-    while (cap < (s.eh_cies.count * 2i64)) decreases (s.eh_cies.count * 2i64) - cap { cap = cap * 2i64; }
-    List<int64>:seen = raw list_init::<int64>(cap); // hash table of CIE number + 1
-    for (int64:i in 0i64...cap) { drop list_push(@seen, 0i64); }
     for (int64:ci in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[ci];
         if (!c.live) { continue; }
-        int64:slot = ((raw cie_hash(s, @s.eh_cies[ci])) =>! int64) & (cap - 1i64);
-        int64:dup = 0i64 - 1i64;
-        while (seen[slot] != 0i64 && dup < 0i64) unbounded { // never more than half full
-            if (raw cies_equal(s, @s.eh_cies[seen[slot] - 1i64], @s.eh_cies[ci])) { dup = seen[slot] - 1i64; }
-            else { slot = (slot + 1i64) & (cap - 1i64); }
+        if (c.canon_cie != ci) {
+            s.eh_cies[ci].out_offset = s.eh_cies[c.canon_cie].out_offset;
+            continue;
         }
-        if (dup < 0i64) { seen[slot] = ci + 1i64; }
-        if (dup >= 0i64) {
-            c.canon_cie = dup;
-            c.out_offset = s.eh_cies[dup].out_offset;
-        } else {
-            c.canon_cie = ci;
-            c.out_offset = off;
-            off = off + c.length;
-        }
-        s.eh_cies[ci] = c;
+        s.eh_cies[ci].out_offset = off;
+        off = off + c.length;
     }
 
     // Assign output offsets to every live FDE.

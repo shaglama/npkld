@@ -27,7 +27,7 @@ SKIP = {
     "ELF64_SYM_SIZE", "ELF64_RELA_SIZE", "ELF64_DYN_SIZE",
     "VER_NDX_LOCAL", "VER_NDX_GLOBAL", "VER_NDX_HIDDEN",
     # Not in glibc's header: the psABI, LLVM, SFrame and the note of systemd define these.
-    "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SEC_LARGE_COMMON", "SHT_GNU_SFRAME", "FDO_NAME",
+    "SHF_X86_64_LARGE", "SHN_X86_64_LCOMMON", "SEC_LARGE_COMMON", "SHT_GNU_SFRAME", "SHT_CREL", "SHT_CREL_LLVM", "FDO_NAME",
     "SHT_LLVM_LINKER_OPTIONS", "SHT_LLVM_ADDRSIG", "SHT_LLVM_DEPENDENT_LIBRARIES", "SHT_LLVM_CALL_GRAPH_PROFILE",
 }
 # Not in the header of glibc 2.43 (binutils has them): compared if the header defines them.

@@ -168,7 +168,8 @@ func:in_symbol = bool(uint8:c) pure never fails {
     pass c == 95u8 || c == 36u8 || c == 46u8 || c >= 128u8; // _ $ . and what isn't ASCII
 };
 
-func:symbol_length = int64(string:text) never fails {
+// How much of a text belongs to the symbol that it begins with.
+pub func:symbol_length = int64(string:text) never fails {
     int64:n = 0i64;
     while (n < text.len && raw in_symbol(text.ptr[n])) decreases text.len - n { n = n + 1i64; }
     pass n;
@@ -177,7 +178,7 @@ func:symbol_length = int64(string:text) never fails {
 // A text that begins with a symbol, as people are to see it: with what the symbol is in C++,
 // unless --no-demangle. A version may follow the symbol, or an explanation.
 pub func:put_shown_name = NIL(Session->:s, Demangler->:names, TextBuf->:t, string:text) never fails {
-    if (!s.opts.demangle || !(raw str_starts(text, "_Z"))) { drop text_put(t, text); pass NIL; }
+    if (!s.opts.demangle || !(raw is_mangled(text))) { drop text_put(t, text); pass NIL; }
     if ((raw symbol_length(text)) < text.len) { drop text_put(t, raw shown_name(s, names, text)); pass NIL; }
     string:plain = raw demangle(names, text);
     if (plain.len > 0i64) { drop text_put(t, plain); } else { drop text_put(t, text); }

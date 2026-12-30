@@ -9,6 +9,8 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - [What npkld lacks](#what-npkld-lacks)
 - [Defaults](#defaults)
 - [Inputs and symbols](#inputs-and-symbols)
+- [Equal functions](#equal-functions)
+- [The order of sections](#the-order-of-sections)
 - [Linker scripts](#linker-scripts)
 - [Relocations and thread-local storage](#relocations-and-thread-local-storage)
 - [Joined objects](#joined-objects)
@@ -23,7 +25,7 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - **Text relocations need `-z notext`**, as with ld.lld. GNU ld only warns when the loader has to change code or constants.
 - **A common symbol doesn't take a member out of an archive** that defines it with a value, unless `--fortran-common` is given. It's the same with ld.lld.
 - **Functions are bound at the start**, unless `-z lazy` is given.
-- **Link-time optimization isn't there.** GCC's plugin isn't loaded.
+- **Link-time optimization needs no plugin.** npkld calls GCC's `lto-wrapper` itself and doesn't load GCC's library. Other plugins, such as LLVM's, have no effect.
 
 ## Coming from ld.lld
 
@@ -32,22 +34,24 @@ The suite in [`tests/semantics/`](../tests/semantics) checks this. Its cases say
 - **`__start_NAME` and `__stop_NAME` keep their sections** under `--gc-sections`, as with GNU ld. Give `-z start-stop-gc` for ld.lld's behavior.
 - **Version scripts may name symbols that don't exist**, as with GNU ld. Give `--no-undefined-version` for ld.lld's check. It looks at the exports only, not at names behind `local:`.
 - **Permitted undefined symbols become weak in programs.** ld.lld leaves them strong, so that under `-z now` the loader refuses to start the program.
+- **Link-time optimization is GCC's**, as with GNU ld, and not LLVM's.
 - **One thread.** ld.lld uses all processors. [PERFORMANCE.md](PERFORMANCE.md) compares them.
 
 ## What npkld lacks
 
-The others have these, and npkld refuses to do without them silently:
+The others have these. npkld leaves them out on purpose, and says so if something needs them:
 
-| Missing | What happens |
-|---|---|
-| Link-time optimization | `NPKLD-ELF-011` for objects without ordinary code |
-| Some script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) |
-| Flat images above 1 GiB | `NPKLD-LAY-002` |
-| An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` |
-| `--icf`, `--gdb-index` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) |
-| Any option that isn't on that page | `NPKLD-CLI-002` |
-
-Other machines than x86-64 and other systems than Linux aren't supported.
+| Missing | What happens | Why |
+|---|---|---|
+| Link-time optimization with LLVM | `NPKLD-ELF-011` for bitcode | Only LLVM's libraries can read bitcode. GCC has a separate program that compiles its own code for any linker; LLVM's part for that is in ld.lld. |
+| 32-bit code (`-m elf_i386`) and other processors | `NPKLD-CLI-003`, or `NPKLD-ELF-002` for an object | npkld is for x86-64 and Linux. |
+| Several threads | `--threads` has no effect | They would save a third of the time at most, see [PERFORMANCE.md](PERFORMANCE.md#large-links). |
+| Flat images above 1 GiB | `NPKLD-LAY-002` | Such an image is nearly all zeros, because a script has put two sections far apart. |
+| An `--image-base` that isn't a multiple of 4096 | `NPKLD-CLI-001` | Linux maps whole pages only, so it couldn't start the program. |
+| `.sframe` in the output | It's left out | Its format still changes with GNU's assembler. Whoever walks the stack has `.eh_frame`, which is always there. |
+| Two script commands | `NPKLD-SCR-003`, see [the list](LINKER-SCRIPTS.md#not-supported) | No manual describes them. |
+| `--gdb-index` and other options | `NPKLD-CLI-003`, see [the list](OPTIONS.md#refused) | The list has a reason for each. |
+| Any option that isn't on that page | `NPKLD-CLI-002` | |
 
 ## Defaults
 
@@ -92,7 +96,30 @@ GCC passes `-dynamic-linker` and `--eh-frame-hdr` anyway, and on many distributi
 - Libraries that an object asks for itself, as with Clang's `#pragma comment(lib, ...)`, are linked, as with ld.lld. GNU ld takes no notice of that.
 - `--unique` leaves sections with usual names together, as with GNU ld. ld.lld has it without patterns, and then joins no sections at all.
 - GNU ld adds a symbol for each version that a library has, called like the version. npkld and ld.lld don't.
+- Relocations in the compact form that Clang writes with `--crel` are read, as by ld.lld. GNU ld refuses such objects.
 - The messages in `.gnu.warning.*` sections, which GNU ld prints for functions like `tmpnam`, are left out without a word.
+
+## Equal functions
+
+`--icf` is an option of ld.lld (and of gold). GNU ld doesn't have it.
+
+- `--icf=safe` works for objects of all compilers, since npkld looks at how they use their functions. ld.lld only takes functions from objects with a list of used addresses, as Clang writes it. It folds nothing of GCC's, or of objects that went through `strip` or `ld -r`.
+- Functions are equal only if their unwind records are. ld.lld doesn't compare these. With `--icf=all` it then folds the rarely used parts that GCC splits off (`.text.unlikely.*`) of functions with different stack frames, and a program that throws an exception from there crashes.
+- Functions with handlers for exceptions are folded if the handlers are equal too. ld.lld never folds them.
+- What belongs to a function by `SHF_LINK_ORDER` has to be equal. ld.lld drops it with the function, without looking.
+- `__attribute__((retain))`, `KEEP` and `--unique` keep a section from being folded. ld.lld takes no notice of them there.
+- With `--emit-relocs`, debug information about a function that was left out has no relocation for its address. ld.lld keeps one that leads to the other function, though the field holds 0.
+
+## The order of sections
+
+GNU ld has `--section-ordering-file`, and ld.lld has the other [options for the order](OPTIONS.md#the-order-of-sections).
+
+- `#` begins a comment anywhere in a line of these files. ld.lld only knows it at the start.
+- If both `--symbol-ordering-file` and `--call-graph-ordering-file` are given, the first counts. ld.lld refuses that. It also warns about names that occur twice or whose section was dropped.
+- A list doesn't change in which order constructors run. ld.lld moves them too.
+- `hfsort` and `cdsort` are one method, called C3. In ld.lld, `cdsort` is another one, and the default.
+- `--print-symbol-order` works for each of them, and for `--symbol-ordering-file`. ld.lld writes nothing with `cdsort`.
+- `--shuffle-sections` gives another order than ld.lld with the same number.
 
 ## Linker scripts
 
@@ -194,8 +221,9 @@ With `--emit-relocs`, every relocation that npkld keeps says how the bytes in it
 ## Reports and messages
 
 - Messages have [codes](DIAGNOSTICS.md). The words `undefined symbol: NAME` are the same as in ld.lld.
-- For a reference from data, a message names the object that has the bytes, but not the line where it's defined. GNU ld and ld.lld look that up in the debug information too.
-- Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both. Names that Rust makes in its newer form, which begin with `_R`, are shown as they are. The others know them.
+- For a reference from data, a message names the line where the variable is declared, wherever in it the reference stands. GNU ld and ld.lld only do so for what is at its start.
+- Names of C++ look as GNU ld shows them, such as `Box<Box<int> >`; ld.lld writes `Box<Box<int>>`. `extern "C++"` takes both.
+- Names of Rust, in both of their forms, also look as with GNU ld, except that what a compiler adds to a symbol is shown as for C++: `core::fmt::write [clone .llvm.123]`. Constants have the digits that they have in Rust, where GNU ld leaves out the first one of numbers above 64 bits.
 - `-Map` writes the columns of ld.lld. GNU ld has another format. A map that can't be written is an error; for GNU ld it isn't. The table of `--cref` looks like GNU ld's, but leaves out names that only libraries have, and doesn't tell versions apart.
 - `--print-gc-sections` writes to standard output, as ld.lld does. GNU ld uses standard error.
 - `--dependency-file` lists the members of thin archives, which the others leave out, and escapes blanks, `$` and `#` as `make` wants it.

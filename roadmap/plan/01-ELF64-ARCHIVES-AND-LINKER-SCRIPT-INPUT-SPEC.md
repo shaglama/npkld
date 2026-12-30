@@ -20,8 +20,9 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - **Large data**, which the medium code model may put further away than 2 GiB, is a loaded section with the flag `SHF_X86_64_LARGE`, or one called `.ldata`, `.lrodata` or `.lbss`, with or without a period and more behind it: GCC forgets the flag for some, and other linkers join them by their names. Code and thread-local sections never count as large data.
 - `SHT_NOBITS` sections have a size and no bytes; their `sh_offset` isn't checked.
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
-- Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
-- An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
+- Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section. `SHT_REL` is refused, except for what Clang says about who calls whom (doc 03 §1.1). `SHT_CREL`, the compact form, is unpacked behind the files (`src/input/crel.npk`): it has to fill its section exactly, and to have addends.
+- A section of an unknown type is refused if the type is one that all systems share, or one that belongs to programs and the section is loaded. Others are copied.
+- An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`), unless GCC compiles it (§1.9). One with ordinary code beside it is an ordinary object then.
 - Libraries that an object names itself are inputs too (§1.8).
 - `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
 - Symbol, string and relocation tables are about the object and never contents, whatever their flags say.
@@ -39,7 +40,7 @@ A symbol of a dropped section may still be referred to: by debug and unwind sect
 
 - Merged: `SHF_MERGE` with `SHF_STRINGS` and entry size 1, 2 or 4, and `SHF_MERGE` alone with entry size 1 to 64, when the size is a multiple of the entry size, the section isn't writable, executable or thread-local, and no relocation applies **to** it. Any other mergeable section is kept whole, as an ordinary one, and so is one whose last string has no end.
 - Two pieces are the same when their bytes are the same. The hash finds candidates, and the comparison decides. Pieces are kept apart by output section, flags and entry size, and strings also by alignment; constants of several alignments share a pool with the greatest. Each piece is placed at the alignment of its pool.
-- No tail merging ("abc" and "bc"): a possible later step.
+- With `-O2`, a string that another one of its pool ends with has its place in that one, as "bc" in "abc" (`src/resolve/str_tails.npk`). It has to be aligned there as its pool asks.
 - **Finding the piece a relocation means.** For a named symbol it's the piece that holds `st_value`, and the addend is added afterwards. For a section symbol it's the piece that holds `st_value + r_addend`, with the addend as it is. Assemblers only write a section symbol if nothing but the place in the section is in the addend, and otherwise name the string's own symbol. So this is right for addresses and for distances in data, and Clang's tables of distances to strings count on it.
 - **Sections that stay whole.** A reference by the section symbol to outside the section fits no piece. If it's a distance in code, the addend is also less by the bytes from the field to the end of the instruction, and nothing says how many those are: 4 for a plain `disp32`, more with an immediate behind it. NASM writes such references. Clang does too if the rest of the addend comes out as 0, and then nothing has to be added back. The two can't be told apart. In both cases the section is kept as it is, as if it weren't mergeable. So it is if a named symbol stands at its end, where no piece is: such a label ends a table, and only makes sense behind what's in front of it.
 - Fixture: `.rodata.str1.1` with three strings, a reference to the middle of the second by an address and by a distance in data, both against the section symbol.
@@ -76,6 +77,29 @@ Such a definition is weaker than any other in an object, a script or an option, 
 A section of the type `SHT_LLVM_DEPENDENT_LIBRARIES` (`0x6FFF4C04`), which Clang calls `.deplibs`, has names with a zero byte behind each. They are looked up when all inputs of the command line and the archive members they need are there, each name once, in the order of the objects: first as `-lNAME` would do it, then as a file NAME in the directories of `-L` or here. A name that leads nowhere is `NPKLD-CLI-005`. `-Bstatic` and `--as-needed` hold as they do at the end of the command line. What is found this way can take members and ask for more libraries in turn.
 
 A section that goes with a dropped group asks for nothing. With `-r` the names stay in the object, and with `--no-dependent-libraries` nobody looks at them.
+
+### 1.9 GCC's own code (`src/input/gcc_code.npk`, `src/driver/lto.npk`)
+
+Only with `-plugin-opt=…/lto-wrapper`. An object with a section `.gnu.lto_.symtab.ID` then counts for the names in it, whatever else it has. An entry is: the name with a zero byte behind it, that of its COMDAT group in the same way, one byte for the kind (0 defined, 1 weak, 2 undefined, 3 weak and undefined, 4 common), one for the visibility (0 default, 1 protected, 2 internal, 3 hidden), the size in 8 bytes, and the number of the symbol in 4. An entry that ends too early or has other numbers is `NPKLD-ELF-008`. An object that `ld -r` has made can have several such sections.
+
+These names resolve like those of any object, with groups and archives. When all is settled, before anything is dropped, the file of `-fresolution=` is written, if there is one: the number of objects, and for each a line with its name and the number of its symbols, then for each symbol its number, the ID in hexadecimal, what became of it, and its name:
+
+| Word | For a symbol that |
+| :--- | :--- |
+| `PREVAILING_DEF` | counts, and that ordinary code, an option or a script refers to, or a later link may (`-r`) |
+| `PREVAILING_DEF_IRONLY` | counts, and only GCC's code refers to it |
+| `PREVAILING_DEF_IRONLY_EXP` | the same, but the output exports it |
+| `PREEMPTED_REG`, `PREEMPTED_IR` | is defined better elsewhere: by ordinary code, an option or a script, or in GCC's code |
+| `RESOLVED_IR`, `RESOLVED_EXEC`, `RESOLVED_DYN` | is undefined here, but defined in GCC's code, elsewhere in the output, or in a library |
+| `UNDEF` | is defined nowhere |
+
+Of several definitions in one object the strongest counts: an ordinary one, the largest common one, a weak one.
+
+Then `lto-wrapper` gets `-fresolution=FILE`, `-flinker-output=` with `exec`, `pie`, `dyn` or `rel`, or `nolto-rel` if ordinary objects are among the inputs of `-r`, and the names: `PATH`, or `ARCHIVE@0xOFFSET` for a member, where OFFSET is that of its contents. `-linker-output-known` leaves out the second. If the arguments have more than 100,000 bytes, they stand in `FILE.args`, which is removed afterwards. On its standard output `lto-wrapper` names the objects that it has made, one on each line. If its exit code isn't 0, that's `NPKLD-ELF-013`.
+
+The link begins again with these objects behind the input that brought the first GCC's code. What was compiled has no names any more. If the link needs another member with GCC's code now, it's too late for it, and it counts as an ordinary object.
+
+Without `lto-wrapper`, `-r` copies GCC's sections if all objects have some. If only a few do, they are left out, and an object that has nothing else is an error.
 
 ## 2. Archives (`src/input/archive.npk`)
 
@@ -139,6 +163,8 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 - Patterns are tried in the order in which the scripts were read, not in the one in which the sections stand. So those of `INSERT` come before the built-in ones.
 - Orphans look for a place among the sections of the layout itself, not among those that were added.
 - With `-r` all of this is ignored.
+
+**`--section-ordering-file`** is read before all scripts, as the inside of a `SECTIONS`. When the order of the statements is known, what it has for an output section goes to the front of the statements of that section. Its patterns so come before the others of the same output section, but behind those of output sections further up: patterns are sorted by the place of their output section.
 
 **Rounds.** The statements are gone through from top to bottom, again and again until no address, no size and no symbol changes: at most 16 times, or it's `NPKLD-SCR-013`. One more round then reports what's wrong, and notes the data and the gaps that go into the file.
 
@@ -226,7 +252,7 @@ A symbol of a shared library is known by name **and** version.
 - A table that's too short, or whose entries point outside of it, is `NPKLD-ELF-010`.
 - **Version scripts**: `{ global: …; local: …; };` and `NAME { … } PARENT;`, names with `*`, `?`, `[…]` and a backslash that takes the meaning from what follows, names in quotes, which stand for themselves, and the blocks `extern "C"` and `extern "C++"`, also in one another. The names in the latter are compared with what a symbol stands for in C++, with or without a blank in `> >`, or with the symbol if it isn't one of C++. `local:` takes a symbol out of `.dynsym`. It doesn't change its ELF visibility, though a symbol that isn't exported can't be replaced either. A named node becomes a definition with its parent. `VERSION { … }` in a linker script has the same in its braces, and is one more file.
 - **Which rule counts** for a symbol: that of the first version with just its name; without one that of the last version with a pattern for it behind `global:`, then of the last with one behind `local:`, then of the last with `*`. If one version has the name or `*` in both places, `global:` does. GNU `ld` has the same order. A name that occurs twice and means something else each time is a warning (`NPKLD-SCR-022`).
-- **What symbols stand for in C++** is in the *Itanium C++ ABI*, §5.1. `npkld` writes it as `c++filt` does, with a blank in `> >`. A symbol that isn't built by those rules stands for itself, and so does one that is nested more than 240 deep or would give more than 64 KiB of text.
+- **What symbols stand for in C++** is in the *Itanium C++ ABI*, §5.1. `npkld` writes it as `c++filt` does, with a blank in `> >`. A symbol that isn't built by those rules stands for itself, and so does one that is nested more than 240 deep or would give more than 64 KiB of text. **Symbols of Rust** that begin with `_R` are described in its RFC 2603 and in the rustc book. Its older ones are built like those of C++, with a hash as the last part, which isn't shown.
 - Errors in a script (`NPKLD-SCR-011`): a parent that hasn't been declared, a version declared twice, and a block without a name in a file with others. With `--no-undefined-version`, a name that nothing defines is one too (`NPKLD-SYM-011`); patterns may match nothing.
 - A symbol that an object names `foo@@V` or `foo@V` with `.symver` has that version, whatever other blocks say about `foo`. The script must have it (`NPKLD-SYM-009`). If `foo` matches the `local:` part of the block of `V` and nothing in its `global:` part, it isn't exported. GNU `ld` goes by the same rule. So does `ld.lld` for `foo@V`; it hides `foo@@V` if any block names `foo` behind `local:`, but not for a pattern there.
 - `--version-script`, `--dynamic-list` and `--export-dynamic-symbol-list` may be given several times, and all of them count. A dynamic list is `{ name; pattern; };`. In a program it adds exports; a shared library binds everything to itself that the list doesn't name.

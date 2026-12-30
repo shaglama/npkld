@@ -15,11 +15,11 @@ npkld: NPKLD-SYM-001 [Error] b.o:.bss+0x0: duplicate symbol definition: init
   note: previous definition: a.o:.bss+0x0
 ```
 
-After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it, and the function or object that has the bytes there. If the file has debug information (`-g`), the line of the source follows in brackets. If the place refers to a symbol that the rest of the message doesn't name, that stands behind the offset, in quotes: `a.o:.text+0x7 'counter' in main (a.c:12)`.
+After the code and the severity comes the place, as far as it is known: the file, with the archive member in brackets, the section and the offset in it, and the function or object that has the bytes there. If the file has debug information (`-g`), the line of the source follows in brackets: that of the code, or the one that declares the variable. If the place refers to a symbol that the rest of the message doesn't name, that stands behind the offset, in quotes: `a.o:.text+0x7 'counter' in main (a.c:12)`.
 
 Then come the text for the code and the details. Notes name other places that have to do with it.
 
-Names of C++ are shown as its source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
+Names of C++ and Rust are shown as the source has them, `ns::Foo::bar(int)` for the symbol `_ZN2ns3Foo3barEi`. With [`--no-demangle`](OPTIONS.md#reports) you see the symbols themselves.
 
 Messages go to standard error at the end of the link. npkld reports everything it finds in a phase, for instance all undefined symbols, before it stops.
 
@@ -86,6 +86,7 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
 | `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` or `--no-define-common` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections, or `--compress-sections` with one that is loaded. |
 | `NPKLD-CLI-008` | Warning | library is for another kind of processor, so the search goes on | `-l` has found a library for another processor, or for programs of 32 bits, and takes the next one of this name. If there is none, you have only the wrong one. `--no-warn-search-mismatch` turns this off. |
+| `NPKLD-CLI-009` | Warning | the program for --error-handling-script failed | It can't be started, or ended with an error. It's said once. |
 | `NPKLD-OUT-001` | Fatal | failed to write output file | The output, a report, the dependency file or the archive of `--reproduce` can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
@@ -95,17 +96,19 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | Code | Severity | Text | What it means |
 |---|---|---|---|
 | `NPKLD-ELF-001` | Error | invalid ELF magic | An archive member that the index names isn't an ELF file. |
-| `NPKLD-ELF-002` | Error | unsupported or invalid ELF header field | Most often an object for another machine, or a 32-bit one. Or a program that is linked already: `-R FILE` takes [its names](OPTIONS.md#names-of-another-program). |
+| `NPKLD-ELF-002` | Error | unsupported or invalid ELF header field | Most often an object for another machine, or a 32-bit one. Or a program that is linked already: `-R FILE` takes [its names](OPTIONS.md#names-of-another-program). Or a section has a type that no standard knew when npkld was written, so that leaving it out could go wrong. |
 | `NPKLD-ELF-003` | Error | truncated ELF structure | The file ends too early, or a table points behind its end. |
 | `NPKLD-ELF-004` | Error | invalid section index or SHT_SYMTAB_SHNDX | A symbol is in a section that doesn't exist. |
 | `NPKLD-ELF-005` | Error | ELF file has no section headers | They were removed, for instance by `sstrip`. |
 | `NPKLD-ELF-006` | Error | invalid SHT_GROUP section | A group of sections lists one that doesn't exist, or that is in another group. |
 | `NPKLD-ELF-007` | Error | a compressed section cannot be unpacked | Its method is unknown, its data is damaged, or it is one that a program loads, which may not be compressed. |
 | `NPKLD-ELF-008` | Error | invalid symbol table entry | A symbol table is damaged, or there are several. Or a program that `-R` names has none, as it's stripped. |
-| `NPKLD-ELF-009` | Error | invalid relocation section | Its entries have the wrong size, or it is for a section that doesn't exist. |
+| `NPKLD-ELF-009` | Error | invalid relocation section | Its entries have the wrong size or are damaged, or it is for a section that doesn't exist. |
 | `NPKLD-ELF-010` | Error | invalid GNU symbol version table | The versions of a shared library's symbols can't be read. |
-| `NPKLD-ELF-011` | Error | the file holds code for link-time optimization only, which is not supported | Compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. |
+| `NPKLD-ELF-011` | Error | the file holds only code for link-time optimization, and nobody compiles it | GCC compiles its own code if you [link with `gcc`](OPTIONS.md#link-time-optimization). Otherwise compile without `-flto`, or with `-ffat-lto-objects`, which adds ordinary code. That's also what to do about code of `clang -flto`. |
 | `NPKLD-ELF-012` | Error | a shared library cannot be linked statically | It stands behind `-static` or `-Bstatic`, or the output is a flat image or an object (`-r`). |
+| `NPKLD-ELF-013` | Error | link-time optimization failed | GCC says why, right in front of this message. The details have the program that npkld has called, and how it ended. |
+| `NPKLD-ELF-014` | Warning | the output has no code for link-time optimization, because some of the inputs have none | With `-r`: objects with and without such code can't become one that has both. The output is all right, but a later link can't optimize it. |
 
 ### Archives
 
@@ -140,7 +143,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-016` | Error | PHDRS cannot be laid out | The headers in the script contradict the sections, for instance if they have no room in front of them. |
 | `NPKLD-SCR-017` | Error | the output cannot do without a discarded section | `/DISCARD/` took a section of npkld's own to which code refers. |
 | `NPKLD-SCR-018` | Warning | output section is not aligned as its contents need | The script gives an address that isn't aligned. Add `ALIGN`. |
-| `NPKLD-SCR-019` | Error | no such output section to INSERT others beside | `INSERT AFTER` or `INSERT BEFORE` names a section that neither the other scripts nor the [built-in one](LINKER-SCRIPTS.md#the-built-in-script) have. |
+| `NPKLD-SCR-019` | Error | the linker script has no such output section | `INSERT AFTER`, `INSERT BEFORE` or a file for `--section-ordering-file` names a section that neither the other scripts nor the [built-in one](LINKER-SCRIPTS.md#the-built-in-script) have. |
 | `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
 | `NPKLD-SCR-021` | Error | reference between output sections that NOCROSSREFS keeps apart | Also for `NOCROSSREFS_TO`, and for `NOCROSSREFS` in an [`OVERLAY`](LINKER-SCRIPTS.md#overlays). Such sections may never be in memory together. Move what both need to a section that always is. |
 | `NPKLD-SCR-022` | Warning | a version script has a name twice, and only one of them counts | It's the one in the first version, and the one behind `global:` if both are in the same one. See [which line counts](OPTIONS.md#version-scripts). |
@@ -161,6 +164,7 @@ The details begin with the number of the line.
 | `NPKLD-SYM-009` | Error | the version script has no such version | An object asks for it with `.symver`. |
 | `NPKLD-SYM-010` | Error | undefined symbol of a shared library | A library among the inputs needs something that neither the program nor any other input has. `--allow-shlib-undefined` turns the check off. |
 | `NPKLD-SYM-011` | Error | a version script names a symbol that isn't defined | `--no-undefined-version`. |
+| `NPKLD-SYM-012` | Warning | an option names a symbol that isn't defined | `--keep-unique`, or a line in the file of `--symbol-ordering-file` or `--call-graph-ordering-file`. `--no-warn-symbol-ordering` turns it off for the files. |
 
 ### Relocations
 

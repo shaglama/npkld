@@ -143,7 +143,7 @@ func:needs_pic = bool(Session->:s, InputSec->:sec, int64:ri) never fails {
 
 // What keeps the program from having an address of its own for a library's symbol, or 0.
 func:why_not_fixed = int64(Session->:s, Symbol->:g) never fails {
-    if (g.lib_vis == STV_PROTECTED) { pass SYM_COPY_PROTECTED; }
+    if (g.lib_vis == STV_PROTECTED && (g.def_type != STT_FUNC || !s.opts.own_addresses)) { pass SYM_COPY_PROTECTED; }
     if (g.def_type == STT_FUNC) { pass 0i64; }
     // Neither can be done without knowing which it is.
     if (g.def_type != STT_OBJECT && g.def_type != STT_COMMON) { pass REL_NEEDS_PIC; }

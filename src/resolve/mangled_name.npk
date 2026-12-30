@@ -15,10 +15,10 @@ use "../io/text_buf.npk".*;
 use "../io/region.npk".*;
 use "./intern.npk".*;
 
-pub fixed int64:NONE    = 0i64 - 1i64;
-pub fixed int64:DEEPEST = 240i64;    // brackets within brackets
-fixed int64:LONGEST     = 65536i64;  // of a text; repeated parts can make it grow without end
-fixed int64:PATIENCE    = 50000i64;  // Nodes that are made or looked at for one symbol
+pub fixed int64:NONE     = 0i64 - 1i64;
+pub fixed int64:DEEPEST  = 240i64;    // brackets within brackets
+fixed int64:LONGEST      = 65536i64;  // of a text; repeated parts can make it grow without end
+pub fixed int64:PATIENCE = 50000i64;  // Nodes that are made or looked at for one symbol
 
 // A list is an Item for each of its members, or NONE. "Name", "type" and so on are Nodes.
 #[derive(Copy)]
@@ -128,7 +128,11 @@ pub struct:Demangler = {
     int64:scope;         // whose arguments T_ stands for: an Item with a list and the scope outside
     int64:lambda;        // whose parameters are written, which may have T_ for their types
     int64:element;       // which one of a Pack an Expansion is at, or NONE
-    bool:is_rust;
+    bool:is_rust;        // in the older form
+    // the newer form of Rust
+    bool:silent;         // it's read on without writing
+    int64:bound;         // how many lifetimes have a name here
+    List<uint64>:letters; // of a name that isn't ASCII
 };
 
 pub func:demangler_new = Demangler() never fails {
@@ -136,18 +140,45 @@ pub func:demangler_new = Demangler() never fails {
         nodes: raw list_init::<Node>(64i64), parts: raw list_init::<int64>(32i64), pos: 0i64, patience: 0i64, ok: true,
         has_args: false, no_return: false, quals: 0i64, condition: NONE, is_conversion: false,
         text: TextBuf{ mem: raw region_reserve(LONGEST) }, last: 0u8, scope: NONE, lambda: NONE,
-        element: NONE, is_rust: false
+        element: NONE, is_rust: false, silent: false, bound: 0i64, letters: raw list_init::<uint64>(32i64)
     };
+};
+
+// --- writing
+
+pub func:say = NIL(Demangler->:p, string:t) never fails {
+    if (t.len == 0i64 || p.silent) { pass NIL; }
+    // Numbers are short enough to be left out here.
+    if (!p.ok || (t.len + 32i64) > (p.text.mem.cap - p.text.mem.used)) { p.ok = false; pass NIL; }
+    drop text_put(@p.text, t);
+    p.last = t.ptr[t.len - 1i64];
+    pass NIL;
+};
+
+// `n` bytes of the symbol, from `at` on.
+pub func:say_part = NIL(string:src, Demangler->:p, int64:at, int64:n) never fails {
+    if (n == 0i64 || p.silent) { pass NIL; }
+    if (!p.ok || (n + 32i64) > (p.text.mem.cap - p.text.mem.used)) { p.ok = false; pass NIL; }
+    drop text_put_part(@p.text, src, at, n);
+    p.last = src.ptr[at + n - 1i64];
+    pass NIL;
+};
+
+pub func:say_number = NIL(Demangler->:p, int64:v) never fails {
+    if (!p.ok || p.silent) { pass NIL; }
+    drop text_dec(@p.text, v =>! uint64, 0i64);
+    p.last = 48u8;
+    pass NIL;
 };
 
 // --- letters
 
-func:peek = uint8(string:src, Demangler->:p, int64:k) never fails {
+pub func:peek = uint8(string:src, Demangler->:p, int64:k) never fails {
     int64:i = p.pos + k;
     pass is (i < src.len) : src.ptr[i] : 0u8;
 };
 
-func:sees = bool(string:src, Demangler->:p, string:t) never fails {
+pub func:sees = bool(string:src, Demangler->:p, string:t) never fails {
     if (t.len > (src.len - p.pos)) { pass false; }
     for (int64:i in 0i64...t.len) {
         if (src.ptr[p.pos + i] != t.ptr[i]) { pass false; }
@@ -156,7 +187,7 @@ func:sees = bool(string:src, Demangler->:p, string:t) never fails {
 };
 
 // If `t` comes next, go past it.
-func:takes = bool(string:src, Demangler->:p, string:t) never fails {
+pub func:takes = bool(string:src, Demangler->:p, string:t) never fails {
     if (!(raw sees(src, p, t))) { pass false; }
     p.pos = p.pos + t.len;
     pass true;
@@ -170,7 +201,7 @@ pub func:is_lower = bool(uint8:c) pure never fails {
     pass c >= 97u8 && c <= 122u8;
 };
 
-func:has_byte = bool(string:t, uint8:c) never fails {
+pub func:has_byte = bool(string:t, uint8:c) never fails {
     for (int64:i in 0i64...t.len) {
         if (t.ptr[i] == c) { pass true; }
     }
@@ -1005,18 +1036,22 @@ func:read_encoding = int64(string:src, Demangler->:p, int64:depth) decreases dep
     pass raw add(p, Kind.Entity, n, type_, list, terms);
 };
 
-// Behind the name, compilers say from what they made another function: foo.cold, foo.part.0
-func:read_clones = int64(string:src, Demangler->:p, int64:what) never fails {
+// Behind the name, compilers say from what they made another function: foo.cold, foo.part.0. The
+// number can be a long one: foo.llvm.12345678901234567890
+pub func:read_clones = int64(string:src, Demangler->:p, int64:what) never fails {
     int64:n = what;
     while (p.ok && raw takes(src, p, ".")) decreases src.len - p.pos {
         int64:at = p.pos - 1i64;
-        while (raw is_lower(raw peek(src, p, 0i64)) || raw sees(src, p, "_")) decreases src.len - p.pos { p.pos = p.pos + 1i64; }
-        bool:is_word = p.pos > (at + 1i64);
-        if (!is_word && (raw read_number(src, p)) == NONE) { p.ok = false; }
-        // Numbers belong to the word in front of them.
-        while (p.ok && raw sees(src, p, ".") && raw is_digit(raw peek(src, p, 1i64))) decreases src.len - p.pos {
+        uint8:c = raw peek(src, p, 0i64);
+        while (raw is_lower(c) || raw is_digit(c) || c == 95u8) decreases src.len - p.pos {
             p.pos = p.pos + 1i64;
-            discard(raw read_number(src, p));
+            c = raw peek(src, p, 0i64);
+        }
+        if (p.pos == (at + 1i64)) { p.ok = false; }
+        // Numbers belong to the word in front of them.
+        while (raw sees(src, p, ".") && raw is_digit(raw peek(src, p, 1i64))) decreases src.len - p.pos {
+            p.pos = p.pos + 2i64;
+            while (raw is_digit(raw peek(src, p, 0i64))) decreases src.len - p.pos { p.pos = p.pos + 1i64; }
         }
         n = raw add(p, Kind.Clone, n, at, p.pos - at, NONE);
     }

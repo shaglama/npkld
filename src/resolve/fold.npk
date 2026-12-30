@@ -1,0 +1,491 @@
+// Identical functions, and identical constants, are in the output once (--icf, plan doc 03
+// section 3.1).
+//
+// Two sections are the same if their bytes are, and their relocations lead to the same places.
+// They may also lead to sections that are the same in turn, even to each other: so all that
+// could be the same count as that at first, and are taken apart by what they refer to until
+// nothing changes any more. That goes by hash values. In the end all bytes are compared.
+
+mod:fold;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/synth_syms.npk".*;
+use "../resolve/str_merge.npk".*;
+use "../resolve/gc_merge.npk".*;
+use "../input/reloc_view.npk".*;
+use "../input/eh_split.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "../io/text_buf.npk".*;
+use "../layout/eh_frame_hdr.npk".*;
+use "../layout/script_match.npk".*;
+use "../layout/sec_group.npk".*;
+use "./addr_uses.npk".*;
+
+fixed int64:NONE = -1i64;
+
+// A section that is compared with others.
+#[derive(Copy)]
+struct:Unit = {
+    int64:sec;           // its index in Session.input_secs
+    bool:goes_along;     // it describes another one (SHF_LINK_ORDER), and stays or goes with that
+    int64:first_edge;    // the units it refers to, in Search.edges
+    int64:edge_count;
+    uint64:hash;         // of what is known about it. Different values mean different sections
+    uint64:next;         // the one of the next round
+    int64:same;          // the first unit that is equal to it
+};
+
+struct:Search = {
+    Graph:graph;         // the records and the descriptions of each section
+    List<Unit>:units;
+    List<int64>:unit_of; // by section
+    List<int64>:edges;
+    List<bool>:used;     // by section: it needs an address of its own
+};
+
+// What a relocation leads to.
+#[derive(Copy)]
+enum:GoalKind = {
+    GoalNumber;          // no place at all
+    GoalUnit;            // number `what` of Search.units
+    GoalPiece;           // number `what` of Session.pieces: a string, or a constant
+    GoalSection;         // any other section, with the index `what`
+    GoalSymbol;          // a symbol whose place isn't known, or isn't all that matters
+    GoalLocal;           // the same for a local one, number `what` of Session.input_syms
+};
+
+#[derive(Copy)]
+struct:Goal = {
+    GoalKind:kind;
+    int64:what;
+    uint64:at;           // the offset in it
+    uint64:add;          // the addend, if it isn't a part of that
+};
+
+// --- what can be folded ------------------------------------------------------
+
+func:can_fold = bool(Session->:s, InputSec->:sec) never fails {
+    if (sec.discarded || !sec.live || sec.file.i <= 0i64 || sec.sh_type != SHT_PROGBITS || sec.sh_size == 0u64) { pass false; }
+    if (sec.body != SecBody.FromFile || (sec.sh_flags & SHF_ALLOC) == 0u64 || (raw is_eh_frame(s, sec))) { pass false; }
+    if ((sec.sh_flags & (SHF_TLS | SHF_LINK_ORDER | SHF_GNU_RETAIN)) != 0u64) { pass false; }
+    string:name = raw str_text(s, sec.name);
+    // What only the loader writes to is a constant for the program.
+    if ((sec.sh_flags & SHF_WRITE) != 0u64 && !(raw in_family(name, ".data.rel.ro"))) { pass false; }
+    // Pieces of one function from several files, and what a program walks through from
+    // __start_NAME to __stop_NAME.
+    if (raw one_of(".init .fini", name) || (raw is_c_ident(name))) { pass false; }
+    InputFile->:f = @s.files[sec.file.i - 1i64];
+    if (f.is_data || f.split_stack) { pass false; } // calls in the latter may still be changed
+    pass !(raw script_keeps(s, sec)) && !(raw is_unique(s, sec));
+};
+
+func:add_unit = NIL(Search->:x, int64:si, bool:goes_along) never fails {
+    if (x.unit_of[si] != NONE) { pass NIL; }
+    x.unit_of[si] = x.units.count;
+    drop list_push(@x.units, Unit{ sec: si, goes_along: goes_along, first_edge: 0i64, edge_count: 0i64,
+                                   hash: 0u64, next: 0u64, same: x.units.count });
+    pass NIL;
+};
+
+// Find all units: first those that can be folded, then the loaded sections that describe them.
+func:choose_units = NIL(Session->:s, Search->:x) never fails {
+    for (int64:i in 0i64...s.input_secs.len) {
+        if (!x.used[i] && (raw can_fold(s, @s.input_secs[i]))) { drop add_unit(x, i, false); }
+    }
+    int64:k = 0i64;
+    while (k < x.units.count) unbounded { // every section is added once
+        int64:about = x.graph.order_first[x.units[k].sec];
+        while (about != NONE) unbounded { // a chain
+            if ((s.input_secs[about].sh_flags & SHF_ALLOC) != 0u64) { drop add_unit(x, about, true); }
+            about = x.graph.order_next[about];
+        }
+        k = k + 1i64;
+    }
+    pass NIL;
+};
+
+// --- what they refer to ------------------------------------------------------
+
+func:goal_in = Goal(Session->:s, Search->:x, SecId:home, uint64:value, uint64:add, bool:is_sum, bool:by_section) never fails {
+    int64:si = home.i - 1i64;
+    if (s.input_secs[si].body == SecBody.Pieces) {
+        bool:selects = by_section && is_sum; // the addend says which piece it is
+        uint64:off = is (selects) : (value +% add) : value;
+        int64:piece = raw find_piece(s, @s.input_secs[si], off);
+        if (piece >= 0i64) {
+            uint64:at = off - ((s.pieces[piece].pos - s.pieces[s.input_secs[si].first_piece].pos) =>! uint64);
+            if (selects) { pass Goal{ kind: GoalKind.GoalPiece, what: piece, at: at, add: 0u64 }; }
+            pass Goal{ kind: GoalKind.GoalPiece, what: piece, at: is (is_sum) : (at +% add) : at, add: is (is_sum) : 0u64 : add };
+        }
+    }
+    int64:k = x.unit_of[si];
+    pass Goal{ kind: is (k != NONE) : GoalKind.GoalUnit : GoalKind.GoalSection, what: is (k != NONE) : k : si,
+               at: is (is_sum) : (value +% add) : value, add: is (is_sum) : 0u64 : add };
+};
+
+func:goal_of = Goal(Session->:s, Search->:x, int64:first_sym, InputReloc:rel) never fails {
+    InputSym:isym = s.input_syms[first_sym + rel.sym_index];
+    uint64:add = rel.r_addend =>! uint64;
+    uint32:rt = raw reloc_base(rel.r_type);
+    bool:about_symbol = rt == R_X86_64_SIZE32 || rt == R_X86_64_SIZE64;
+    bool:is_sum = raw reloc_is_sum(rt);
+    if (isym.global_sym.i > 0i64) {
+        Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
+        bool:elsewhere = g.def == DefKind.None || g.def == DefKind.SharedDef || g.preemptible || g.is_synth || g.def_sec.i <= 0i64;
+        if (about_symbol || elsewhere || g.def_type == STT_GNU_IFUNC) {
+            pass Goal{ kind: GoalKind.GoalSymbol, what: isym.global_sym.i, at: 0u64, add: add };
+        }
+        pass raw goal_in(s, x, g.def_sec, g.def_value, add, is_sum, false);
+    }
+    if (about_symbol || isym.typ == STT_GNU_IFUNC) {
+        pass Goal{ kind: GoalKind.GoalLocal, what: first_sym + rel.sym_index, at: 0u64, add: add };
+    }
+    if (isym.sec.i <= 0i64) { pass Goal{ kind: GoalKind.GoalNumber, what: 0i64, at: isym.value, add: add }; }
+    pass raw goal_in(s, x, isym.sec, isym.value, add, is_sum, isym.typ == STT_SECTION);
+};
+
+// --- hash values -------------------------------------------------------------
+
+// Add a value to a hash value. Many sections refer to themselves, so that `h` and `v` may be the
+// same number.
+func:mix = uint64(uint64:h, uint64:v) pure never fails {
+    uint64:m = (h *% 01E3779B97F4A7C15hexu64) +% v;
+    pass (m ^ (m >> 29u64)) *% 03F58476D1CE4E5B9hexu64;
+};
+
+func:contents_at = int64(Session->:s, int64:si) never fails {
+    pass s.files[s.input_secs[si].file.i - 1i64].data_off + (s.input_secs[si].sh_offset =>! int64);
+};
+
+func:piece_size = int64(Session->:s, int64:piece) never fails {
+    pass s.pieces[piece + 1i64].pos - s.pieces[piece].pos;
+};
+
+// Add relocation `ri` of a section to a hash value. A unit it leads to becomes an edge.
+func:mix_reloc = uint64(Session->:s, Search->:x, InputSec->:sec, int64:ri, uint64:from, uint64:h) never fails {
+    InputReloc:rel = raw reloc_get(s, sec, ri);
+    Goal:g = raw goal_of(s, x, s.files[sec.file.i - 1i64].first_sym, rel);
+    uint64:v = raw mix(h, rel.r_offset -% from);
+    v = raw mix(v, ((rel.r_type => uint64) << 8u64) | ((g.kind =>! int64) =>! uint64));
+    v = raw mix(raw mix(v, g.at), g.add);
+    if (g.kind == GoalKind.GoalUnit) { drop list_push(@x.edges, g.what); pass v; }
+    if (g.kind == GoalKind.GoalPiece) { pass raw mix(v, (s.pieces[g.what].hash => uint64) ^ ((raw piece_size(s, g.what)) =>! uint64)); }
+    pass raw mix(v, g.what =>! uint64);
+};
+
+// What an FDE says is the part of it behind the pointer to its CIE.
+struct:FdeText = { int64:pos; int64:size; };
+
+// Zeros at its end are instructions that do nothing, which only fill it up. How many there are
+// depends on what else is in the file.
+func:text_of_fde = FdeText(Session->:s, int64:fi) never fails {
+    EhFde:fde = s.eh_fdes[fi];
+    int64:skipped = is (fde.is_64bit_len) : 16i64 : 8i64;
+    int64:pos = (raw contents_at(s, fde.sec.i - 1i64)) + (fde.offset =>! int64) + skipped;
+    int64:size = (fde.length =>! int64) - skipped;
+    while (size > 0i64 && s.raw_bytes[pos + size - 1i64] == 0u8) decreases size { size = size - 1i64; }
+    pass FdeText{ pos: pos, size: size };
+};
+
+func:mix_record = uint64(Session->:s, Search->:x, int64:fi, uint64:h) never fails {
+    EhFde:fde = s.eh_fdes[fi];
+    InputSec:sec = s.input_secs[fde.sec.i - 1i64];
+    FdeText:text = raw text_of_fde(s, fi);
+    uint64:v = raw mix(raw mix(h, fde.rel_count =>! uint64), s.eh_cies[fde.cie_idx].canon_cie =>! uint64);
+    v = raw mix(v, raw bytes_hash(s.raw_bytes, text.pos, text.size));
+    for (int64:k in 0i64...fde.rel_count) { v = raw mix_reloc(s, x, @sec, fde.first_rel + k, fde.offset, v); }
+    pass v;
+};
+
+// The flags that matter. Whether it's in a group doesn't any more.
+func:flags_of = uint64(InputSec->:sec) never fails { pass sec.sh_flags & (~SHF_GROUP); };
+
+// All that is known about unit `k` without comparing it with others.
+func:look_at = NIL(Session->:s, Search->:x, int64:k) never fails {
+    int64:si = x.units[k].sec;
+    InputSec:sec = s.input_secs[si];
+    int64:first = x.edges.count;
+    uint64:h = raw mix(raw flags_of(@sec), (sec.sh_type => uint64) << 1u64 | (is (x.units[k].goes_along) : 1u64 : 0u64));
+    h = raw mix(raw mix(h, sec.sh_size), (raw output_key(s, si)) =>! uint64);
+    if (x.units[k].goes_along) {
+        h = raw mix(h, sec.name.i =>! uint64);
+        // The program knows where it is. So nothing else is the same.
+        if (x.used[si]) { h = raw mix(h, si =>! uint64); }
+        int64:about = x.unit_of[(raw linked_section(s, @sec)).i - 1i64];
+        drop list_push(@x.edges, about);
+    }
+    if (sec.sh_type != SHT_NOBITS) { h = raw mix(h, raw bytes_hash(s.raw_bytes, raw contents_at(s, si), sec.sh_size =>! int64)); }
+    for (int64:ri in 0i64...sec.reloc_count) { h = raw mix_reloc(s, x, @sec, ri, 0u64, h); }
+    int64:f = x.graph.fde_first[si];
+    while (f != NONE) unbounded { // a chain
+        if (s.eh_fdes[f].live) { h = raw mix_record(s, x, f, h); }
+        f = x.graph.fde_next[f];
+    }
+    int64:along = x.graph.order_first[si];
+    while (along != NONE) unbounded {
+        if ((s.input_secs[along].sh_flags & SHF_ALLOC) != 0u64) { drop list_push(@x.edges, x.unit_of[along]); }
+        along = x.graph.order_next[along];
+    }
+    x.units[k].hash = raw mix(h, (x.edges.count - first) =>! uint64);
+    x.units[k].first_edge = first;
+    x.units[k].edge_count = x.edges.count - first;
+    pass NIL;
+};
+
+// --- taking them apart -------------------------------------------------------
+
+// Sort units by their hash values, and leave out those that are alone with theirs. Returns how
+// many different values there are.
+func:group_units = int64(Search->:x, List<SortItem>->:open) never fails {
+    for (int64:i in 0i64...open.count) { (<-open)[i].key = x.units[(<-open)[i].val].hash; }
+    drop sort_items(open);
+    int64:groups = 0i64;
+    int64:kept = 0i64;
+    int64:from = 0i64;
+    for (int64:i in 1i64...(open.count + 1i64)) {
+        if (i < open.count && (<-open)[i].key == (<-open)[from].key) { continue; }
+        if (open.count > 0i64) { groups = groups + 1i64; }
+        if ((i - from) > 1i64) {
+            for (int64:k in from...i) {
+                (<-open)[kept] = (<-open)[k];
+                kept = kept + 1i64;
+            }
+        }
+        from = i;
+    }
+    drop list_truncate(open, kept);
+    pass groups;
+};
+
+// Find out which units are equal, as far as hash values tell. Leaves these in `open`, each
+// group in the order of the inputs.
+func:take_apart = NIL(Search->:x, List<SortItem>->:open) never fails {
+    for (int64:k in 0i64...x.units.count) { drop list_push(open, SortItem{ key: 0u64, val: k }); }
+    discard(raw group_units(x, open));
+    int64:groups = 0i64;
+    int64:before = 0i64;
+    bool:changed = open.count > 0i64;
+    while (changed) unbounded { // every round makes more groups, and there can't be more than units
+        before = raw count_groups(x, open);
+        for (int64:i in 0i64...open.count) {
+            Unit:u = x.units[(<-open)[i].val];
+            uint64:h = u.hash;
+            for (int64:e in u.first_edge...(u.first_edge + u.edge_count)) { h = raw mix(h, x.units[x.edges[e]].hash); }
+            x.units[(<-open)[i].val].next = h;
+        }
+        for (int64:i in 0i64...open.count) { x.units[(<-open)[i].val].hash = x.units[(<-open)[i].val].next; }
+        groups = raw group_units(x, open);
+        changed = groups > before && open.count > 0i64;
+    }
+    pass NIL;
+};
+
+// How many different values the sorted units have.
+func:count_groups = int64(Search->:x, List<SortItem>->:open) never fails {
+    int64:n = 0i64;
+    for (int64:i in 0i64...open.count) {
+        if (i == 0i64 || (<-open)[i].key != (<-open)[i - 1i64].key) { n = n + 1i64; }
+    }
+    pass n;
+};
+
+// --- and comparing them ------------------------------------------------------
+
+func:same_goal = bool(Session->:s, Search->:x, Goal:a, Goal:b) never fails {
+    if (a.kind != b.kind || a.at != b.at || a.add != b.add) { pass false; }
+    if (a.kind == GoalKind.GoalUnit) { pass x.units[a.what].same == x.units[b.what].same; }
+    if (a.kind == GoalKind.GoalPiece) { pass a.what == b.what || (raw same_piece(s, a.what, b.what)); }
+    pass a.what == b.what;
+};
+
+// Compare `n` relocations of two sections, whose offsets count from `from_a` and `from_b`.
+func:same_relocs = bool(Session->:s, Search->:x, InputSec->:a, int64:first_a, uint64:from_a,
+                        InputSec->:b, int64:first_b, uint64:from_b, int64:n) never fails {
+    int64:syms_a = s.files[a.file.i - 1i64].first_sym;
+    int64:syms_b = s.files[b.file.i - 1i64].first_sym;
+    for (int64:k in 0i64...n) {
+        InputReloc:ra = raw reloc_get(s, a, first_a + k);
+        InputReloc:rb = raw reloc_get(s, b, first_b + k);
+        if (ra.r_type != rb.r_type || (ra.r_offset -% from_a) != (rb.r_offset -% from_b)) { pass false; }
+        if (!(raw same_goal(s, x, raw goal_of(s, x, syms_a, ra), raw goal_of(s, x, syms_b, rb)))) { pass false; }
+    }
+    pass true;
+};
+
+func:same_record = bool(Session->:s, Search->:x, int64:fa, int64:fb) never fails {
+    EhFde:a = s.eh_fdes[fa];
+    EhFde:b = s.eh_fdes[fb];
+    if (a.is_64bit_len != b.is_64bit_len || a.rel_count != b.rel_count) { pass false; }
+    if (s.eh_cies[a.cie_idx].canon_cie != s.eh_cies[b.cie_idx].canon_cie) { pass false; }
+    FdeText:ta = raw text_of_fde(s, fa);
+    FdeText:tb = raw text_of_fde(s, fb);
+    if (ta.size != tb.size || !(raw bytes_equal(s.raw_bytes, ta.pos, s.raw_bytes, tb.pos, ta.size))) { pass false; }
+    InputSec:sa = s.input_secs[a.sec.i - 1i64];
+    InputSec:sb = s.input_secs[b.sec.i - 1i64];
+    pass raw same_relocs(s, x, @sa, a.first_rel, a.offset, @sb, b.first_rel, b.offset, a.rel_count);
+};
+
+func:next_record = int64(Session->:s, Search->:x, int64:from) never fails {
+    int64:f = from;
+    while (f != NONE && !s.eh_fdes[f].live) unbounded { f = x.graph.fde_next[f]; } // a chain
+    pass f;
+};
+
+func:next_along = int64(Session->:s, Search->:x, int64:from) never fails {
+    int64:i = from;
+    while (i != NONE && (s.input_secs[i].sh_flags & SHF_ALLOC) == 0u64) unbounded { i = x.graph.order_next[i]; } // a chain
+    pass i;
+};
+
+// Whether two units really are equal, if those are that `same` says.
+func:same_units = bool(Session->:s, Search->:x, int64:ka, int64:kb) never fails {
+    int64:ia = x.units[ka].sec;
+    int64:ib = x.units[kb].sec;
+    InputSec:a = s.input_secs[ia];
+    InputSec:b = s.input_secs[ib];
+    if (x.units[ka].goes_along != x.units[kb].goes_along || x.used[ia] || x.used[ib]) { pass false; }
+    if (a.sh_type != b.sh_type || a.sh_size != b.sh_size || a.reloc_count != b.reloc_count) { pass false; }
+    if ((raw flags_of(@a)) != (raw flags_of(@b)) || (raw output_key(s, ia)) != (raw output_key(s, ib))) { pass false; }
+    if (x.units[ka].goes_along) {
+        int64:about_a = x.unit_of[(raw linked_section(s, @a)).i - 1i64];
+        int64:about_b = x.unit_of[(raw linked_section(s, @b)).i - 1i64];
+        if (a.name.i != b.name.i || x.units[about_a].same != x.units[about_b].same) { pass false; }
+    }
+    if (a.sh_type != SHT_NOBITS) {
+        if (!(raw bytes_equal(s.raw_bytes, raw contents_at(s, ia), s.raw_bytes, raw contents_at(s, ib), a.sh_size =>! int64))) { pass false; }
+    }
+    if (!(raw same_relocs(s, x, @a, 0i64, 0u64, @b, 0i64, 0u64, a.reloc_count))) { pass false; }
+    int64:fa = raw next_record(s, x, x.graph.fde_first[ia]);
+    int64:fb = raw next_record(s, x, x.graph.fde_first[ib]);
+    while (fa != NONE && fb != NONE) unbounded { // two chains
+        if (!(raw same_record(s, x, fa, fb))) { pass false; }
+        fa = raw next_record(s, x, x.graph.fde_next[fa]);
+        fb = raw next_record(s, x, x.graph.fde_next[fb]);
+    }
+    int64:la = raw next_along(s, x, x.graph.order_first[ia]);
+    int64:lb = raw next_along(s, x, x.graph.order_first[ib]);
+    while (la != NONE && lb != NONE) unbounded {
+        if (x.units[x.unit_of[la]].same != x.units[x.unit_of[lb]].same) { pass false; }
+        la = raw next_along(s, x, x.graph.order_next[la]);
+        lb = raw next_along(s, x, x.graph.order_next[lb]);
+    }
+    pass fa == fb && la == lb; // both chains have ended
+};
+
+// Give every group its first unit, and see whether all others are like it.
+func:all_equal = bool(Session->:s, Search->:x, List<SortItem>->:open) never fails {
+    int64:first = 0i64;
+    for (int64:i in 0i64...open.count) {
+        if ((<-open)[i].key != (<-open)[first].key) { first = i; }
+        x.units[(<-open)[i].val].same = (<-open)[first].val;
+    }
+    for (int64:i in 0i64...open.count) {
+        int64:k = (<-open)[i].val;
+        if (x.units[k].same != k && !(raw same_units(s, x, x.units[k].same, k))) { pass false; }
+    }
+    pass true;
+};
+
+// --- folding -----------------------------------------------------------------
+
+func:put_section = NIL(Session->:s, TextBuf->:t, string:what, int64:si) never fails {
+    drop text_put(t, what);
+    drop text_put(t, raw file_name_text(s, s.input_secs[si].file));
+    drop text_put(t, ":(");
+    drop text_put(t, raw str_text(s, s.input_secs[si].name));
+    drop text_put(t, ")\n");
+    pass NIL;
+};
+
+// The list for --print-icf-sections.
+func:print_folded = NIL(Session->:s, Search->:x, List<SecId>->:into) never fails {
+    List<SortItem>:all = raw list_init::<SortItem>(64i64);
+    for (int64:k in 0i64...x.units.count) {
+        if ((<-into)[x.units[k].sec].i > 0i64) { drop list_push(@all, SortItem{ key: x.units[k].same =>! uint64, val: k }); }
+    }
+    drop sort_items(@all);
+    TextBuf:t = raw text_new();
+    for (int64:i in 0i64...all.count) {
+        if (i == 0i64 || all[i].key != all[i - 1i64].key) { drop put_section(s, @t, "selected section ", x.units[all[i].key =>! int64].sec); }
+        drop put_section(s, @t, "  removing identical section ", x.units[all[i].val].sec);
+    }
+    discard(raw bytes_write_fd(raw text_view(@t), 1i64));
+    pass NIL;
+};
+
+// Drop all but the first of equal units, and what describes the others. Returns where each
+// section went, or NO_SEC.
+func:drop_equal = List<SecId>(Session->:s, Search->:x) never fails {
+    List<SecId>:into = raw list_init::<SecId>(s.input_secs.len + 1i64);
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@into, NO_SEC); }
+    for (int64:k in 0i64...x.units.count) {
+        Unit:u = x.units[k];
+        if (u.same == k) { continue; }
+        // One that goes along comes behind the one that it's about.
+        if (u.goes_along && into[(raw linked_section(s, @s.input_secs[u.sec])).i - 1i64].i <= 0i64) { continue; }
+        int64:to = x.units[u.same].sec;
+        into[u.sec] = s.input_secs[to].id;
+        s.input_secs[u.sec].discarded = true;
+        if (s.input_secs[u.sec].sh_addralign > s.input_secs[to].sh_addralign) {
+            s.input_secs[to].sh_addralign = s.input_secs[u.sec].sh_addralign;
+        }
+        int64:f = x.graph.fde_first[u.sec];
+        while (f != NONE) unbounded { // a chain
+            s.eh_fdes[f].live = false;
+            f = x.graph.fde_next[f];
+        }
+        int64:along = x.graph.order_first[u.sec];
+        while (along != NONE) unbounded {
+            if ((s.input_secs[along].sh_flags & SHF_ALLOC) == 0u64) { s.input_secs[along].discarded = true; }
+            along = x.graph.order_next[along];
+        }
+    }
+    pass move(into);
+};
+
+// Let all symbols of dropped sections stand for the same places in the others, and keep only
+// the CIEs that somebody needs still.
+func:lead_elsewhere = NIL(Session->:s, List<SecId>->:into) never fails {
+    for (int64:i in 0i64...s.symbols.len) {
+        SecId:home = s.symbols[i].def_sec;
+        if (home.i > 0i64 && (<-into)[home.i - 1i64].i > 0i64) { s.symbols[i].def_sec = (<-into)[home.i - 1i64]; }
+    }
+    for (int64:i in 0i64...s.input_syms.len) {
+        SecId:home = s.input_syms[i].sec;
+        if (home.i > 0i64 && (<-into)[home.i - 1i64].i > 0i64) { s.input_syms[i].sec = (<-into)[home.i - 1i64]; }
+    }
+    for (int64:i in 0i64...s.eh_cies.count) { s.eh_cies[i].live = false; }
+    for (int64:i in 0i64...s.eh_fdes.len) {
+        if (s.eh_fdes[i].live) { s.eh_cies[s.eh_fdes[i].cie_idx].live = true; }
+    }
+    pass NIL;
+};
+
+// Keep one of several equal sections, as --icf asks for.
+pub func:fold_sections = NIL(Session->:s) never fails {
+    // Records of functions that are copied as they are can't be dropped.
+    if (s.opts.fold == Folding.FoldNone || s.eh_fallback_raw) { pass NIL; }
+    drop match_cies(s);
+    Search:x = Search{
+        graph: raw build_graph(s), units: raw list_init::<Unit>(1024i64), unit_of: raw list_init::<int64>(s.input_secs.len + 1i64),
+        edges: raw list_init::<int64>(1024i64), used: raw used_addresses(s)
+    };
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@x.unit_of, NONE); }
+    drop choose_units(s, @x);
+    for (int64:k in 0i64...x.units.count) { drop look_at(s, @x, k); }
+    List<SortItem>:open = raw list_init::<SortItem>(x.units.count + 1i64);
+    drop take_apart(@x, @open);
+    if (open.count == 0i64 || !(raw all_equal(s, @x, @open))) { pass NIL; }
+    List<SecId>:into = raw drop_equal(s, @x);
+    if (s.opts.print_folded) { drop print_folded(s, @x, @into); }
+    drop lead_elsewhere(s, @into);
+    s.has_folded = true;
+    pass NIL;
+};

@@ -10,7 +10,9 @@ npkld takes the options of GNU ld and ld.lld, with the same meaning. This page l
 - [Symbols](#symbols)
 - [Exports and shared libraries](#exports-and-shared-libraries)
 - [Addresses and layout](#addresses-and-layout)
+- [The order of sections](#the-order-of-sections)
 - [What is left out or compressed](#what-is-left-out-or-compressed)
+- [Link-time optimization](#link-time-optimization)
 - [Errors and warnings](#errors-and-warnings)
 - [Reports](#reports)
 - [Keywords of -z](#keywords-of--z)
@@ -73,6 +75,8 @@ A finished program has its addresses filled in, and nothing says any more where 
 - `relocs`, which comes with the Linux kernel and makes the list by which a kernel moves to a random address,
 - `GenFw` of EDK2, which turns the modules of UEFI firmware into PE files,
 - LLVM's BOLT, which puts functions next to each other that run together.
+
+[TESTING.md](TESTING.md#larger-trials) tells how Linux and BOLT got along with npkld.
 
 The program is the same as without the option, except for its build ID. Behind it, the file has:
 
@@ -288,6 +292,27 @@ A symbol that an object names `open@@V1` or `open@V0` with `.symver` has this ve
 
 The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segment` are hexadecimal, with or without `0x`. If there is no linker script, these options (except `-Ttext-segment`) bring in a [built-in one](LINKER-SCRIPTS.md#the-built-in-script), in which the other sections follow the ones that were placed.
 
+## The order of sections
+
+By default, the sections of the inputs stand in their output section in the order of the command line, and [what compilers say about code](../roadmap/plan/03-SEGMENT-LAYOUT-DYNAMIC-TABLES-RELRO-AND-UNWIND-SPEC.md#output-sections), such as `.text.hot`, forms groups. A program that has much code and uses little of it at a time starts and runs faster if what's used together stands together, because the processor and the system then load fewer pages. These options change the order for that. They move whole sections, so the objects have to be made with `-ffunction-sections`, and with `-fdata-sections` for data.
+
+| Option | Effect |
+|---|---|
+| `--symbol-ordering-file=FILE` | Put the sections that define these symbols first in their output sections, in the order of the file. It has a name in each line, and `#` begins a comment. A local name means all symbols that are called so. |
+| `--call-graph-ordering-file=FILE` | Say who calls whom, and how often: each line has the name of the caller, that of the called function, and a number. npkld puts a function behind the one that calls it most, and what is called often for its size comes first. |
+| `--call-graph-profile-sort=HOW` | Whether to do the same with what is in the objects: Clang writes such numbers into them if it has a profile (`-fprofile-use`). With `hfsort` or `cdsort` they count, unless there's a file. For npkld the two are the same, and the default. `none` turns this off, for a file too. |
+| `--print-symbol-order=FILE` | Write the names that stand in the sections which were put first, in their order. `--symbol-ordering-file` can read that. `-` is standard output. |
+| `--warn-symbol-ordering` | The default: warn if the two files name symbols that aren't defined (`NPKLD-SYM-012`). |
+| `--no-warn-symbol-ordering` | Don't. |
+| `--section-ordering-file=FILE` | Say with the words of [linker scripts](LINKER-SCRIPTS.md#only-the-start-of-a-section) what comes first in the output sections. |
+| `--shuffle-sections=PATTERN=SEED` | Repeatable. Bring the input sections with such names into an order that has nothing to do with that of the inputs. It's the same for the same number, and another one for each link if that is `0`. With `-1` they are turned around. This shows whether something depends on the order that shouldn't, such as constructors (`.init_array*=-1`) or the speed of a program. |
+
+If several of these are given, `--symbol-ordering-file` counts more than who calls whom, and both count more than the groups of the code, `--sort-section`, `SORT` in a linker script and `--shuffle-sections`. A linker script still decides to which output section and to which of its statements a section belongs, and these options only change the order in there. What `--gc-sections` drops isn't there, and for a function that `--icf` left out the one that stays is moved.
+
+Some sections aren't moved, whatever the files say: the lists of functions that run at the start and at the end, since they run in this order, the pieces of `.init` and `.fini`, strings and constants that are merged, unwind records, and what belongs to another section by `SHF_LINK_ORDER`, which follows that one. `--shuffle-sections` moves the lists as well, but not the pieces.
+
+With `-r` the order is left to the next link, and all but `--call-graph-profile-sort` and the warnings are refused (`NPKLD-CLI-007`).
+
 ## What is left out or compressed
 
 | Option | Effect |
@@ -297,6 +322,13 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--gc-keep-exported` | With `--gc-sections`: also keep every symbol that others could use if it were exported, which is all but the hidden ones. |
 | `--print-gc-sections` | Name the sections that were left out, on standard output. |
 | `--no-print-gc-sections` | The default. |
+| `--icf=HOW` | Keep only one of several equal functions, and of equal constants. [Equal functions](#equal-functions) says which count as such. With `safe`, functions whose address the program uses stay apart. With `all` they don't, so that comparing two pointers to functions may have another result. `none` is the default. |
+| `--no-icf-sections` | gold's name for `--icf=none`. |
+| `--print-icf-sections` | Name the sections that stay and those that were left out for them, on standard output. |
+| `--no-print-icf-sections` | The default. |
+| `--keep-unique=SYMBOL` | Repeatable. With `--icf`, leave alone the section that defines the symbol. |
+| `--ignore-data-address-equality` | With `--icf`, constants with a name may have the same address as others too. |
+| `--ignore-function-address-equality` | Nobody compares addresses of functions. A program that isn't position-independent may then use the address of a function that its library protects, and gets another one than the library. |
 | `-s`, `--strip-all` | Leave out debug sections and the symbol table. [An object](#joined-objects) keeps its global symbols. |
 | `-S`, `--strip-debug` | Leave out debug sections only. |
 | `--retain-symbols-file=FILE` | Of the symbol table, keep the names that stand in the file, separated by blanks or line ends, and those that relocations need. Debug sections stay: of this option, `-s` and `-S`, the last one counts. The names for the loader aren't affected. |
@@ -306,6 +338,29 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-x`, `--discard-all` | Leave out all local symbols. |
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
 | `--discard-none` | Keep all local symbols. By default those with `.L` in mergeable sections are left out. |
+
+## Link-time optimization
+
+With `-flto`, GCC writes its own form of the program into the objects and compiles it during the link, when it can see all of it. Nothing has to be done for that but to link with `gcc`:
+
+```
+gcc -O2 -flto -c one.c two.c
+gcc -O2 -flto -B/opt/npkld one.o two.o -o program
+```
+
+GCC passes these on:
+
+| Option | Effect |
+|---|---|
+| `--plugin-opt=TEXT` | Repeatable. `PATH/lto-wrapper` names GCC's program that compiles its own code, and turns link-time optimization on. `-fresolution=FILE` is where to tell it what became of each symbol. `-linker-output-known` says that it knows what kind of output is wanted. Everything else has no effect, as it's for a library of GCC's or for LLVM. |
+| `--plugin-save-temps` | Keep the objects that GCC makes on the way. `gcc -v` shows their names. `gcc -save-temps` does the same and puts them beside the output. |
+
+npkld first finds out what each symbol means, with all inputs and all members of archives that are needed. Then it calls `lto-wrapper`, with the environment that it has itself, and links the objects that this makes instead of those with GCC's code, in the place of the first of them. All other options work as usual. Two things to know:
+
+- `--wrap` and `--defsym` change which symbol a call goes to. GCC doesn't know that, so a call of a function that stands in GCC's code too may go there directly, or even have the function in its place. It's the same with GNU ld.
+- With `-r`, GCC joins its code into one object that a later link can still optimize. If there is ordinary code among the inputs, it makes ordinary code of all, and there is a warning (`NPKLD-ELF-014`). `gcc -flinker-output=nolto-rel` asks for that. Without `gcc`, `npkld -r` puts GCC's code from all inputs into the output as it is, if all of them have some.
+
+Without `--plugin-opt`, the ordinary code of an object counts, and one that has none is refused (`NPKLD-ELF-011`). So is LLVM's bitcode, which `clang -flto` writes: only LLVM's libraries can compile that.
 
 ## Errors and warnings
 
@@ -317,6 +372,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--no-fatal-warnings` | The default. |
 | `-w`, `--no-warnings` | Leave out warnings. |
 | `--noinhibit-exec` | Write the output in spite of errors if there may be some use in it, and only warn about them: missing symbols and those with several definitions, values that don't fit, references to what was left out, and what a linker script checks. With `--fatal-warnings` they stay errors. |
+| `--error-handling-script=FILE` | Call this program for each library that isn't found, with `missing-lib` and its name, and for each symbol that nothing defines, with `undefined-symbol` and the symbol. It may know what to install, for example. What it says comes before the messages. |
 | `--warn-backrefs` | Warn if a linker that reads archives in order, such as GNU ld, would need another order or a group. |
 | `--no-warn-backrefs` | The default. |
 | `--warn-backrefs-exclude=PATTERN` | Repeatable. Don't warn about these: a pattern for the path of an archive, such as `*/libc.a`, or for path and member, such as `*/libc.a(*.o)`. |
@@ -355,7 +411,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-y SYMBOL`, `--trace-symbol=SYMBOL` | Repeatable. Say which files define the symbol and which refer to it. |
 | `--why-extract=FILE` | Write a table that says why each member of an archive is linked: the file that needed it, the member, and the symbol. `-` is standard output. |
 | `--print-archive-stats=FILE` | Write how many members each archive has, and how many of them are linked. `-` is standard output. |
-| `--demangle[=HOW]` | Show the names of C++ in messages and in the map as its source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
+| `--demangle[=HOW]` | Show the names of C++ and Rust in messages and in the map as the source has them: `ns::Foo::bar(int)` instead of `_ZN2ns3Foo3barEi`. This is the default. `auto` and `gnu-v3` say the same, and `none` is `--no-demangle`. |
 | `--no-demangle` | Show the symbols themselves. |
 | `--print-memory-usage` | Say how full the `MEMORY` regions of the linker script are. |
 | `--dependency-file=FILE` | Write a rule for `make` that names all files that were read. |
@@ -437,16 +493,30 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `-z nodump` | Set `DF_1_NODUMP`. |
 | `-z globalaudit` | Set `DF_1_GLOBAUDIT`. |
 
+### Equal functions
+
+`--icf` compares sections, so it needs objects made with `-ffunction-sections`, and with `-fdata-sections` for constants. Two sections are equal if they have the same bytes and flags, and what they refer to is the same or equal in turn. What describes them has to be equal too: the unwind records with the handlers of exceptions, and other loaded sections that belong to them. All symbols of a section that is left out lead to the one that stays, and that has the strictest alignment of all.
+
+Whose address counts:
+
+- Clang's objects list the symbols whose address is used. Other objects say nothing about it. With `safe`, npkld then looks at how each function is used: whoever only calls it, or jumps to it, doesn't need its address, and neither does a table of virtual functions.
+- Constants with a name count as used if the object doesn't say. Those without a name, such as strings and jump tables, don't.
+- Functions and constants that another program or library can see are used for `safe`, and constants for `all` as well.
+
+Never folded are writable data, thread-local data, `.init` and `.fini`, sections with a name that C can use (`__start_NAME`), and what `__attribute__((retain))`, `KEEP` in a linker script or `--unique` want to have as it is. Sections of different output sections aren't equal.
+
+Debug information about a function that was left out has no address for it, and its source lines lead to the one that stays. So a debugger shows one of the functions, whichever was called.
+
 ## Accepted without effect
 
 npkld always, or never, does what these ask for, or they only tune how another linker works. The output is the same with and without them.
 
 | Option | Why |
 |---|---|
-| `-g`, `-EL`, `-Qy`, `--no-icf-sections`, `--no-debug-names`, `--no-optimize-bb-jumps`, `--no-use-android-relr-tags`, `--no-accept-unknown-input-arch`, `--no-ctf-variables` | This is how npkld works anyway. |
+| `-g`, `-EL`, `-Qy`, `--no-debug-names`, `--no-optimize-bb-jumps`, `--no-use-android-relr-tags`, `--no-accept-unknown-input-arch`, `--no-ctf-variables` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |
-| `--plugin=FILE`, `--plugin-opt=TEXT`, `--plugin-save-temps`, `--flto[=HOW]`, `--flto-partition=HOW`, `--fuse-ld=NAME`, `--no-fat-lto-objects` | GCC passes these always. npkld has no link-time optimization and refuses objects that hold nothing else. |
+| `--plugin=FILE`, `--flto[=HOW]`, `--flto-partition=HOW`, `--fuse-ld=NAME`, `--no-fat-lto-objects` | GCC passes these. npkld needs no library of GCC's for [link-time optimization](#link-time-optimization), and the rest is for GCC itself. |
 | `--threads[=N]`, `--no-threads` | npkld uses one thread. |
 | `--color-diagnostics[=WHEN]`, `--no-color-diagnostics` | Messages have no colors. |
 | `--sort-common[=ORDER]` | Common symbols keep the order of the inputs. |
@@ -459,7 +529,6 @@ npkld always, or never, does what these ask for, or they only tune how another l
 | `--warn-common`, `--no-warn-common`, `--warn-once`, `--no-warn-mismatch`, `--warn-constructors`, `--warn-multiple-gp`, `--warn-alternate-em` | There are no such warnings. |
 | `-A NAME`, `--architecture=NAME`, `-G SIZE`, `--gpsize=SIZE`, `--qmagic`, `--traditional-format`, `--embedded-relocs`, `--force-exe-suffix`, `--assert=TEXT` | They are for other processors, systems and kinds of files. |
 | `--stats`, `--no-stats`, `--keep-memory`, `--no-keep-memory`, `--reduce-memory-overheads`, `--mmap-output-file`, `--no-mmap-output-file`, `--map-whole-files`, `--no-map-whole-files`, `--hash-size=N`, `--max-cache-size=N` | They are about the insides of other linkers. |
-| `--icf=none` | Identical functions are never folded. |
 | `-z combreloc`, `-z nocombreloc` | `.rela.dyn` is always sorted. |
 | `-z lrodata-after-bss` | Large constants of the medium code model always stand behind all other data. |
 | `-z rela` | The numbers to add always stand in the relocations. |
@@ -471,8 +540,7 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 
 | Option | What it would do | Why it isn't there |
 |---|---|---|
-| `--section-ordering-file=FILE`, `--symbol-ordering-file=FILE` | Order sections by a list. | A linker script can do that. |
-| `--icf=HOW` | Fold identical functions. | Compilers do it for those of one file. |
+| `--randomize-section-padding=SEED` | Add gaps of random sizes in front of sections, to see how much a measured time depends on the addresses. | `--shuffle-sections` shows that too. |
 | `--gdb-index` | Make an index for GDB. | `gdb-add-index`, which comes with GDB, adds it to the finished file. |
 | `--debug-names` | Join the parts of `.debug_names`, an index for debuggers. | They work without it. |
 | `--add-needed`, `--copy-dt-needed-entries` | Link against the libraries of libraries. | A program that calls a library has to name it. Otherwise it breaks as soon as the one between them does without it. |
@@ -483,7 +551,7 @@ These are known, but npkld doesn't do them. They end the link with exit code 2 a
 | `--optimize-bb-jumps` | Take out jumps to the next instruction. | npkld never changes how long the code is. |
 | `--no-strip-discarded` | Keep the symbols of sections that were left out. | They have no address. |
 | `--ctf-variables`, `--ctf-share-types=HOW` | Say how to join the type information in `.ctf` sections. | They aren't joined but stand behind each other. |
-| `--fat-lto-objects` | Link what LLVM's link-time optimization needs, if an object has ordinary code too. | npkld takes the ordinary code. |
+| `--fat-lto-objects` | Link LLVM's own code, if an object has ordinary code too. | npkld takes the ordinary code. |
 | `--time-trace=FILE`, `--time-trace-granularity=TIME` | Write how long the parts of the link take. | `perf` shows the same and more. |
 | `--accept-unknown-input-arch`, `--execute-only`, `--out-implib=FILE`, `--use-android-relr-tags`, `-EB` | Things for other processors and systems. | npkld is for x86-64 and Linux. |
 | `-z rel` | Put the numbers to add into the places that they are added to, and not into the relocations. | The ABI of x86-64 has them in the relocations. |

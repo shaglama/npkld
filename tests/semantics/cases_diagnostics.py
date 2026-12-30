@@ -93,10 +93,10 @@ def start_lib_and_end_lib_without_each_other(t):
     refuses(t, "NPKLD-CLI-001", "--start-lib", "--start-lib", "x.o", "--end-lib", also="--start-lib")
 
 
-@case(differs={"lld": "joins equal functions"})
+@case(differs={"lld": "makes an index"})
 def unsupported_option(t):
     """An option that other linkers have is refused rather than ignored."""
-    refuses(t, "NPKLD-CLI-003", "--icf=all", t.obj("a.c", MAIN))
+    refuses(t, "NPKLD-CLI-003", "--gdb-index", t.obj("a.c", MAIN))
 
 
 @case
@@ -917,3 +917,32 @@ def unwind_table_too_far(t):
     }""")
     a = t.obj("a.s", FRAMES.replace("main", "_start") + '.section .eh_frame,"a",@unwind\n')
     refuses(t, "", a, "-T", "s.ld", "--eh-frame-hdr")
+
+
+@case(differs={"bfd": "calls it for each reference, and shows nothing of what it says"})
+def a_program_that_knows_what_is_missing(t):
+    """--error-handling-script: it's told about each library and each symbol that is missing, before the messages."""
+    a = t.obj("a.s", ".globl _start\n_start: call lost1\ncall lost1\ncall _Z5lost2i\n.weak weakly\ncall weakly\n")
+    b = t.obj("b.s", ".globl f\nf: call lost1\n")
+    t.program("ask", '#!/bin/sh\necho "$# $1 $2"\n')
+    t.program("fail", '#!/bin/sh\necho "$2"\nexit 3\n')
+    r = t.refused(t.ld_try("-o", "p", a, b, "--error-handling-script=./ask"), "NPKLD-SYM-002")
+    expect(sorted(r.out.splitlines()), ["2 undefined-symbol _Z5lost2i", "2 undefined-symbol lost1"], "what it's told about symbols")
+    r = t.refused(t.ld_try("-o", "p", a, b, "-lnone", "-lnone2", *["-lnone"][:t.npkld], "--error-handling-script", "./ask"), "NPKLD-CLI-005")
+    expect(r.out.splitlines(), ["2 missing-lib none", "2 missing-lib none2"], "what it's told about libraries")
+    r = t.refused(t.ld_try("-o", "p", a, b, "--error-handling-script=./fail"), "NPKLD-CLI-009")
+    expect(sorted(r.out.splitlines()), ["_Z5lost2i", "lost1"], "names that it gets, even if it fails")
+    expect_in("exit code 3" if t.npkld else "exited with code 3", r.err, "message about the program")
+    if t.npkld:
+        expect(r.err.count("NPKLD-CLI-009"), 1, "messages about it")
+    r = t.refused(t.ld_try("-o", "p", a, "--error-handling-script=./none"), "NPKLD-CLI-009")
+    expect_in("can't be started" if t.npkld else "failed to execute", r.err, "message about a program that isn't there")
+    r = t.ld_try("-o", "p", a, b, "--error-handling-script=./ask", "--unresolved-symbols=ignore-all")
+    expect((r.rc, r.out), (0, ""), "exit code of a link without errors, and what the program says")
+    r = t.ld_try("-o", "p", a, b, "--error-handling-script=./ask", "--warn-unresolved-symbols")
+    expect((r.rc, r.out), (0, ""), "the same with warnings only")
+    if t.npkld: # ld.lld says nothing of these
+        t.ld("libs.so", "-shared", t.obj("s.s", ".globl g\ng: call lost3@PLT\n"))
+        for other, code, name in (("4", "NPKLD-SYM-010", "lost3"), ("lost4", "NPKLD-SYM-002", "lost4")):
+            r = t.refused(t.ld_try("-o", "p", b, "libs.so", "-e", "f", f"--defsym=lost1={other}", "--error-handling-script=./ask"), code)
+            expect(r.out, f"2 undefined-symbol {name}\n", "what a library or an option lacks")

@@ -1,0 +1,176 @@
+// What stands first in an output section, and in which order, if an option says so (plan doc 03
+// section 1.1): --symbol-ordering-file by name, --call-graph-ordering-file and the profiles in
+// objects by who calls whom (layout/call_order.npk). --shuffle-sections puts the inputs in any
+// other order than their own.
+//
+// Nothing is moved here. The layouts ask for the places that this gives.
+
+mod:section_order;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/addr_uses.npk".*;
+use "../resolve/name_rules.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
+use "./call_order.npk".*;
+use "./sec_group.npk".*;
+
+fixed int64:NONE = -1i64;
+
+// --- --shuffle-sections ------------------------------------------------------
+
+// The next number of a sequence that looks random and is the same for the same seed.
+func:next_number = uint64(uint64->:state) never fails {
+    (<-state) = (<-state) +% 01E3779B97F4A7C15hexu64;
+    uint64:n = <-state;
+    n = (n ^ (n >> 30u64)) *% 03F58476D1CE4E5B9hexu64;
+    n = (n ^ (n >> 27u64)) *% 014D049BB133111EBhexu64;
+    pass n ^ (n >> 31u64);
+};
+
+// The sections that a pattern takes change places with each other. All others stay.
+func:shuffle = NIL(Session->:s, Shuffle:how) never fails {
+    List<int64>:at = raw list_init::<int64>(64i64);
+    for (int64:i in 0i64...s.turns.count) {
+        InputSec->:sec = @s.input_secs[s.turns[i]];
+        if (sec.file.i <= 0i64 || (raw is_piece_of_one(s, sec))) { continue; }
+        if (raw glob_match(raw str_text(s, how.pattern), raw str_text(s, sec.name))) { drop list_push(@at, i); }
+    }
+    uint64:state = how.seed;
+    int64:left = at.count;
+    while (left > 1i64) decreases left { // the last one of those that are left gets its section
+        int64:other = is (how.turned) : (at.count - left) : (((raw next_number(@state)) % (left =>! uint64)) =>! int64);
+        left = left - 1i64;
+        if (how.turned && other >= left) { break; }
+        int64:sec = s.turns[at[left]];
+        s.turns[at[left]] = s.turns[at[other]];
+        s.turns[at[other]] = sec;
+    }
+    pass NIL;
+};
+
+func:shuffle_sections = NIL(Session->:s) never fails {
+    if (s.opts.shuffles.count == 0i64) { pass NIL; }
+    drop list_reserve(@s.turns, s.input_secs.len);
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@s.turns, i); }
+    for (int64:i in 0i64...s.opts.shuffles.count) { drop shuffle(s, s.opts.shuffles[i]); }
+    pass NIL;
+};
+
+// --- names -------------------------------------------------------------------
+
+// Say of a file that an option has named that it has a name which nothing in the link has.
+func:warn_absent = NIL(Session->:s, string:file, int64:line, StrId:name) never fails {
+    if (!s.opts.warn_order) { pass NIL; }
+    string:place = string_concat(file, string_concat(":", int_to_string(line)));
+    discard(raw diag_simple(s, SYM_NOT_THERE, string_concat(place, string_concat(": ", raw str_text(s, name)))));
+    pass NIL;
+};
+
+// By StrId: the number of a name in --symbol-ordering-file, or -1. The first one of several counts.
+func:numbers_of_names = List<int64>(Session->:s) never fails {
+    List<int64>:number = raw list_init::<int64>(s.strings.len + 1i64);
+    for (int64:i in 0i64...s.strings.len) { drop list_push(@number, NONE); }
+    for (int64:i in 0i64...s.ordered_names.count) {
+        int64:name = s.ordered_names[i].name.i;
+        if (number[name] == NONE) { number[name] = i; }
+    }
+    pass number;
+};
+
+// Give section `home` the number of one of its names, if that's the first one of them.
+func:take_number = NIL(Session->:s, List<int64>->:numbers, SecId:home, int64:number) never fails {
+    if (home.i <= 0i64 || !(raw is_movable(s, @s.input_secs[home.i - 1i64]))) { pass NIL; }
+    int64:was = (<-numbers)[home.i - 1i64];
+    if (was == NONE || number < was) { (<-numbers)[home.i - 1i64] = number; }
+    pass NIL;
+};
+
+// The sections that hold what --symbol-ordering-file names, in its order. Local symbols of one
+// name are all meant.
+func:sections_by_name = List<SortItem>(Session->:s) never fails {
+    List<int64>:number = raw numbers_of_names(s);
+    List<bool>:known = raw list_init::<bool>(s.ordered_names.count + 1i64);
+    for (int64:i in 0i64...s.ordered_names.count) { drop list_push(@known, false); }
+    List<int64>:numbers = raw list_init::<int64>(s.input_secs.len + 1i64);
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@numbers, NONE); }
+    for (int64:i in 0i64...s.input_syms.len) {
+        int64:n = number[s.input_syms[i].name.i];
+        if (n == NONE || s.input_syms[i].typ == STT_SECTION) { continue; }
+        int64:global = s.input_syms[i].global_sym.i;
+        if (global <= 0i64) { known[n] = true; }
+        else if (s.symbols[global - 1i64].def != DefKind.None) { known[n] = true; }
+        drop take_number(s, @numbers, raw home_of_symbol(s, i), n);
+    }
+    for (int64:i in 0i64...s.ordered_names.count) {
+        OrderedName:o = s.ordered_names[i];
+        SymId:made = s.strings[o.name.i].sym; // what only the linker defines is in no file
+        bool:defined = made.i > 0i64 && s.symbols[made.i - 1i64].def != DefKind.None;
+        if (number[o.name.i] == i && !known[i] && !defined) { drop warn_absent(s, s.opts.order_file, o.line, o.name); }
+    }
+    List<SortItem>:order = raw list_init::<SortItem>(s.ordered_names.count + 1i64);
+    for (int64:i in 0i64...s.input_secs.len) {
+        if (numbers[i] != NONE) { drop list_push(@order, SortItem{ key: numbers[i] =>! uint64, val: i }); }
+    }
+    drop sort_items(@order);
+    pass order;
+};
+
+// --- who calls whom ----------------------------------------------------------
+
+// Add what --call-graph-ordering-file says. Of several local symbols of one name, the first is meant.
+func:add_named_calls = NIL(Session->:s, List<Call>->:calls) never fails {
+    if (s.named_calls.count == 0i64) { pass NIL; }
+    List<SecId>:homes = raw list_init::<SecId>(s.strings.len + 1i64);
+    List<bool>:known = raw list_init::<bool>(s.strings.len + 1i64);
+    for (int64:i in 0i64...s.strings.len) {
+        SymId:sym = s.strings[i].sym;
+        bool:defined = sym.i > 0i64 && s.symbols[sym.i - 1i64].def != DefKind.None;
+        drop list_push(@known, defined);
+        drop list_push(@homes, is (defined && s.symbols[sym.i - 1i64].def != DefKind.SharedDef) : s.symbols[sym.i - 1i64].def_sec : NO_SEC);
+    }
+    for (int64:i in 0i64...s.input_syms.len) {
+        InputSym->:isym = @s.input_syms[i];
+        if (known[isym.name.i] || isym.global_sym.i > 0i64 || isym.typ == STT_SECTION) { continue; }
+        known[isym.name.i] = true;
+        homes[isym.name.i] = isym.sec;
+    }
+    for (int64:i in 0i64...s.named_calls.count) {
+        NamedCall:c = s.named_calls[i];
+        if (!known[c.caller.i]) { drop warn_absent(s, s.opts.call_file, c.line, c.caller); }
+        if (!known[c.callee.i]) { drop warn_absent(s, s.opts.call_file, c.line, c.callee); }
+        drop add_call(s, calls, homes[c.caller.i], homes[c.callee.i], c.weight);
+    }
+    pass NIL;
+};
+
+// A file takes the place of what the objects say.
+func:sections_by_calls = List<SortItem>(Session->:s) never fails {
+    List<Call>:calls = raw list_init::<Call>(s.named_calls.count + 1i64);
+    if (s.opts.call_file.len > 0i64) { drop add_named_calls(s, @calls); }
+    else { drop add_profiles(s, @calls); }
+    pass raw order_by_calls(s, @calls);
+};
+
+// --- both --------------------------------------------------------------------
+
+// Find out what stands first in the output sections. What a file with names says counts more
+// than who calls whom. False if --print-symbol-order can't be written.
+pub func:order_sections = bool(Session->:s) never fails {
+    drop shuffle_sections(s);
+    List<SortItem>:order = raw list_init::<SortItem>(1i64);
+    if (s.opts.order_file.len > 0i64) { order = raw sections_by_name(s); }
+    else if (s.opts.sort_calls && (s.named_calls.count > 0i64 || s.has_profile)) { order = raw sections_by_calls(s); }
+    if (order.count > 0i64) {
+        drop list_reserve(@s.places, s.input_secs.len);
+        for (int64:i in 0i64...s.input_secs.len) { drop list_push(@s.places, 0i64); }
+        for (int64:i in 0i64...order.count) { s.places[order[i].val] = i + 1i64; }
+    }
+    pass s.opts.call_order_file.len == 0i64 || (raw print_symbol_order(s));
+};

@@ -7,6 +7,7 @@
 - [Writing a case](#writing-a-case)
 - [When something fails](#when-something-fails)
 - [Measuring](#measuring)
+- [Larger trials](#larger-trials)
 
 ## Running the tests
 
@@ -64,15 +65,15 @@ The numbers `AT-01` to `AT-32` are those of [the plan](../roadmap/plan/05-MASTER
 
 | Gate | What it checks |
 | --- | --- |
-| `semantics` | More than 400 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. `tests/elf_audit.py` looks at each image, whatever the question was. |
+| `semantics` | More than 500 small links whose result is known: what a program prints, what a library exports, which mistakes are refused, and that every diagnostic code comes up. `tests/elf_audit.py` looks at each image, whatever the question was. |
 | `semantics-O0` | The same with npkld built without optimization, which would show a fault of the compiler. |
 | `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
-| `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, and every fifth keeps its relocations. The tables of each output are audited. |
-| `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output. For every fourth input, that's with options that are rarely used, such as `--emit-relocs`, `-z notext` or a compression. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`, and with a third one a damaged program gives its names to `--just-symbols`. |
-| `relocations` | One program in C, C++ and assembly, which GCC and Clang compile in 22 ways: code models, forms of thread-local code, debug information, sanitizers. It becomes 64 programs and libraries, each prints what it should, and `tests/relocations/checker.py` follows every relocation of every input: the field, the GOT slot or the changed instruction has to lead to what the input names. Then it has to find 3,000 fields that were changed on purpose. |
+| `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, two of seven are linked with `--icf`, and every fifth keeps its relocations. The tables of each output are audited. |
+| `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output. For every fourth input, that's with options that are rarely used, such as `--emit-relocs`, `-z notext` or a compression. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`, with a third one a damaged program gives its names to `--just-symbols`, and with a fourth one a damaged file says in which order sections stand. Some inputs hold GCC's own code, which a small program compiles in place of GCC. |
+| `relocations` | One program in C, C++ and assembly, which GCC and Clang compile in 25 ways: code models, forms of thread-local code, debug information, sanitizers. It becomes 79 programs and libraries, some with equal functions folded, each prints what it should, and `tests/relocations/checker.py` follows every relocation of every input: the field, the GOT slot or the changed instruction has to lead to what the input names. Then it has to find almost 4,000 fields that were changed on purpose. |
 | `unpack` | Compressed sections with random contents, and damaged ones. npkld must read what other programs have packed, and they must read what npkld packs. |
 | `versions` | 500 random version scripts whose names and patterns get in each other's way. The library has to export the same as from GNU ld. |
-| `demangle` | What 747 symbols of C++ stand for, and that 50,000 damaged ones do no harm. |
+| `demangle` | What 855 symbols of C++ and Rust stand for, and 20,000 made-up ones of Rust, and that 50,000 damaged ones do no harm. |
 | `seed`, `nikos` | The rules about ranges, alignment and hashes in `src/contracts`, tried out and proved, and the constants there, compared with those of `elf.h`. |
 | `thin` | The smallest programs there are. |
 | `stage1` | Options, archives, scripts, damaged headers. |
@@ -144,3 +145,25 @@ python3 tests/bench.py
 ```
 
 links a small program, a large one and one full of debug information with npkld, ld.lld and GNU ld in turn, and prints a table with times and memory. `python3 tests/bench.py hello` does only the small one. [PERFORMANCE.md](PERFORMANCE.md) has results and explains them.
+
+## Larger trials
+
+These take too long for a gate, or need sources that aren't in this repository. They were done by hand for version 0.1.0, in December 2026:
+
+| What | How it was linked | What it showed |
+| --- | --- | --- |
+| Linux 6.18.71, `x86_64_defconfig` with debug information, live patching and more modules | by npkld at each step: modules, vDSO, `vmlinux` with its relocations, decompressor | It starts in QEMU, at another random address each time, and names the right functions in a stack trace. XFS, Btrfs, FUSE and others load as modules. |
+| CPython 3.12.8, `configure --with-lto` | by `gcc -flto` | It passes its own tests. (Those that need a network weren't run.) |
+| Lua 5.4.7 with `-O2 -flto` | by `gcc -flto` | It works. |
+| A compiler made of LLVM's libraries, 81 MB with its relocations | with `-q`, then rearranged by LLVM's BOLT | The rearranged one writes the same object, byte by byte. |
+| A C++ program with exceptions, `switch` tables and virtual functions | the same, also with a profile from BOLT's own instrumentation | It works like the one that GNU ld linked. |
+
+The configuration of Linux only knows GNU ld and ld.lld by name. And its start-up code has parts for 16 and 32 bits, which npkld doesn't link. A script called `ld` takes care of both, with `make LD=/path/to/that/ld`:
+
+```sh
+#!/bin/sh
+case "$*" in
+--version | *"-m elf_i386"*) exec /usr/bin/ld "$@" ;;
+esac
+exec /path/to/npkld "$@"
+```

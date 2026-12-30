@@ -324,6 +324,22 @@ def strings_with_all_kinds_of_ends(t):
                 expect(len(data), sum((len(one) + 1) * width for one in whole), f"size for {width}-byte characters")
 
 
+@case
+def sections_that_share_their_bytes(t):
+    """Two mergeable sections may lie in the same bytes of a file, one of strings and one of constants."""
+    a = t.obj("a.s", '.section .rodata.str1.1,"aMS",@progbits,1\n.LA: .string "abc"\n.LC: .string "def"\n'
+              '.section .rodata.cst8,"aM",@progbits,8\n.LB: .ascii "12345678"\n.data\n.quad .LA, .LB, .LC + 1\n' + RET)
+    whole, elf = bytearray((t.dir / a).read_bytes()), t.elf(a)
+    strings, constant = elf.section(".rodata.str1.1"), elf.section(".rodata.cst8")
+    header = int.from_bytes(whole[40:48], "little") + elf.shdrs.index(constant) * 64
+    struct.pack_into("<Q", whole, header + 24, strings["sh_offset"])
+    front = t.obj("front.s", '.section .rodata.str1.1,"aMS",@progbits,1\n.string "something in front"\n')
+    elf = t.elf(t.ld("p", front, t.file("b.o", bytes(whole))))
+    home, data = elf.section(".rodata"), elf.content(".rodata")
+    places = [address - home["sh_addr"] for (address,) in struct.iter_unpack("<Q", elf.content(".data"))]
+    expect([data[at:at + size] for at, size in zip(places, (4, 8, 3), strict=True)], [b"abc\0", b"abc\0def\0", b"ef\0"], "what the addresses lead to")
+
+
 # Prints the strings that a table of distances refers to, and the one that by_code() finds.
 STRING_TABLE = """
     #include <stdio.h>

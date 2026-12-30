@@ -10,7 +10,7 @@ In every fourth job npkld joins some of the inputs with -r first. That must chan
 whichever linker goes on with the object. In every third, the objects of the archives stand
 between --start-lib and --end-lib instead, which must change nothing either. In every fifth,
 unless it asks for -s, both linkers keep the relocations. The audit looks at the tables of all
-that npkld makes.
+that npkld makes. In two of seven, both linkers fold equal functions.
 """
 
 import argparse
@@ -225,6 +225,8 @@ def make_job(idx: int, pool: dict) -> dict:
         flags.append("-pie")
     if gc:
         flags.append("--gc-sections")
+    if idx % 7 in (2, 5):
+        flags.append("--icf=all" if idx % 7 == 2 else "--icf=safe")
     flags += ["-z", "now" if bind_now else "lazy"]
     if strip:
         flags.append("-s")

@@ -53,6 +53,8 @@ SHT_PREINIT_ARRAY = 16
 SHT_GROUP = 17
 SHT_SYMTAB_SHNDX = 18
 SHT_RELR = 19
+SHT_CREL = 20
+SHT_CREL_LLVM = 0x40000014
 SHT_GNU_HASH = 0x6FFFFFF6
 SHT_GNU_VERDEF = 0x6FFFFFFD
 SHT_GNU_VERNEED = 0x6FFFFFFE
@@ -1012,7 +1014,7 @@ LINKONCE = {
     "r": ".rodata", "d": ".data", "b": ".bss", "lr": ".lrodata", "l": ".ldata", "lb": ".lbss", "wi": ".debug_info",
 }
 NOT_IN_OUTPUT = {
-    SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_REL, SHT_GROUP, SHT_SYMTAB_SHNDX,
+    SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_REL, SHT_CREL, SHT_CREL_LLVM, SHT_GROUP, SHT_SYMTAB_SHNDX,
     0x6FFF4C01, 0x6FFF4C03, 0x6FFF4C04, 0x6FFF4C09,  # notes from LLVM to the linker
     0x6FFFFFF4,  # .sframe, which can't be joined
 }
@@ -1038,8 +1040,41 @@ def goes_out(sh: dict) -> bool:
     return bool(flags & SHF_ALLOC) or not name.startswith((".note.GNU-", ".gnu.warning.", ".gnu.lto_"))
 
 
+# The kinds of sections that relocations for the linker come in.
+RELOCATIONS = (SHT_RELA, SHT_CREL, SHT_CREL_LLVM)
+
+
+def crels(raw: bytes):
+    """The same in compact form, where each one only says what is different from the one before."""
+    rest = iter(raw)
+
+    def number(signed: bool) -> int:
+        value = shift = 0
+        for byte in rest:
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value - (1 << shift) if signed and byte & 64 else value
+        raise ValueError("a relocation ends too early")
+    front = number(False)
+    flags = 3 if front & 4 else 2
+    place = symbol = kind = addend = 0
+    for _ in range(front >> 3):
+        byte = next(rest)
+        place += (byte & 127) >> flags
+        if byte & 128:
+            place += number(False) << 7 - flags
+        symbol += number(True) if byte & 1 else 0
+        kind += number(True) if byte & 2 else 0
+        addend += number(True) if flags == 3 and byte & 4 else 0
+        yield place << (front & 3), symbol, kind, addend
+
+
 def relas(obj: ElfFile, sh: dict):
-    """The relocations of one SHT_RELA section: offset, symbol, type, addend."""
+    """The relocations of one SHT_RELA or SHT_CREL section: offset, symbol, type, addend."""
+    if sh["sh_type"] != SHT_RELA:
+        yield from crels(obj.section_bytes(sh))
+        return
     for r_off, r_info, r_add in struct.iter_unpack("<QQq", obj.section_bytes(sh)):
         yield r_off, r_info >> 32, r_info & 0xFFFFFFFF, r_add
 
@@ -1051,7 +1086,7 @@ def pieces_of(obj: ElfFile, sh: dict) -> list:
         return []
     if sh["sh_type"] == SHT_NOBITS or not raw or not 1 <= es <= 64 or len(raw) % es:
         return []
-    if any(r["sh_type"] == SHT_RELA and r["sh_info"] == sh["idx"] and r["sh_size"] for r in obj.shdrs[1:]):
+    if any(r["sh_type"] in RELOCATIONS and r["sh_info"] == sh["idx"] and r["sh_size"] for r in obj.shdrs[1:]):
         return []
     if not fl & SHF_STRINGS:
         return [(i, raw[i:i + es]) for i in range(0, len(raw), es)]
@@ -1141,7 +1176,7 @@ class Placement:
         them, or is a distance in code, which doesn't say where its instruction ends."""
         out, syms = set(), obj.read_symtab(SHT_SYMTAB)
         for sh in obj.shdrs[1:]:
-            if sh["sh_type"] != SHT_RELA:
+            if sh["sh_type"] not in RELOCATIONS:
                 continue
             in_code = bool(obj.shdrs[sh["sh_info"]]["sh_flags"] & SHF_EXECINSTR)
             for _, sym, r_type, addend in relas(obj, sh):
@@ -1232,7 +1267,7 @@ def check_input_relocs(elf: ElfFile, objs: list, link_mode: str, moved: dict, ke
     for oi, obj in enumerate(objs):
         syms = obj.read_symtab(SHT_SYMTAB)
         for sh in obj.shdrs[1:]:
-            if sh["sh_type"] != SHT_RELA or (oi, sh["sh_info"]) not in placed.whole:
+            if sh["sh_type"] not in RELOCATIONS or (oi, sh["sh_info"]) not in placed.whole:
                 continue
             key, base = placed.whole[(oi, sh["sh_info"])]
             osh = headers.get(key)

@@ -121,11 +121,21 @@ func:sort_block = NIL(Session->:s, List<SortItem>->:items, List<SortItem>->:spar
     pass NIL;
 };
 
+// Put first in the block items[first ... stop) what an option wants to have first.
+func:sort_by_place = NIL(Session->:s, List<SortItem>->:items, int64:first, int64:stop) never fails {
+    List<SortItem>:block = raw list_init::<SortItem>(stop - first);
+    for (int64:i in first...stop) { drop list_push(@block, SortItem{ key: raw place_key(s, (<-items)[i].val), val: (<-items)[i].val }); }
+    drop sort_items(@block);
+    for (int64:i in first...stop) { (<-items)[i].val = block[i - first].val; }
+    pass NIL;
+};
+
 // The sections that the script has a place for, in the order in which they stand.
 func:placed_sections = List<SortItem>(Session->:s) never fails {
     List<SortItem>:items = raw list_init::<SortItem>(s.input_secs.len + 1i64);
     List<SortItem>:spare = raw list_init::<SortItem>(1i64);
-    for (int64:i in 0i64...s.input_secs.len) {
+    for (int64:k in 0i64...s.input_secs.len) {
+        int64:i = raw turn(s, k);
         int64:home = s.script.homes[i];
         if (home < 0i64 || !(raw goes_out(s, @s.input_secs[i])) || (raw is_orphan(s, i))) { continue; }
         drop list_push(@items, SortItem{ key: s.script.pats[home].block =>! uint64, val: i });
@@ -140,6 +150,7 @@ func:placed_sections = List<SortItem>(Session->:s) never fails {
             while (spare.count < items.count) decreases items.count - spare.count { drop list_push(@spare, items[0i64]); }
             drop sort_block(s, @items, @spare, p, first, stop);
         }
+        if (s.places.count > 0i64 && (stop - first) > 1i64) { drop sort_by_place(s, @items, first, stop); }
         first = stop;
     }
     pass items;

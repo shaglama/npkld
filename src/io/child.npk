@@ -1,0 +1,145 @@
+// Starting another program and waiting for its end. npkld does so only if an option asks for it:
+// GCC's compiler for link-time optimization (driver/lto.npk), and the program that
+// --error-handling-script names.
+//
+// Nitpick's runtime has one way to start a child, `clone_exec`, which also sees to it that the
+// child doesn't live on without us. The child has our environment and our standard error, and
+// reads nothing. What it writes goes to our standard output or into memory.
+
+mod:child;
+
+use "../../.nitpick/lib/nproc.npk".*;
+use "../../.nitpick/lib/nsys.npk".*;
+use "../resolve/intern.npk".*;
+use "./region.npk".*;
+
+fixed int64:NO_FD = -1i64;
+
+// A variable of our environment, or "".
+pub func:our_variable = string(string:name) never fails {
+    string:front = string_concat(name, "=");
+    cstring[]:ours = environ();
+    for (int64:i in 0i64...ours.len) {
+        string:line = string_from_bytes(ours[i].ptr, ours[i].len);
+        if (raw str_starts(line, front)) { pass raw str_copy(raw str_slice_safe(line, front.len, line.len)); }
+    }
+    pass "";
+};
+
+// The ten words that `clone_exec` reads.
+struct:ChildBlock = {
+    wild int8->:path;
+    wild int8->:argv;
+    wild int8->:envp;
+    int64:fd_in;
+    int64:fd_out;
+    int64:fd_err;
+    int64:fd_control;
+    int64:parent;
+    int64:slot;
+    int64:pidfd;
+};
+
+func:close_fd = NIL(int64:f) never fails {
+    if (f < 0i64) { pass NIL; }
+    Result<NIL>:closed = close((f =>! int32) =>! fd);
+    if (closed.is_error) { }
+    pass NIL;
+};
+
+// Another descriptor for the same file, above those that the child gets, or -1.
+func:copy_fd = int64(int64:f) never fails {
+    Result<int64>:copied = sys(raw SYS_FCNTL(), f, raw fcntl_cmd(Fcmd.DupFdCloexec), 4i64);
+    if (copied.is_error) { pass NO_FD; }
+    pass copied.value;
+};
+
+// How the child ended: "" for the exit code 0.
+func:ending = string(int64:pidfd) never fails {
+    wild int8->:info = calloc(1i64, 128i64);
+    defer { dalloc(info); }
+    bool:waits = true;
+    while (waits) unbounded { // until the child ends, and a signal to us may come before that
+        Result<int64>:w = sys(raw SYS_WAITID(), raw P_PIDFD(), pidfd, info, raw WEXITED(), 0i64);
+        if (!w.is_error) { waits = false; }
+        else if (w.err != Interrupted) { pass ": nobody knows how it ended"; }
+    }
+    int64:code = (<-(#ptr_add<int32>(info, raw SI_CODE_IDX()))) => int64;
+    int64:status = (<-(#ptr_add<int32>(info, raw SI_STATUS_IDX()))) => int64;
+    if (code != (raw CLD_EXITED())) { pass string_concat(": it was ended by signal ", int_to_string(status)); }
+    if (status == 127i64) { pass ": it can't be started, or ended with exit code 127"; }
+    pass is (status == 0i64) : "" : string_concat(": exit code ", int_to_string(status));
+};
+
+// Whether all of it could be told to the child: a text with a 0 in it can't.
+func:take_words = bool(string:program, List<string>->:args, ProcArgs->:words, ProcArgs->:env) never fails {
+    Result<NIL>:name = args_push(words, program);
+    if (name.is_error) { pass false; }
+    for (int64:i in 0i64...args.count) {
+        Result<NIL>:one = args_push(words, (<-args)[i]);
+        if (one.is_error) { pass false; }
+    }
+    cstring[]:ours = environ();
+    for (int64:i in 0i64...ours.len) {
+        Result<NIL>:one = args_push_cstring(env, ours[i]);
+        if (one.is_error) { pass false; }
+    }
+    pass true;
+};
+
+// Run a program, given by its path, up to its end. With `said`, what it writes to its standard
+// output goes there and not to ours. Returns "", or what went wrong, for a message to go on with.
+pub func:run_program = string(string:program, List<string>->:args, bool:catches, Region->:mem, string->:said) never fails {
+    ProcArgs:words = raw args_init();
+    defer { drop args_free(@words); }
+    ProcArgs:env = raw args_init();
+    defer { drop args_free(@env); }
+    if (!(raw take_words(program, args, @words, @env))) { pass ": one of its arguments has a 0 in it"; }
+
+    int64:out = 1i64;
+    if (catches) {
+        Result<cstring>:label = to_cstring("npkld");
+        if (label.is_error) { pass ": out of memory"; }
+        Result<int64>:made = sys(raw SYS_MEMFD_CREATE(), label.value.ptr, 1i64); // closed in the child
+        if (made.is_error) { pass ": no room for what it writes"; }
+        out = made.value;
+    }
+    defer { if (catches) { drop close_fd(out); } }
+    Result<int64>:nothing = open_devnull();
+    int64:fd_in = NO_FD;
+    if (!nothing.is_error) { fd_in = nothing.value; }
+    defer { drop close_fd(fd_in); }
+    int64:fd_out = raw copy_fd(out);
+    defer { drop close_fd(fd_out); }
+    int64:fd_err = raw copy_fd(2i64);
+    defer { drop close_fd(fd_err); }
+    Result<int64>:me = sys(raw SYS_GETPID());
+    if (fd_in < 0i64 || fd_out < 0i64 || fd_err < 0i64) { pass ": it needs /dev/null, and an open standard output and error"; }
+    if (me.is_error) { pass ": no other process can be started"; }
+
+    wild int8->:mem_block = calloc(1i64, 80i64);
+    defer { dalloc(mem_block); }
+    wild ChildBlock->:b = mem_block =>! wild ChildBlock->;
+    wild int8->->:first = words.ptrs =>! wild int8->->;
+    b.path = first[0i64];
+    b.argv = words.ptrs;
+    b.envp = env.ptrs;
+    b.fd_in = fd_in;
+    b.fd_out = fd_out;
+    b.fd_err = fd_err;
+    b.fd_control = NO_FD;
+    b.parent = me.value;
+    Result<int64>:child = clone_exec(mem_block);
+    if (child.is_error) { pass ": no other process can be started"; }
+    string:how = raw ending(b.pidfd);
+    drop close_fd(b.pidfd);
+    driver_retire(b.slot);
+    if (!catches) { pass how; }
+
+    int64:len = 0i64;
+    int64:off = raw region_load_fd(mem, out, @len);
+    if (how.len > 0i64) { pass how; }
+    if (off < 0i64) { pass ": what it wrote can't be read"; }
+    (<-said) = raw str_copy(raw region_string(<-mem, off, len));
+    pass "";
+};

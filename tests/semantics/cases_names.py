@@ -3,6 +3,7 @@ where in the source messages find the place that they are about."""
 
 import json
 import os
+import re
 
 from harness import LLVM_BIN, case, expect, expect_in, expect_not_in
 
@@ -207,9 +208,28 @@ def messages_name_a_symbol_once(t):
 
 
 @case
+def messages_show_names_of_rust(t):
+    """Rust makes symbols in two forms. An older one looks like C++, and a newer one begins with _R."""
+    old, new = "_ZN4core3fmt5write17h02d433f1aa751ac7E", "_RINvMs0_Cs1234_7mycrateNtB6_4Tree4sizeAhj3_E"
+    a = t.obj("a.s", f".globl _start\n_start: call {old}\ncall {new}\n")
+    for options, shown in ([], ["core::fmt::write", "<mycrate::Tree>::size::<[u8; 3]>"]), (["--no-demangle"], [old, new]):
+        r = t.refused(t.ld_try("-o", "p", a, *options), "NPKLD-SYM-002")
+        for name in shown:
+            expect_in(name, r.err, f"message with {options}")
+    # A version script can name them too.
+    b = t.obj("b.s", functions(old, new, "_start"))
+    t.file("p.ver", 'V { global: extern "C++" { core::fmt::*; "<mycrate::Tree>::size::<[u8; 3]>"; }; local: *; };')
+    elf = t.elf(t.ld("p.so", "-shared", "--version-script=p.ver", b))
+    expect(sorted(name for name in elf.dynsym_names() if name not in ("", "V")), [new, old], "names that are exported")
+
+
+@case
 def map_shows_names_of_cpp(t):
     """The map has what the symbols are in C++, and the names of sections as they are."""
-    a = t.obj("a.s", '.section .text._ZN2ns3Foo3barEi,"ax",@progbits\n' + functions("_ZN2ns3Foo3barEi", "_start"))
+    a = t.obj("a.s", '.section .text._ZN2ns3Foo3barEi,"ax",@progbits\n' + functions("_ZN2ns3Foo3barEi", "_RNvC1a1f", "_start"))
+    t.ld("p", a, "-Map=p.map")
+    lines = (t.dir / "p.map").read_text().splitlines()
+    expect(sum(line.endswith(" a::f") for line in lines), 1, "lines with a function of Rust in the map")
     for options, there, not_there in (([], "ns::Foo::bar(int)", None), (["--no-demangle"], "_ZN2ns3Foo3barEi", "ns::Foo::bar(int)")):
         t.ld("p", a, "-Map=p.map", *options)
         text = (t.dir / "p.map").read_text()
@@ -264,6 +284,66 @@ def messages_name_function_and_line(t):
                 if t.npkld:
                     expect_in(f" in {function} ({line}): " if way and function == "deep" else
                               f" in {function} ({line})" if way else f" in {function}", r.err, f"message with {cc} {way}")
+
+
+DATA = """
+extern int lost1, lost2, lost3, lost4, lost5, lost6, lost7;
+struct Box {
+  static int *held;
+  template <class T> static int *each;
+};
+int *Box::held = &lost1;
+template <class T>
+int *Box::each = &lost2;
+template int *Box::each<int>;
+namespace deep {
+  inline int *shared = &lost3;
+}
+__attribute__((tls_model("local-exec"))) thread_local int *own = &lost4;
+static int *const fixed[] = {
+   0, &lost5, &lost7 };
+extern "C" int _start(int n) {
+  static int *kept[2] = { nullptr, &lost6 };
+  return *kept[n] + *deep::shared + *own + *fixed[n];
+}
+"""
+
+
+@case(differs={"lld": "names no line for what isn't at the start of an object", "bfd": "names no line for what isn't at the start of an object"})
+def messages_name_lines_of_data(t):
+    """For a reference in data, a message says on which line the variable is declared. That's in .debug_info of DWARF 2 to 5."""
+    t.file("a.cpp", DATA)
+    compilers = {"g++": ["-g", "-gdwarf-4", "-gdwarf-3 -gstrict-dwarf", "-gdwarf-2", "-g -gdwarf64", "-g -fdata-sections -fPIC", "-gz=zstd -g"],
+                 os.path.join(LLVM_BIN, "clang++"): ["-gdwarf-5", "-gdwarf-4", "-gdwarf-2", "-gdwarf-5 -gdwarf64 -fPIC"]}
+    for cc, ways in compilers.items():
+        for way in ways:
+            t.must([cc, "-c", *way.split(), "a.cpp", "-o", "a.o"])
+            if way == "-gdwarf-4":
+                t.ld("joined.o", "-r", "a.o")
+                t.must(["mv", "joined.o", "a.o"])
+            r = t.refused(t.ld_try("-o", "p", "a.o"), "NPKLD-SYM-002")
+            # GCC names the definition, and Clang the declaration in the class.
+            lines = (7, 9, 12, 14, 15, 18, 15) if cc == "g++" else (4, 5, 12, 14, 15, 18, 15)
+            names = ("Box::held", "Box::each<int>", "deep::shared", "own", "fixed", "_start::kept", "fixed")
+            for number, (name, line) in enumerate(zip(names, lines), 1):
+                if t.npkld:
+                    expect_in(f" in {name} (a.cpp:{line}): undefined symbol: lost{number}\n", r.err, f"message with {cc} {way}")
+                else:
+                    expect_in(f"a.cpp:{line}", r.err, f"message with {cc} {way}")
+    # A number that is the same for all variables stands only once, and a unit can be part of another.
+    t.file("b.cpp", "extern int lost1, lost2;\n\nint *a = &lost1; int *b = &lost2;\n")
+    t.must(["g++", "-S", "-gdwarf-5", "-dA", "b.cpp"])
+    text = (t.dir / "b.s").read_text()
+    expect_in("DW_FORM_implicit_const", text, "the assembly")
+    t.file("part.s", re.sub(r"0x1(\s*# DW_UT_compile)", r"0x3\1", text))
+    for source in "b.s", "part.s":
+        t.must(["g++", "-c", source, "-o", "b.o"])
+        expect_in("b.cpp:3", t.refused(t.ld_try("-o", "p", "b.o"), "NPKLD-SYM-002").err, f"message with {source}")
+    # Nothing is made up if the debug information is somewhere else.
+    t.must(["g++", "-c", "-g", "-gsplit-dwarf", "a.cpp", "-o", "a.o"])
+    r = t.refused(t.ld_try("-o", "p", "a.o"), "NPKLD-SYM-002")
+    if t.npkld:
+        expect_in(" in Box::held: undefined symbol: lost1", r.err, "message without a line")
 
 
 @case

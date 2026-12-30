@@ -94,6 +94,22 @@ INSERT AFTER .data;
 
 The `SECTIONS` of a script *among the inputs*, without `-T`, are added behind all others, `.bss` included. This is of use for very large data that must not stand between code and its variables. As it may also be a forgotten `-T`, there is a warning (`NPKLD-SCR-020`).
 
+### Only the start of a section
+
+`--section-ordering-file=FILE` leaves the layout as it is and only says what comes first in some of the output sections:
+
+```
+.text : {
+    *(.text.hot_loop .text.hot_loop_helper)
+    parser.o(.text.*)
+}
+.data : { *(.data.counters) }
+```
+
+The file has what could stand inside of `SECTIONS`, but of each output section only its name and [what stands in it](#output-sections): no address, no region, no header. A section that isn't in the layout is an error (`NPKLD-SCR-019`), and anything else than a name is `NPKLD-SCR-002`. The layout is that of the `-T` scripts, or else the [built-in script](#the-built-in-script). Its own statements follow, and take what is left. If an output section further up in the layout takes a section too, that one gets it.
+
+For a list of functions, [`--symbol-ordering-file`](OPTIONS.md#the-order-of-sections) is easier to write.
+
 ## Commands
 
 These stand outside of all braces:

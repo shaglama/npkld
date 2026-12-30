@@ -1,0 +1,291 @@
+// Objects that GCC has made with -flto. They hold its own form of the program, which is compiled
+// once the linker knows what every name means (driver/lto.npk). Until then, such an object is here
+// with its names alone: sections of the kind .gnu.lto_.symtab.ID list what it defines and what it
+// needs. That's enough to resolve symbols and to take members from archives.
+//
+// The list has one entry behind the other: the name and the name of its COMDAT group, each with a
+// 0 behind it, then the kind and the visibility in a byte each, the size of a common symbol in 8
+// bytes, and the symbol's number for the compiler in 4. The kinds are those of the interface
+// between GCC and linkers, https://gcc.gnu.org/wiki/whopr/driver.
+
+mod:gcc_code;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../resolve/intern.npk".*;
+use "./elf_reader.npk".*;
+
+fixed string:LIST_NAME  = ".gnu.lto_.symtab.";
+fixed uint64:LIST_BEGIN = 06F746C2E756E672Ehexu64; // its first 8 letters
+fixed int64:SHDR_SIZE   = 64i64;
+fixed int64:NONE        = -1i64;
+
+// What becomes of a symbol, in GCC's numbers.
+fixed uint8:KIND_WEAK       = 1u8;
+fixed uint8:KIND_UNDEF      = 2u8;
+fixed uint8:KIND_WEAK_UNDEF = 3u8;
+fixed uint8:KIND_COMMON     = 4u8;
+
+// --- finding the lists -------------------------------------------------------
+
+// The part of a file that a list is in, by its place in Session.raw_bytes.
+struct:NameList = {
+    int64:next;          // the section behind it, or NONE if there was no list any more
+    int64:at;
+    int64:stop;
+    uint64:part;         // the ID in its name
+};
+
+func:hex_number = uint64(uint8[]:b, int64:from, int64:to) never fails {
+    uint64:v = 0u64;
+    for (int64:i in from...to) {
+        uint8:c = b[i];
+        uint64:d = 0u64;
+        if (c >= 48u8 && c <= 57u8) { d = (c => uint64) - 48u64; }
+        else if (c >= 97u8 && c <= 102u8) { d = (c => uint64) - 87u64; }
+        else { break; }
+        v = (v << 4u64) | d;
+    }
+    pass v;
+};
+
+// The next list of the object at `off`, from section number `first` on. What's wrong with the
+// headers is for elf_reader.npk to say.
+func:next_list = NameList(Session->:s, int64:off, int64:len, int64:first) never fails {
+    NameList:list = NameList{ next: NONE, at: 0i64, stop: 0i64, part: 0u64 };
+    uint8[]:b = s.raw_bytes;
+    if (len < 64i64 || (raw load_u16(b, off + 16i64)) != ET_REL) { pass list; }
+    uint64:headers = raw load_u64(b, off + 40i64);
+    if (headers == 0u64 || headers > ((len - SHDR_SIZE) =>! uint64)) { pass list; }
+    int64:table = off + (headers =>! int64);
+    int64:room = (off + len - table) / SHDR_SIZE;
+    uint64:count = (raw load_u16(b, off + 60i64)) => uint64;
+    if (count == 0u64) { count = raw load_u64(b, table + 32i64); }
+    int64:names_in = (raw load_u16(b, off + 62i64)) => int64;
+    if (names_in == 0FFFFhexi64) { names_in = (raw load_u32(b, table + 40i64)) => int64; }
+    if (count > (room =>! uint64) || names_in >= (count =>! int64)) { pass list; }
+    uint64:names_at = raw load_u64(b, table + (names_in * SHDR_SIZE) + 24i64);
+    uint64:names_size = raw load_u64(b, table + (names_in * SHDR_SIZE) + 32i64);
+    if (names_at > (len =>! uint64) || names_size > ((len =>! uint64) - names_at)) { pass list; }
+    int64:names = off + (names_at =>! int64);
+    int64:names_end = names + (names_size =>! int64);
+
+    for (int64:i in first...(count =>! int64)) {
+        int64:h = table + (i * SHDR_SIZE);
+        int64:name = names + ((raw load_u32(b, h)) => int64);
+        if ((name + LIST_NAME.len) >= names_end || (raw load_u64(b, name)) != LIST_BEGIN) { continue; }
+        if (!(raw bytes_equal_string(b, name, LIST_NAME)) || (raw load_u32(b, h + 4i64)) != SHT_PROGBITS) { continue; }
+        uint64:at = raw load_u64(b, h + 24i64);
+        uint64:size = raw load_u64(b, h + 32i64);
+        if (at > (len =>! uint64) || size > ((len =>! uint64) - at)) { pass list; }
+        list.next = i + 1i64;
+        list.at = off + (at =>! int64);
+        list.stop = list.at + (size =>! int64);
+        list.part = raw hex_number(b, name + LIST_NAME.len, names_end);
+        pass list;
+    }
+    pass list;
+};
+
+// Whether the file at `off` is an object with GCC's own code.
+pub func:has_gcc_code = bool(Session->:s, int64:off, int64:len) never fails {
+    pass (raw next_list(s, off, len, 1i64)).next != NONE;
+};
+
+// --- reading them ------------------------------------------------------------
+
+struct:Listed = {
+    bool:ok;
+    StrId:name;
+    StrId:group;         // of its COMDAT group, or NO_STR
+    uint8:kind;
+    uint8:vis;           // STV_*
+    uint64:size;
+    uint32:slot;
+};
+
+func:next_text = StrId(Session->:s, NameList->:list, bool->:ok) never fails {
+    int64:n = raw bytes_cstr_len(s.raw_bytes, list.at, list.stop);
+    if (n < 0i64) { (<-ok) = false; pass NO_STR; }
+    int64:at = list.at;
+    list.at = at + n + 1i64;
+    pass is (n == 0i64) : NO_STR : (raw intern_str(s, raw region_string(s.in_map, at, n)));
+};
+
+// GCC numbers them in another order than ELF does.
+func:elf_visibility = uint8(uint8:v) pure never fails {
+    pass is (v == 1u8) : STV_PROTECTED : (is (v == 2u8) : STV_INTERNAL : (is (v == 3u8) : STV_HIDDEN : STV_DEFAULT));
+};
+
+// The next entry of a list that isn't at its end.
+func:next_entry = Listed(Session->:s, NameList->:list) never fails {
+    Listed:e = Listed{ ok: true, name: NO_STR, group: NO_STR, kind: 0u8, vis: 0u8, size: 0u64, slot: 0u32 };
+    e.name = raw next_text(s, list, @e.ok);
+    if (e.ok) { e.group = raw next_text(s, list, @e.ok); }
+    if (!e.ok || e.name.i <= 0i64 || (list.stop - list.at) < 14i64) { e.ok = false; pass e; }
+    e.kind = s.raw_bytes[list.at];
+    uint8:vis = s.raw_bytes[list.at + 1i64];
+    e.vis = raw elf_visibility(vis);
+    e.size = raw load_u64(s.raw_bytes, list.at + 2i64);
+    e.slot = raw load_u32(s.raw_bytes, list.at + 10i64);
+    list.at = list.at + 14i64;
+    e.ok = e.kind <= KIND_COMMON && vis <= 3u8 && e.size <= IMAGE_MAX;
+    pass e;
+};
+
+func:refuse_list = NIL(Session->:s, Place:file) never fails {
+    discard(raw diag_record(s, ELF_BAD_SYMBOL, "damaged .gnu.lto_.symtab section", file));
+    pass NIL;
+};
+
+// What such an object defines for others, as defined_names has it for ordinary ones.
+pub func:names_in_gcc_code = bool(Session->:s, Place:file, int64:off, int64:len, bool:commons, List<StrId>->:out) never fails {
+    NameList:list = raw next_list(s, off, len, 1i64);
+    while (list.next != NONE) decreases len - list.next {
+        while (list.at < list.stop) decreases list.stop - list.at {
+            Listed:e = raw next_entry(s, @list);
+            if (!e.ok) { drop refuse_list(s, file); pass false; }
+            if (e.kind == KIND_UNDEF || e.kind == KIND_WEAK_UNDEF || (e.kind == KIND_COMMON && !commons)) { continue; }
+            drop list_push(out, e.name);
+        }
+        list = raw next_list(s, off, len, list.next);
+    }
+    pass true;
+};
+
+// --- entering such an object -------------------------------------------------
+
+func:add_code_section = SecId(Session->:s, InputFile->:f, bool:discarded) never fails {
+    InputSec:sec = raw no_input_sec();
+    sec.id = SecId{ i: s.input_secs.len + 1i64 };
+    sec.file = f.id;
+    sec.shndx = f.sec_count;
+    sec.sh_type = is (f.sec_count == 0i64) : SHT_NULL : SHT_PROGBITS;
+    sec.discarded = discarded;
+    s.input_secs = raw table_push::<InputSec>(@s.sec_map, sec);
+    f.sec_count = f.sec_count + 1i64;
+    pass sec.id;
+};
+
+// Whether a COMDAT group is the one of this file, and not one that another has brought already.
+func:has_group = bool(Session->:s, InputFile->:f, StrId:name, SecId:kept) never fails {
+    GroupId:known = s.strings[name.i].group;
+    if (known.i > 0i64) { pass s.input_secs[s.groups[known.i - 1i64].sec.i - 1i64].file.i == f.id.i; }
+    GroupId:id = GroupId{ i: s.groups.count + 1i64 };
+    s.strings[name.i].group = id;
+    drop list_push(@s.groups, ComdatGroup{
+        id: id, name: name, sec: kept, flags: GRP_COMDAT, members_at: 0i64, member_count: 0i64, instead: NO_GROUP
+    });
+    pass true;
+};
+
+// What is defined is in section `kept`, or in `dropped` if another file has it too.
+func:add_name = NIL(Session->:s, InputFile->:f, SecId:kept, SecId:dropped, Listed:e) never fails {
+    InputSym:isym = raw no_input_sym();
+    isym.name = raw split_symver(s, e.name, @isym.version, @isym.ver_default);
+    isym.bind = is (e.kind == KIND_WEAK || e.kind == KIND_WEAK_UNDEF) : STB_WEAK : STB_GLOBAL;
+    isym.vis = e.vis;
+    if (e.kind == KIND_COMMON) {
+        isym.shndx = SEC_COMMON;
+        isym.size = e.size;
+        isym.value = 1u64; // the compiler knows how to align it
+    }
+    else if (e.kind != KIND_UNDEF && e.kind != KIND_WEAK_UNDEF) {
+        isym.sec = is (e.group.i <= 0i64 || raw has_group(s, f, e.group, kept)) : kept : dropped;
+        isym.shndx = s.input_secs[isym.sec.i - 1i64].shndx =>! uint32;
+    }
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, isym);
+    f.sym_count = f.sym_count + 1i64;
+    pass NIL;
+};
+
+func:begin_file = InputFile(Session->:s, StrId:path, StrId:member, int64:off, int64:len, int64:order) never fails {
+    InputFile:f = raw no_input_file();
+    f.id = FileId{ i: s.files.count + 1i64 };
+    f.is_code = true;
+    f.is_data = true; // It says nothing about stacks, or what the program needs.
+    f.path = path;
+    f.member = member;
+    f.given = s.input_given;
+    f.data_off = off;
+    f.data_len = len;
+    f.order = order;
+    f.pos = s.input_pos;
+    f.first_sec = s.input_secs.len;
+    f.first_sym = s.input_syms.len;
+    f.sym_count = 1i64;
+    f.local_sym_end = 1i64;
+    f.first_need = s.lib_needs.count;
+    discard(raw add_code_section(s, @f, true)); // the first entry of each table stands for nothing
+    s.input_syms = raw table_push::<InputSym>(@s.isym_map, raw no_input_sym());
+    pass f;
+};
+
+// Enter the names of such an object. `name` is what the compiler calls it.
+pub func:read_gcc_code = FileId(Session->:s, StrId:path, StrId:member, int64:off, int64:len, int64:order, string:name) never fails {
+    InputFile:f = raw begin_file(s, path, member, off, len, order);
+    SecId:kept = raw add_code_section(s, @f, false);
+    SecId:dropped = raw add_code_section(s, @f, true);
+    CodeFile:code = CodeFile{
+        file: f.id, name: raw intern_str(s, name), first_sym: s.input_syms.len, first_name: s.code_names.count, name_count: 0i64
+    };
+    NameList:list = raw next_list(s, off, len, 1i64);
+    while (list.next != NONE) decreases len - list.next {
+        while (list.at < list.stop) decreases list.stop - list.at {
+            Listed:e = raw next_entry(s, @list);
+            if (!e.ok) { drop refuse_list(s, raw file_place(path, member)); pass NO_FILE; }
+            drop add_name(s, @f, kept, dropped, e);
+            drop list_push(@s.code_names, CodeName{ part: list.part, name: e.name, slot: e.slot });
+        }
+        list = raw next_list(s, off, len, list.next);
+    }
+    code.name_count = s.code_names.count - code.first_name;
+    drop list_push(@s.code_files, code);
+    drop list_push(@s.files, f);
+    pass f.id;
+};
+
+// Whether the compiler has made ordinary objects of what it calls `name`. They are asked for in
+// about the same order as they were listed.
+pub func:is_used_up = bool(Session->:s, string:name) never fails {
+    int64:count = s.found.used.count;
+    for (int64:i in 0i64...count) {
+        int64:k = (s.next_used + i) % count;
+        if (raw str_eq(s.found.used[k], name)) { s.next_used = k + 1i64; pass true; }
+    }
+    pass false;
+};
+
+// Enter it without its names, once the compiler has made ordinary objects of it.
+pub func:enter_used_code = FileId(Session->:s, StrId:path, StrId:member, int64:off, int64:len, int64:order) never fails {
+    InputFile:f = raw begin_file(s, path, member, off, len, order);
+    drop list_push(@s.files, f);
+    pass f.id;
+};
+
+// --- objects made of such ones -----------------------------------------------
+
+// With -r, objects that hold GCC's code can become one that does so too: it has the sections of
+// each of them, which GCC tells apart by the ID in their names. But if an input has none, GCC would
+// overlook that one later. The output then has only what is in ordinary sections, and it's an
+// error if there is an input that has nothing in them.
+pub func:settle_code = bool(Session->:s) never fails {
+    if (s.opts.mode != LinkMode.Relocatable) { pass true; }
+    bool:some = false;
+    bool:all = true;
+    for (int64:i in 0i64...s.files.count) {
+        InputFile->:f = @s.files[i];
+        if (f.kind != InputFileKind.ObjFile || f.is_code || f.names_only) { continue; }
+        if (raw has_gcc_code(s, f.data_off, f.data_len)) { some = true; } else { all = false; }
+    }
+    s.keeps_code = some && all;
+    if (s.keeps_code) { pass true; }
+    for (int64:i in 0i64...s.only_code.count) { drop refuse_code(s, s.only_code[i]); }
+    pass s.only_code.count == 0i64;
+};

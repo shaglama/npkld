@@ -13,6 +13,7 @@ What a linker has to do, down to single bytes, is written down in [the specifica
 - [Layout](#layout)
 - [Joined objects](#joined-objects)
 - [When a link runs twice](#when-a-link-runs-twice)
+- [Other programs](#other-programs)
 - [Errors](#errors)
 - [Rules the code keeps](#rules-the-code-keeps)
 - [The source files](#the-source-files)
@@ -35,6 +36,7 @@ command line                                              driver/cli
   │
   ├─ what stays?
   │    --gc-sections, equal strings and constants         resolve/gc_merge, str_merge
+  │    equal functions, for --icf                         resolve/fold, addr_uses
   │    the libraries that are needed                      resolve/exports
   │
   ├─ what does every relocation need?
@@ -42,6 +44,7 @@ command line                                              driver/cli
   │    then the dynamic tables                            layout/dyn_eh, gnu_hash, relr
   │                                                       (the sizes of all sections are known now)
   ├─ where does everything go?
+  │    what options want to have first                    layout/section_order, call_order
   │    the usual layout                                   layout/sec_group, segments
   │    or that of a linker script                         layout/script_match, _group, _layout
   │
@@ -106,7 +109,7 @@ An archive's index is read when the archive is met, and its members are taken wh
 
 `src/resolve/exports.npk` then settles what the output exports and what the loader may replace, from visibility, version scripts, `-Bsymbolic` and the kind of output. Which line of a version script counts for a symbol is up to `src/resolve/name_rules.npk`.
 
-The tables only have symbols as the objects do. What one stands for in C++ is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
+The tables only have symbols as the objects do. What one stands for in C++ or Rust is worked out when it's shown, in a message or in the map, or when a version script asks for it with `extern "C++"`: `src/resolve/mangled_name.npk` reads a symbol into a small tree, and `src/resolve/demangle.npk` writes that as text. Rust's newer symbols read like what they stand for, so `src/resolve/rust_name.npk` writes the text at once. Since damaged objects can have symbols that are nested without end or stand for gigabytes of text, both have limits, and a symbol that exceeds them is shown as it is.
 
 ## Relocations
 
@@ -152,6 +155,14 @@ Some decisions are made before the layout and can turn out not to suit it:
 
 Then `Session.start_over` is set, and `main` runs the link once more without the two. That's rare. A linker script can put anything anywhere, but without one, slots are only avoided if the sizes of all sections leave room for it, so the image has to come very close to 2 GiB.
 
+Link-time optimization always takes two runs. In the first, `src/input/gcc_code.npk` enters objects with GCC's own code with nothing but the names that they define and need, which is enough to resolve all symbols and to take members from archives. Then `src/driver/lto.npk` writes down for GCC what became of each symbol, calls its `lto-wrapper`, and notes the names of the objects that this has made. In the second run, these stand in the place of the first object with GCC's code, and those with GCC's code are there without names, sections or symbols.
+
+What one run finds out for the next is in `Session.found`. Everything else begins from nothing, so that the second run can't depend on the first in ways that nobody knows of.
+
+## Other programs
+
+npkld starts other programs in two cases, and only if an option names them: GCC's `lto-wrapper`, and the one for `--error-handling-script`. `src/io/child.npk` starts them without a shell, with npkld's own environment, and waits until they are done. This is also the only place where npkld looks at its environment: with `-save-temps` among GCC's options in `COLLECT_GCC_OPTIONS`, the objects that GCC makes are kept.
+
 ## Errors
 
 `src/io/diag_json.npk` records what is wrong and goes on, so that one run reports as much as possible. Each message has a code from `src/contracts/diag_catalog.npk`, a severity, and a place in the inputs if there is one. All codes are explained in [DIAGNOSTICS.md](DIAGNOSTICS.md). At the end, `src/input/source_lines.npk` goes over the files that messages name, once for each file, and finds out in which functions and on which lines of the source the places are.
@@ -163,13 +174,13 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 - **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs. Only `--build-id=uuid` asks for a random number.
 - **One thread.** What this costs and why it is still fast is explained in [PERFORMANCE.md](PERFORMANCE.md).
 - **No library but Nitpick's own.** npkld is a static program without libc and talks to the kernel itself.
-- **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. All other code uses slices and lists, whose accesses the language checks.
+- **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. `src/io/child.npk` has pointers for what the kernel needs to start a program. All other code uses slices and lists, whose accesses the language checks.
 - **No code made at run time**: npkld is compiled with `--extra-picky=no-wildx`, which refuses that.
 - **Unknown things are refused**, never skipped: options, relocation types, statements of scripts. A link that works has done what was asked.
 
 ## The source files
 
-About 26,000 lines, all in `src/`. Every file begins with a comment that says more.
+About 33,500 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -197,6 +208,8 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/driver/z_keywords.npk` | the keywords of `-z` |
 | `src/driver/search_paths.npk` | where libraries and scripts are looked for, and which files take the place of others |
 | `src/driver/trace.npk` | `-y`, which tells where a symbol is defined and used |
+| `src/driver/lto.npk` | link-time optimization: what GCC has to know, and starting it |
+| `src/driver/error_script.npk` | `--error-handling-script` |
 | `src/driver/reproduce.npk` | `--reproduce`, which packs all that is needed to do a link again |
 
 ### `input`: reading
@@ -205,7 +218,9 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | --- | --- |
 | `src/input/archive.npk` | archives, taking members, and what kind of file an input is |
 | `src/input/elf_reader.npk` | objects and shared libraries |
+| `src/input/gcc_code.npk` | objects with GCC's own code: their names |
 | `src/input/elf_validate.npk` | the ELF header and the bounds of the section table |
+| `src/input/crel.npk` | relocations in compact form, unpacked |
 | `src/input/unpack.npk` | compressed sections |
 | `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/names_file.npk` | the names of another program, for `--just-symbols` |
@@ -213,14 +228,17 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
+| `src/input/line_table.npk` | `.debug_line`, which has the lines of code |
+| `src/input/data_lines.npk` | `.debug_info`, for the lines of variables |
+| `src/input/dwarf_bytes.npk` | the numbers and texts of both |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |
-| `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, and where each `--defsym` stands |
+| `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, `--section-ordering-file`, and where each `--defsym` stands |
 | `src/input/layout_script.npk` | scripts given with `-T` |
 | `src/input/script_inputs.npk` | the files that scripts name, and their places among the inputs |
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts and dynamic lists |
-| `src/input/name_list.npk` | the lists of `--retain-symbols-file` and `--remap-inputs-file` |
+| `src/input/name_list.npk` | the lists of `--retain-symbols-file`, `--remap-inputs-file`, `--symbol-ordering-file` and `--call-graph-ordering-file` |
 
 ### `resolve`: names, and what is kept
 
@@ -237,8 +255,11 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/gc_merge.npk` | `--gc-sections` |
 | `src/resolve/str_merge.npk` | equal strings and constants |
 | `src/resolve/str_tails.npk` | strings that others end with, for `-O2` |
+| `src/resolve/addr_uses.npk` | which functions and constants need an address of their own, for `--icf` |
+| `src/resolve/fold.npk` | equal functions and constants, for `--icf` |
 | `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
 | `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
+| `src/resolve/rust_name.npk` | the same for symbols of Rust that begin with `_R` |
 
 ### `target`: what x86-64 needs before layout
 
@@ -256,6 +277,8 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | File | What it does |
 | --- | --- |
 | `src/layout/made_secs.npk` | the sections that the linker makes |
+| `src/layout/section_order.npk` | what stands first in an output section, if an option says so, and `--shuffle-sections` |
+| `src/layout/call_order.npk` | the order of functions by who calls whom |
 | `src/layout/sec_group.npk` | output sections and their order |
 | `src/layout/old_arrays.npk` | `.ctors` and `.dtors`, which become `.init_array` and `.fini_array` |
 | `src/layout/object_layout.npk` | output sections of an object that is made of others |
@@ -310,6 +333,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/region.npk` | memory: regions, copying, comparing, loading and storing numbers |
 | `src/io/cursor.npk` | reading inputs with checks |
 | `src/io/out_file.npk` | writing files |
+| `src/io/child.npk` | starting another program |
 | `src/io/tar_file.npk` | writing archives for `tar` |
 | `src/io/paths.npk` | names of files, and why one can't be read or written |
 | `src/io/diag_json.npk` | messages, as text and as JSON |

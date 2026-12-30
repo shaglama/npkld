@@ -2,6 +2,7 @@
 
 import struct
 
+from cases_folding import clang
 from cases_output import properties, property_note
 from harness import (SHF_COMPRESSED, SHF_EXECINSTR, SHF_LINK_ORDER, SHN_ABS, SHN_COMMON, SHN_UNDEF, STB_GLOBAL,
                      STB_WEAK, case, expect, expect_in, expect_not_in)
@@ -493,3 +494,63 @@ def what_cannot_be_joined(t):
     t.refused(t.ld_try("-o", "j.o", "-r", a, "-L.", "-la"), "NPKLD-CLI-005")
     t.ar("liba.a", a)
     expect_in("f", t.elf(t.ld("j.o", "-r", "-L.", "-u", "f", "-la")).sym_names(), "what is taken from the archive")
+
+
+# --- what few objects have ---------------------------------------------------
+
+SHT_REL, CREL, CREL_LLVM = 9, 20, 0x40000014
+
+
+@case(differs={"bfd": "doesn't know such sections"})
+def compact_relocations(t):
+    """Clang writes relocations in a shorter form with --crel. They mean the same."""
+    source = """
+        int printf(const char *, ...);
+        static int table[300]; int *near = &table[2], *far = &table[299]; const char *const names[] = {"one", "two", "three"};
+        _Thread_local int own = 4;
+        __attribute__((weak)) int absent(void);
+        __attribute__((section(".text.unlikely"))) int rare(int n) { return n * own + (absent != 0); }
+        int main(int n, char **v) { printf("%d %s %d\\n", (int)(far - near), names[n], rare(3)); return 0; }"""
+    for flags in ([], ["-g", "-O1", "-ffunction-sections", "-fPIC"], ["-O2", "-mcmodel=large"]):
+        a = clang(t, "a.c", source, *flags, "-Wa,--crel,--allow-experimental-crel")
+        expect({sh["sh_type"] for sh in t.elf(a).shdrs} & {4, CREL_LLVM}, {CREL_LLVM}, "forms of relocations")
+        for kind in "-static", "-pie":
+            if flags or kind == "-static":
+                t.link("p", a, kind)
+                t.prints("p", "297 two 12")
+        t.ld("j.o", "-r", a)
+        t.link("p", "j.o", "-static")
+        t.prints("p", "297 two 12")
+
+
+@case(differs={"bfd": "doesn't know such sections", "lld": "knows only the number that Clang uses, and reads as much as it finds"})
+def damaged_compact_relocations(t):
+    """They have to fill their section, and to say what is added to an address."""
+    a = clang(t, "a.s", RET + ".data\n.quad _start + 1, _start + 1000, _start - 1\n", "-Wa,--crel,--allow-experimental-crel")
+    whole, elf = (t.dir / a).read_bytes(), t.elf(a)
+    table = next(sh for sh in elf.shdrs if sh["sh_type"] == CREL_LLVM)
+    at, front = table["sh_offset"], whole[table["sh_offset"]]
+    expect((front >> 3, front & 4), (3, 4), "number of the relocations, and the mark for addends")
+
+    def changed(place, *values):
+        t.file("b.o", whole[:place] + bytes(values) + whole[place + len(values):])
+        return "b.o"
+    words = struct.unpack("<3Q", t.elf(t.ld("p", a)).content(".data"))
+    kinds = int.from_bytes(whole[40:48], "little") + elf.shdrs.index(table) * 64 + 4
+    expect(struct.unpack("<3Q", t.elf(t.ld("p", changed(kinds, CREL, 0, 0, 0))).content(".data")), words, "with the number of the proposal")
+    for values, said in (([front + 8], "damaged SHT_CREL"), ([front - 8], "damaged SHT_CREL"), ([0xFC], "damaged SHT_CREL"),
+                         ([0xFF] * table["sh_size"], "damaged SHT_CREL"),
+                         ([0xFC] + [0xFF] * 8 + [1], "damaged SHT_CREL"), ([front - 4], "without addends")):
+        t.refused(t.ld_try("-o", "p", changed(at, *values)), "NPKLD-ELF-009", said)
+    t.refused(t.ld_try("-o", "p", changed(kinds + 40, 99)), "NPKLD-ELF-009", "sh_info")
+    t.refused(t.ld_try("-o", "p", changed(kinds, SHT_REL, 0, 0, 0)), "NPKLD-ELF-009", "SHT_REL")
+
+
+@case
+def sections_of_an_unknown_kind(t):
+    """What no standard knows can't be linked rightly. What belongs to a system may be copied."""
+    known = ".section foo,\"{0}\",@{1}\n.quad 5\n"
+    for flags, kind in ("a", 0x60000001), ("", 0x60000001), ("a", 0x6FFF0099):
+        expect(t.elf(t.ld("p", clang(t, "a.s", RET + known.format(flags, kind)))).content("foo"), struct.pack("<Q", 5), f"section of type {kind:#x}")
+    for flags, kind in ("a", 21), ("", 21), ("a", 0x5FFFFFFF), ("", 12), ("a", 0x80000001):
+        t.refused(t.ld_try("-o", "p", clang(t, "a.s", RET + known.format(flags, kind))), "NPKLD-ELF-002", f"{kind:#x}")

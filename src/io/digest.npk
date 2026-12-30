@@ -186,8 +186,10 @@ func:pad_tail = int64(uint8[]:data, int64:full, uint8[]:tail) never fails {
     pass tail_len;
 };
 
-func:sha256_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
-    uint32[64]:w = [];
+// `words` is room for the 64 words that a block is turned into. It would take longer to clear a table
+// of its own for each block than to fill it.
+func:sha256_block = NIL(uint32[]:h, uint8[]:blk, int64:off, uint32[]:words) never fails {
+    uint32[]:w = words[0i64...64i64];
     for (int64:i in 0i64...16i64) { w[i] = raw load_be32(blk, off + (i * 4i64)); }
     for (int64:i in 16i64...64i64) {
         uint32:w15 = w[i - 15i64];
@@ -219,17 +221,18 @@ func:sha256_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
 pub func:sha256_of = NIL(uint8[]:data, uint8[]:out) never fails {
     uint32[8]:h = [];
     for (int64:i in 0i64...8i64) { h[i] = ROOTS_HIGH[i]; }
+    uint32[64]:w = [];
     int64:full = (data.len / 64i64) * 64i64;
     int64:pos = 0i64;
     while (pos < full) decreases full - pos {
-        drop sha256_block(h[0i64...8i64], data, pos);
+        drop sha256_block(h[0i64...8i64], data, pos, w[0i64...64i64]);
         pos = pos + 64i64;
     }
     uint8[128]:tail = [];
     int64:tail_len = raw pad_tail(data, full, tail[0i64...128i64]);
     int64:tp = 0i64;
     while (tp < tail_len) decreases tail_len - tp {
-        drop sha256_block(h[0i64...8i64], tail[0i64...128i64], tp);
+        drop sha256_block(h[0i64...8i64], tail[0i64...128i64], tp, w[0i64...64i64]);
         tp = tp + 64i64;
     }
     for (int64:i in 0i64...8i64) { drop store_be32(out, i * 4i64, h[i]); }
@@ -238,8 +241,8 @@ pub func:sha256_of = NIL(uint8[]:data, uint8[]:out) never fails {
 
 // ---- SHA-1 ----
 
-func:sha1_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
-    uint32[80]:w = [];
+func:sha1_block = NIL(uint32[]:h, uint8[]:blk, int64:off, uint32[]:words) never fails {
+    uint32[]:w = words[0i64...80i64]; // as above
     for (int64:i in 0i64...16i64) { w[i] = raw load_be32(blk, off + (i * 4i64)); }
     for (int64:i in 16i64...80i64) {
         w[i] = raw rotl32(w[i - 3i64] ^ w[i - 8i64] ^ w[i - 14i64] ^ w[i - 16i64], 1u32);
@@ -273,17 +276,18 @@ func:sha1_block = NIL(uint32[]:h, uint8[]:blk, int64:off) never fails {
 pub func:sha1_of = NIL(uint8[]:data, uint8[]:out) never fails {
     uint32[5]:h = [067452301hexu32, 0EFCDAB89hexu32, 098BADCFEhexu32,
                    010325476hexu32, 0C3D2E1F0hexu32];
+    uint32[80]:w = [];
     int64:full = (data.len / 64i64) * 64i64;
     int64:pos = 0i64;
     while (pos < full) decreases full - pos {
-        drop sha1_block(h[0i64...5i64], data, pos);
+        drop sha1_block(h[0i64...5i64], data, pos, w[0i64...80i64]);
         pos = pos + 64i64;
     }
     uint8[128]:tail = [];
     int64:tail_len = raw pad_tail(data, full, tail[0i64...128i64]);
     int64:tp = 0i64;
     while (tp < tail_len) decreases tail_len - tp {
-        drop sha1_block(h[0i64...5i64], tail[0i64...128i64], tp);
+        drop sha1_block(h[0i64...5i64], tail[0i64...128i64], tp, w[0i64...80i64]);
         tp = tp + 64i64;
     }
     for (int64:i in 0i64...5i64) { drop store_be32(out, i * 4i64, h[i]); }

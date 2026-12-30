@@ -13,6 +13,11 @@ This is the layout when no linker script has `SECTIONS`. Doc 01 §3 has the othe
 - **Order of constructors.** `.init_array.N` and `.init_array`: numbered ones first, by number, then those without a number (which count as 65536), and in the order of the files among equals. `.fini_array` likewise; the C library runs it backwards.
 - **Order of code.** `.text` is grouped by what compilers say about it, in the order of GNU `ld`'s script: `.text.unlikely`, `.text.split`, `.text.exit`, `.text.startup`, `.text.hot`, `.text.sorted` and all the rest, each with the names that go on after a period. `.text.sorted.*` is sorted by name, as the numbers in it come from a profile. In the other groups, the inputs keep their order. With `-z keep-text-section-prefix` the first five and `.text.unknown` are output sections of their own, which stand in this order in front of `.text`.
 - **`--sort-section`** sorts the members of the output sections that are named after a family (`.text` and the like in the list above), by name or with the greatest alignment first. The groups of the code and the numbers of the constructors count more. `.gcc_except_table` and all others keep the order of the inputs, because they may be tables.
+- **An order that options ask for** (`src/layout/section_order.npk`). It's found before anything is grouped, and kept as a number for each input section. Sections with a number stand first in their output section, and with a linker script first among what one statement takes. That comes last of all sorting, so it counts more than the groups of the code and `SORT`.
+  - `--symbol-ordering-file`: the number of a section is the line of the first name in the file that it defines.
+  - **Calls** (`src/layout/call_order.npk`). Pairs of functions with a number come from `--call-graph-ordering-file`, or else from the `SHT_LLVM_CALL_GRAPH_PROFILE` sections of the objects: 8 bytes for each pair, whose names are two relocations. Only pairs in one output section matter. The method is C3 (G. Ottoni and B. Maher, CGO 2017): each function is a cluster at first. From the one that's called most to the one that's called least, the cluster of each goes behind that of the function that calls it most, unless both together have more than 2 MiB, the size of a large page. The clusters are then sorted by how often their functions are called for each byte.
+  - `--shuffle-sections`: the input sections that a pattern takes change places with each other, before all else. SplitMix64 makes the numbers from the seed.
+  - Never moved are arrays of constructors (except by `--shuffle-sections`), the pieces of `.init`, `.fini`, `.ctors`, `.dtors`, `.jcr` and `.tm_clone_table`, whose first and last ones come from the compiler's own objects, merged pieces, unwind records, and descriptions.
 - **Older lists** (`src/layout/old_arrays.npk`). `.ctors` was run from its end and `.dtors` from its start, so each is turned around, word by word and with its relocations, and is an `.init_array` or a `.fini_array` from then on. `.ctors.N` becomes number 65535 − N. The `-1` and the `0` with which GCC's `crtbegin.o` and `crtend.o` enclosed the lists stay in a `.ctors` of their own. With a script, only what it puts into `.init_array` or `.fini_array` is turned around, and with `-r` nothing is. Contents that aren't 8 bytes for each entry are `NPKLD-LAY-001`.
 - **Descriptions.** A section with `SHF_LINK_ORDER` describes the one that its `sh_link` names, for instance the places in a function that can be patched. In their output section, such sections have the order in which those that they describe stand in the output, and the ones that name none come last. With a linker script, that's so among the sections that one pattern takes. The output section keeps the flag if all its inputs have it, and names the output section that its first member describes.
 - Between two inputs, code is filled with `INT3`, but `.init` and `.fini` with NOPs, because control runs through them. Data is filled with zeros.
@@ -180,9 +185,33 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 - Unwind records keep nothing by themselves. When a function is kept, so are its record, its personality routine and its exception table (LSDA). The tables of dropped functions go, which `ld.lld` keeps, and with them what they refer to.
 - Debug sections are kept with all their strings, and keep nothing.
 
+### 3.1 Equal functions (`--icf`, `src/resolve/fold.npk`, `src/resolve/addr_uses.npk`)
+
+**What is compared:** loaded `PROGBITS` sections of objects that are still there after `--gc-sections` and can't change: code, constants, and `.data.rel.ro*`. Not those that must stay as they are: `SHF_GNU_RETAIN`, `KEEP`, `--unique`, `.init`, `.fini`, names that are C identifiers, TLS, objects of split-stack code. A loaded section that belongs to one of them by `SHF_LINK_ORDER` is compared along with it.
+
+**What equal means:** same flags, size, bytes and output section; the same types of relocations at the same offsets, which lead to the same place, to equal pieces of mergeable sections, or to the same offset in equal sections; the same number of unwind records with the same CIE and, but for the zeros that fill them up, the same contents; equal companions. Relocations against absent, imported, replaceable and IFUNC symbols are equal if they name the same symbol.
+
+**How it's found:** "equal" is defined by itself, since functions call each other, and the largest solution is wanted: `even` and `odd` are equal to another such pair. So all that could be equal counts as such, and is taken apart. Each section starts with a hash value of all that is known without the others. In each round its new value is made of the old one and those of the sections it refers to. When a round makes no more groups than there were, it's done. Then every member is compared with the first of its group, byte by byte, with "equal" as the groups say. If two differ, two hash values were the same by chance, and nothing is folded.
+
+**Whose address counts:** C and C++ promise that different functions and objects have different addresses. `--icf=all` breaks that for code. `safe` keeps it where the address can be seen:
+
+| Object | Uses |
+| :--- | :--- |
+| with `.llvm_addrsig`, whose `sh_link` is the symbol table | the symbols in that list. Tools that change the symbol table without knowing the list leave `sh_link` at 0, and then the numbers in it mean nothing |
+| any other | a relocation in a loaded section that leads to the start of a function and isn't `PLT32`, `PLTOFF64` or a size, nor the field of a `call`, `jmp`, `jcc`, or an indirect one through the GOT. Not those in `_ZTV*` and `_ZTC*`, tables of virtual functions, whose addresses C++ doesn't compare. Not distances into a function, as in jump tables. If more than the start of a section has a name, each place counts. And a `lea` that computes the start of its own section, for which assemblers need no relocation |
+| any, about data | all symbols with a name, in both ways of folding. `--ignore-data-address-equality` lifts that |
+
+Exported symbols, `--keep-unique`, and what a script's expressions have asked for count always.
+
+**Folding:** the first of each group stays, with the largest alignment of all. Symbols of the others lead there. Their unwind records and companions go. In debug sections, what refers to a function that was left out gets the marker for a dropped one (§5.2), or a debugger would find two functions at one place; only `.debug_line` keeps the place, as both have source lines there.
+
+`ld.lld` doesn't compare unwind records. That goes wrong with the cold parts that GCC splits off: `call fail` is the same in all of them, but the frame around it isn't. `exceptions_from_folded_cold_parts` in `tests/semantics/cases_folding.py` crashes there.
+
 ## 4. Strings, constants and the symbol table
 
 After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in order of first use. That order depends only on the order of the files.
+
+Relocations say where in the input a string begins, in debug information millions of times and in any order. `Session.piece_marks` has the piece in which every 64 bytes of a section begin, so that only the few between two of these marks are looked at.
 
 With `-O2` or more, a string that others of its group end with gets no place of its own. It lies in the longest of these, unless its alignment doesn't allow that. To find them, the strings are sorted by their characters from the last to the first. Then each one that others end with stands right before one of these.
 

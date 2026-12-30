@@ -1,0 +1,258 @@
+// Link-time optimization with GCC (plan doc 01 section 1.9). Objects that `gcc -flto` makes hold
+// GCC's own form of the program, and only the linker knows which definition of a name counts and
+// who refers to it. So the link comes to a halt once every name is resolved. GCC's program
+// lto-wrapper, which it names in an option, gets the objects and what became of their symbols, and
+// makes ordinary objects. The link then begins again with these in their place.
+//
+// Other linkers load a library of GCC for this, liblto_plugin.so. All that it does is here: it
+// reads the names (input/gcc_code.npk), writes the file for -fresolution=, starts lto-wrapper, and
+// takes the names of the objects from its output.
+
+mod:lto;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/child.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/out_file.npk".*;
+use "../io/region.npk".*;
+use "../io/text_buf.npk".*;
+use "../resolve/intern.npk".*;
+
+// More than this isn't told on a command line but in a file.
+fixed int64:LONG_LINE = 100000i64;
+
+// Take note of what GCC tells its library with -plugin-opt. LLVM has other options for its own.
+pub func:take_plugin_option = NIL(Session->:s, string:v) never fails {
+    if (raw str_starts(v, "-fresolution=")) { s.opts.compiler_notes = raw str_copy(raw str_slice_safe(v, 13i64, v.len)); pass NIL; }
+    if (raw str_eq(v, "-linker-output-known")) { s.opts.knows_output = true; pass NIL; }
+    string:last = "lto-wrapper";
+    int64:front = v.len - last.len;
+    if (front < 0i64 || !(raw str_eq(raw str_slice_safe(v, front, v.len), last))) { pass NIL; }
+    if (front == 0i64 || v.ptr[front - 1i64] == 47u8) { s.opts.compiler = raw str_copy(v); }
+    pass NIL;
+};
+
+// --- what became of the symbols ----------------------------------------------
+
+// Whether nothing but GCC's code is among the objects.
+func:is_all_code = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind == InputFileKind.ObjFile && !s.files[i].is_code) { pass false; }
+    }
+    pass true;
+};
+
+// What is to be known of a symbol besides who defines it:
+fixed uint8:SEEN  = 1u8; // anything but GCC's code refers to it, so that GCC has to define it in what it makes
+fixed uint8:ALIAS = 2u8; // --defsym has made it another name for something
+
+func:mark = NIL(Session->:s, List<uint8>->:marks, StrId:name, uint8:flag) never fails {
+    int64:sym = s.strings[name.i].sym.i;
+    if (sym > 0i64) { (<-marks)[sym - 1i64] = (<-marks)[sym - 1i64] | flag; }
+    pass NIL;
+};
+
+// The marks of all symbols. Options and scripts count too, and what a later link may bring.
+func:marked_symbols = List<uint8>(Session->:s) never fails {
+    List<uint8>:marks = raw list_init::<uint8>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...s.symbols.len) {
+        bool:is_seen = s.opts.mode == LinkMode.Relocatable || (raw ref_has_cli(s.symbols[i].refs));
+        drop list_push(@marks, is (is_seen) : SEEN : 0u8);
+    }
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:f = s.files[i];
+        if (f.kind != InputFileKind.ObjFile || f.is_code) { continue; }
+        for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+            int64:sym = s.input_syms[k].global_sym.i;
+            if (sym > 0i64) { marks[sym - 1i64] = SEEN; }
+        }
+    }
+    StrId:first = raw intern_str(s, s.opts.init_sym);
+    StrId:last = raw intern_str(s, s.opts.fini_sym);
+    drop mark(s, @marks, first, SEEN);
+    drop mark(s, @marks, last, SEEN);
+    for (int64:i in 0i64...s.opts.wraps.count) { // who calls these is changed after GCC is done
+        drop mark(s, @marks, s.opts.wraps[i].name, SEEN);
+        drop mark(s, @marks, s.opts.wraps[i].wrapper, SEEN);
+    }
+    for (int64:i in 0i64...s.opts.defsyms.count) {
+        if (s.opts.defsyms[i].target.i > 0i64) { drop mark(s, @marks, s.opts.defsyms[i].name, ALIAS); }
+    }
+    pass marks;
+};
+
+// Which definition of a symbol counts among those of one file: a strong one, then the largest
+// common one, then a weak one.
+func:rank = uint64(InputSym->:isym) never fails {
+    if (isym.shndx == SEC_COMMON) { pass isym.size + 2u64; }
+    pass is (isym.bind == STB_WEAK) : 1u64 : (IMAGE_MAX + 3u64);
+};
+
+// By symbol: which of Session.code_names is the definition that counts, or -1. An object that
+// `ld -r` has made of others can have several with one name.
+func:find_winners = List<int64>(Session->:s) never fails {
+    List<int64>:winners = raw list_init::<int64>(s.symbols.len + 1i64);
+    for (int64:i in 0i64...s.symbols.len) { drop list_push(@winners, -1i64); }
+    for (int64:i in 0i64...s.code_files.count) {
+        CodeFile:f = s.code_files[i];
+        for (int64:k in 0i64...f.name_count) {
+            InputSym->:isym = @s.input_syms[f.first_sym + k];
+            int64:sym = isym.global_sym.i - 1i64;
+            if (sym < 0i64 || isym.shndx == SHN_UNDEF || s.symbols[sym].def_file.i != f.file.i) { continue; }
+            uint64:mine = raw rank(isym);
+            uint64:best = 0u64;
+            if (winners[sym] >= 0i64) { best = raw rank(@s.input_syms[f.first_sym + winners[sym] - f.first_name]); }
+            if (mine > best) { winners[sym] = f.first_name + k; }
+        }
+    }
+    pass winners;
+};
+
+// What GCC has to know of one of Session.code_names, whose symbol is `isym`, in the words of its
+// interface.
+func:outcome = string(Session->:s, int64:code_name, InputSym->:isym, List<uint8>->:marks, List<int64>->:winners) never fails {
+    if (isym.global_sym.i <= 0i64) { pass "UNDEF"; }
+    Symbol->:g = @s.symbols[isym.global_sym.i - 1i64];
+    uint8:known = (<-marks)[isym.global_sym.i - 1i64];
+    bool:is_alias = (known & ALIAS) != 0u8;
+    bool:in_code = false;
+    if (g.def_file.i > 0i64 && !is_alias) { in_code = s.files[g.def_file.i - 1i64].is_code; }
+    if (isym.shndx == SHN_UNDEF) {
+        if (g.def == DefKind.None) { pass "UNDEF"; }
+        if (g.def == DefKind.SharedDef) { pass "RESOLVED_DYN"; }
+        pass is (in_code) : "RESOLVED_IR" : "RESOLVED_EXEC";
+    }
+    if (is_alias || (<-winners)[isym.global_sym.i - 1i64] != code_name) { pass is (in_code) : "PREEMPTED_IR" : "PREEMPTED_REG"; }
+    if ((known & SEEN) != 0u8) { pass "PREVAILING_DEF"; }
+    pass is (g.is_exported) : "PREVAILING_DEF_IRONLY_EXP" : "PREVAILING_DEF_IRONLY";
+};
+
+// The file for -fresolution=: how many objects there are, and for each its name, how many symbols
+// it has, and what became of them.
+func:write_notes = bool(Session->:s) never fails {
+    if (s.opts.compiler_notes.len == 0i64) { pass true; } // GCC then leaves alone what it isn't sure about
+    List<uint8>:marks = raw marked_symbols(s);
+    List<int64>:winners = raw find_winners(s);
+    TextBuf:t = raw text_new();
+    drop text_dec(@t, s.code_files.count =>! uint64, 0i64);
+    drop text_byte(@t, 10u8);
+    for (int64:i in 0i64...s.code_files.count) {
+        CodeFile:f = s.code_files[i];
+        drop text_put(@t, raw str_text(s, f.name));
+        drop text_byte(@t, 32u8);
+        drop text_dec(@t, f.name_count =>! uint64, 0i64);
+        drop text_byte(@t, 10u8);
+        for (int64:k in 0i64...f.name_count) {
+            CodeName:name = s.code_names[f.first_name + k];
+            drop text_dec(@t, name.slot => uint64, 0i64);
+            drop text_byte(@t, 32u8);
+            drop text_hex(@t, name.part, 0i64);
+            drop text_byte(@t, 32u8);
+            drop text_put(@t, raw outcome(s, f.first_name + k, @s.input_syms[f.first_sym + k], @marks, @winners));
+            drop text_byte(@t, 32u8);
+            drop text_put(@t, raw str_text(s, name.name));
+            drop text_byte(@t, 10u8);
+        }
+    }
+    pass raw write_out_file(s, OUT_WRITE, s.opts.compiler_notes, raw text_view(@t), MODE_TEXT);
+};
+
+// --- running GCC -------------------------------------------------------------
+
+func:what_is_made = string(LinkMode:mode, bool:is_mixed) never fails {
+    if (mode == LinkMode.Relocatable) { pass is (is_mixed) : "nolto-rel" : "rel"; }
+    if (mode == LinkMode.SharedDso) { pass "dyn"; }
+    pass is (mode == LinkMode.PieExec || mode == LinkMode.StaticPie) : "pie" : "exec";
+};
+
+// Put the arguments into a file beside the notes if they are too long for a command line, with a
+// backslash in front of what has a meaning there. Returns its name, or "" if there's none.
+func:write_long_line = string(Session->:s, List<string>->:args) never fails {
+    int64:size = 0i64;
+    for (int64:i in 0i64...args.count) { size = size + (<-args)[i].len + 1i64; }
+    if (size <= LONG_LINE || s.opts.compiler_notes.len == 0i64) { pass ""; }
+    TextBuf:t = raw text_new();
+    for (int64:i in 0i64...args.count) {
+        string:a = raw str_copy((<-args)[i]);
+        for (int64:k in 0i64...a.len) {
+            uint8:c = a.ptr[k];
+            if (c <= 32u8 || c == 34u8 || c == 39u8 || c == 92u8) { drop text_byte(@t, 92u8); }
+            drop text_byte(@t, c);
+        }
+        drop text_byte(@t, 10u8);
+    }
+    string:path = string_concat(s.opts.compiler_notes, ".args");
+    if (!(raw write_out_file(s, OUT_WRITE, path, raw text_view(@t), MODE_TEXT))) { pass ""; }
+    pass path;
+};
+
+func:take_lines = NIL(string:text, List<string>->:out) never fails {
+    int64:from = 0i64;
+    for (int64:i in 0i64...text.len) {
+        if (text.ptr[i] != 10u8) { continue; }
+        if (i > from) { drop list_push(out, raw str_copy(raw str_slice_safe(text, from, i))); }
+        from = i + 1i64;
+    }
+    pass NIL;
+};
+
+// Whether there are objects that GCC still has to compile.
+pub func:needs_compiler = bool(Session->:s) never fails {
+    pass s.code_files.count > 0i64 && !s.found.is_compiled;
+};
+
+func:has_text = bool(string:text, string:part) never fails {
+    for (int64:i in 0i64..(text.len - part.len)) {
+        if (raw str_eq(raw str_slice_safe(text, i, i + part.len), part)) { pass true; }
+    }
+    pass false;
+};
+
+// Have them compiled. The link has to begin again after that, with what is in s.found.
+pub func:compile_code = bool(Session->:s) never fails {
+    if (!(raw write_notes(s))) { pass false; }
+    s.found.keeps_made = s.opts.save_made || raw has_text(raw our_variable("COLLECT_GCC_OPTIONS"), "'-save-temps");
+    s.found.is_mixed = s.opts.mode == LinkMode.Relocatable && !(raw is_all_code(s));
+
+    List<string>:args = raw list_init::<string>(s.code_files.count + 2i64);
+    if (s.opts.compiler_notes.len > 0i64) { drop list_push(@args, string_concat("-fresolution=", s.opts.compiler_notes)); }
+    if (!s.opts.knows_output) {
+        drop list_push(@args, string_concat("-flinker-output=", raw what_is_made(s.opts.mode, s.found.is_mixed)));
+    }
+    for (int64:i in 0i64...s.code_files.count) {
+        string:name = raw str_copy(raw str_text(s, s.code_files[i].name));
+        drop list_push(@args, raw str_copy(name));
+        drop list_push(@s.found.used, move(name));
+    }
+    string:line = raw write_long_line(s, @args);
+    if (s.error_count > 0i64 || s.fatal_count > 0i64) { pass false; }
+    if (line.len > 0i64) {
+        drop list_clear(@args);
+        drop list_push(@args, string_concat("@", line));
+    }
+    string:said = "";
+    string:wrong = raw run_program(s.opts.compiler, @args, true, @s.in_map, @said);
+    s.raw_bytes = raw region_view(s.in_map);
+    if (line.len > 0i64) { drop remove_file(line); }
+    drop take_lines(said, @s.found.made);
+    if (wrong.len > 0i64) {
+        discard(raw diag_simple(s, ELF_LTO_FAILED, string_concat(s.opts.compiler, wrong)));
+        pass false;
+    }
+    s.found.is_compiled = true;
+    s.found.made_at = s.code_at;
+    s.start_over = true;
+    pass true;
+};
+
+// GCC leaves its objects to the linker, which removes them at the end.
+pub func:remove_made = NIL(Findings->:found) never fails {
+    if (found.keeps_made) { pass NIL; }
+    for (int64:i in 0i64...found.made.count) { drop remove_file(found.made[i]); }
+    pass NIL;
+};

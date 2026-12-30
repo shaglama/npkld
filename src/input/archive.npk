@@ -25,6 +25,7 @@ use "./binary_file.npk".*;
 use "./names_file.npk".*;
 use "./elf_reader.npk".*;
 use "./elf_validate.npk".*;
+use "./gcc_code.npk".*;
 use "./linker_script.npk".*;
 use "../resolve/symtab.npk".*;
 
@@ -100,6 +101,30 @@ func:member_with_bytes = int64(Session->:s, int64:i) never fails {
     pass i;
 };
 
+// What GCC's compiler calls a member of an archive that holds its code.
+func:name_for_compiler = string(Session->:s, ArchiveMember:mem) never fails {
+    Archive:arc = s.archives[mem.archive_idx];
+    if (mem.data_at > 0i64) { pass string_concat(raw str_text(s, arc.path), string_concat("@", raw hex_text(mem.data_at =>! uint64))); }
+    pass is (arc.is_thin) : (raw member_path(s, arc, mem.name)) : (raw str_text(s, arc.path));
+};
+
+// Read an object. If it has code for GCC's link-time optimization, and an option names the
+// program for that, it's here with its names alone until that is done (driver/lto.npk), and
+// without them afterwards. `called` is what that program calls it.
+func:read_object = FileId(Session->:s, StrId:path, StrId:member, int64:off, int64:len, string:called) never fails {
+    if (s.opts.compiler.len > 0i64 && raw has_gcc_code(s, off, len)) {
+        if (!s.found.is_compiled) { pass raw read_gcc_code(s, path, member, off, len, s.next_file_order, called); }
+        if (raw is_used_up(s, called)) { pass raw enter_used_code(s, path, member, off, len, s.next_file_order); }
+    }
+    pass raw read_elf_file(s, path, member, off, len, s.next_file_order, false, false);
+};
+
+// The names that an object behind --start-lib or in an archive defines.
+func:names_defined = bool(Session->:s, Place:file, int64:off, int64:len, bool:commons, List<StrId>->:out) never fails {
+    if (s.opts.compiler.len > 0i64 && raw has_gcc_code(s, off, len)) { pass raw names_in_gcc_code(s, file, off, len, commons, out); }
+    pass raw defined_names(s, file, off, len, commons, out);
+};
+
 // Take a member into the link, once.
 func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     ArchiveMember:mem = s.archive_members[mem_idx];
@@ -113,7 +138,7 @@ func:extract_archive_member = bool(Session->:s, int64:mem_idx) never fails {
     StrId:path = s.archives[real.archive_idx].path;
     s.next_file_order = s.next_file_order + 1i64;
     s.input_given = s.archives[mem.archive_idx].given;
-    FileId:fid = raw read_elf_file(s, path, real.name, real.data_off, real.data_len, s.next_file_order, false, false);
+    FileId:fid = raw read_object(s, path, real.name, real.data_off, real.data_len, raw name_for_compiler(s, real));
     s.input_given = NO_STR;
     if (fid.i == 0i64) { pass false; }
     if (s.files[fid.i - 1i64].kind != InputFileKind.ObjFile) { pass true; }
@@ -132,7 +157,7 @@ func:has_value_for = bool(Session->:s, int64:member, StrId:name) never fails {
     if (!(raw has_elf_magic(s, mem.data_off, mem.data_len))) { pass false; }
     List<StrId>:names = raw list_init::<StrId>(64i64);
     Place:place = raw file_place(s.archives[mem.archive_idx].path, mem.name);
-    if (!(raw defined_names(s, place, mem.data_off, mem.data_len, false, @names))) { pass false; }
+    if (!(raw names_defined(s, place, mem.data_off, mem.data_len, false, @names))) { pass false; }
     for (int64:i in 0i64...names.count) {
         if ((raw offered_name(s, names[i])).i == name.i) { pass true; }
     }
@@ -217,10 +242,12 @@ func:member_name = bool(Session->:s, ArchiveScan->:ar, int64:hdr, int64:nlen,
         pass true;
     }
     if (nlen >= 2i64 && c0 == 47u8) {
+        // When GNU ar moves members, it can leave the end of another name here: `/123          /`.
+        int64:n = is (nlen == 16i64 && s.raw_bytes[hdr + 15i64] == 47u8) : 15i64 : nlen;
         int64:colon = 1i64;
-        while (colon < nlen && s.raw_bytes[hdr + colon] != 58u8) decreases nlen - colon { colon = colon + 1i64; }
-        if (colon < nlen) {
-            bool:ok = raw parse_ar_dec(s, hdr + colon + 1i64, nlen - (colon + 1i64), inside);
+        while (colon < n && s.raw_bytes[hdr + colon] != 58u8) decreases n - colon { colon = colon + 1i64; }
+        if (colon < n) {
+            bool:ok = raw parse_ar_dec(s, hdr + colon + 1i64, n - (colon + 1i64), inside);
             if (!ok || !ar.thin || (<-inside) == 0i64) {
                 pass raw refuse_archive(s, ar, ARC_BAD_HEADER, "it doesn't say where in another archive the member is");
             }
@@ -290,7 +317,8 @@ func:read_members = bool(Session->:s, ArchiveScan->:ar) never fails {
             if (!(raw member_name(s, ar, hdr, nlen, @data, @data_len, @name, @within))) { pass false; }
             drop list_push(@s.archive_members, ArchiveMember{
                 archive_idx: ar.idx, name: name, file_off: pos,
-                data_off: is (ar.thin) : 0i64 - 1i64 : data, data_len: data_len, inside: within, extracted: false
+                data_off: is (ar.thin) : 0i64 - 1i64 : data, data_len: data_len,
+                data_at: is (ar.thin) : 0i64 : data - ar.base, inside: within, extracted: false
             });
         }
         pos = pos + 60i64;
@@ -440,11 +468,11 @@ func:read_archive_file = bool(Session->:s, StrId:path, int64:off, int64:len, boo
 // once something wants it, and not before, even with --whole-archive.
 func:offer_object = bool(Session->:s, StrId:path, int64:off, int64:len) never fails {
     List<StrId>:names = raw list_init::<StrId>(64i64);
-    if (!(raw defined_names(s, raw file_place(path, NO_STR), off, len, true, @names))) { pass false; }
+    if (!(raw names_defined(s, raw file_place(path, NO_STR), off, len, true, @names))) { pass false; }
     int64:member = s.archive_members.count;
     drop list_push(@s.archive_members, ArchiveMember{
-        archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, inside: 0i64,
-        extracted: false
+        archive_idx: s.archives.count, name: NO_STR, file_off: 0i64, data_off: off, data_len: len, data_at: 0i64,
+        inside: 0i64, extracted: false
     });
     drop list_push(@s.archives, Archive{
         path: path, given: s.input_given, dir: NO_STR, is_thin: false, is_object: true, is_nested: false,
@@ -481,6 +509,24 @@ pub func:load_names = bool(Session->:s, string:path) never fails {
     pass raw take_wanted_members(s);
 };
 
+// Load the objects that GCC has made of others. They are gone when the link is done, so they aren't
+// among the files that it depends on.
+pub func:load_made_objects = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.found.made.count) {
+        string:path = raw str_copy(s.found.made[i]);
+        StrId:name = raw intern_str(s, path);
+        int64:off = 0i64;
+        int64:len = 0i64;
+        if (!(raw load_unnoted(s, path, raw file_place(name, NO_STR), @off, @len))) { pass false; }
+        s.next_file_order = s.next_file_order + 1i64;
+        FileId:fid = raw read_elf_file(s, name, NO_STR, off, len, s.next_file_order, false, false);
+        if (fid.i == 0i64) { pass false; }
+        drop resolve_object_symbols(s, fid);
+        if (!(raw take_wanted_members(s))) { pass false; }
+    }
+    pass true;
+};
+
 // Unified input loader: dispatches ELF, archive, thin archive, or implicit script
 // (up to nesting depth 16, detecting script self-inclusion cycles).
 pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
@@ -504,7 +550,9 @@ pub func:load_input_path = bool(Session->:s, string:path, bool:from_dash_l,
         if (s.input_in_lib && !is_dso) { pass raw offer_object(s, path_sid, off, len); }
         int64:known = s.files.count;
         s.next_file_order = s.next_file_order + 1i64;
-        FileId:fid = raw read_elf_file(s, path_sid, NO_STR, off, len, s.next_file_order, from_dash_l, as_needed);
+        FileId:fid = NO_FILE;
+        if (is_dso) { fid = raw read_elf_file(s, path_sid, NO_STR, off, len, s.next_file_order, from_dash_l, as_needed); }
+        else { fid = raw read_object(s, path_sid, NO_STR, off, len, path); }
         if (fid.i == 0i64) { pass false; }
         if (fid.i <= known) {
             // A library already here, by its soname. It's needed if either mention says so.

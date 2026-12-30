@@ -1,0 +1,51 @@
+// --error-handling-script: a program that may know more about what is missing, such as the package
+// that has a library. It's called with `missing-lib` and the name of a library, or with
+// `undefined-symbol` and a symbol, and what it says stands in front of our messages.
+
+mod:error_script;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/child.npk".*;
+use "../io/diag_json.npk".*;
+use "../resolve/intern.npk".*;
+use "./option_values.npk".*;
+
+// What to tell about an error: what is missing, with the word for it in front, or nothing.
+func:what_is_missing = string(Session->:s, Diag:d) never fails {
+    if (d.severity == DiagSeverity.Warning) { pass ""; }
+    string:name = raw str_text(s, d.detail);
+    if (d.code == CLI_LIB_NOT_FOUND) { pass string_concat("missing-lib ", name); }
+    if (d.code != SYM_UNDEFINED && d.code != SYM_SHLIB_UNDEFINED) { pass ""; }
+    pass string_concat("undefined-symbol ", raw str_slice_safe(name, 0i64, raw symbol_length(name)));
+};
+
+// Call it once for everything that is missing. That it fails is said once.
+pub func:call_error_script = NIL(Session->:s) never fails {
+    if (s.opts.error_script.len == 0i64) { pass NIL; }
+    List<StrId>:told = raw list_init::<StrId>(8i64);
+    bool:is_reported = false;
+    int64:count = s.diags.count; // without ours
+    for (int64:i in 0i64...count) {
+        string:what = raw what_is_missing(s, s.diags[i]);
+        StrId:id = raw intern_str(s, what);
+        bool:is_new = what.len > 0i64;
+        for (int64:k in 0i64...told.count) { is_new = is_new && told[k].i != id.i; }
+        if (!is_new) { continue; }
+        drop list_push(@told, id);
+
+        int64:at = raw index_of(what, 32u8);
+        List<string>:args = raw list_init::<string>(2i64);
+        drop list_push(@args, raw str_copy(raw str_slice_safe(what, 0i64, at)));
+        drop list_push(@args, raw str_copy(raw str_slice_safe(what, at + 1i64, what.len)));
+        string:said = "";
+        string:wrong = raw run_program(s.opts.error_script, @args, false, @s.in_map, @said);
+        if (wrong.len > 0i64 && !is_reported) {
+            discard(raw diag_simple(s, CLI_ERROR_SCRIPT, string_concat(s.opts.error_script, wrong)));
+            is_reported = true;
+        }
+    }
+    pass NIL;
+};

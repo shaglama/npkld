@@ -1,7 +1,8 @@
 // The order in which the statements of all scripts stand: those of the -T files with each
 // --defsym at its place among them, then the built-in layout if one is needed, then those
 // of scripts among the inputs. INSERT moves the statements in front of it to a section of
-// another script (plan doc 01 section 3.2).
+// another script (plan doc 01 section 3.2), and what --section-ordering-file says goes into the
+// sections that all these have.
 
 mod:script_order;
 
@@ -12,11 +13,13 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/sort.npk".*;
 use "./script_lexer.npk".*;
 use "./layout_script.npk".*;
 use "./default_script.npk".*;
 
 fixed int64:NONE  = -1i64;
+fixed int64:BLOCKS = 0100000000hexi64; // more than all patterns have
 fixed int64:ADDED = -2i64;         // ScrStmt.insert for the sections of a script among the inputs
 
 // --- symbols of the command line ---------------------------------------------
@@ -139,15 +142,90 @@ func:move_inserted = bool(Session->:s) never fails {
     pass true;
 };
 
+// --- --section-ordering-file -------------------------------------------------
+
+// Move statements of an output section to the end of all, and tell the patterns that are part of
+// them. What stays behind takes nothing.
+func:move_items = NIL(Session->:s, int64:first, int64:count) never fails {
+    int64:to = s.script.items.count;
+    for (int64:i in first...(first + count)) {
+        ScrItem:it = s.script.items[i];
+        drop list_push(@s.script.items, it);
+        it.kind = ScrItemKind.ItemInput;
+        it.name = NO_STR;
+        it.provide = false;
+        s.script.items[i] = it;
+    }
+    for (int64:i in 0i64...s.script.pats.count) {
+        int64:at = s.script.pats[i].item;
+        if (at >= first && at < (first + count)) { s.script.pats[i].item = to + (at - first); }
+    }
+    pass NIL;
+};
+
+// Put the patterns in the order of the output sections that they're in now. The first one that
+// takes an input section counts, so what stands further up in the script goes on taking it.
+func:sort_patterns = NIL(Session->:s) never fails {
+    List<SortItem>:order = raw list_init::<SortItem>(s.script.pats.count + 1i64);
+    for (int64:i in 0i64...s.script.pats.count) { drop list_push(@order, SortItem{ key: s.script.pats[i].out =>! uint64, val: i }); }
+    drop sort_items(@order);
+    List<ScrPat>:sorted = raw list_init::<ScrPat>(order.count + 1i64);
+    for (int64:i in 0i64...order.count) {
+        ScrPat:p = s.script.pats[order[i].val];
+        p.block = p.block + (p.out * BLOCKS);
+        drop list_push(@sorted, p);
+    }
+    s.script.pats = move(sorted);
+    pass NIL;
+};
+
+// Put what the ordering file says at the start of the output sections that it names. False if
+// there is none of a name.
+func:put_ordered_first = bool(Session->:s) never fails {
+    int64:k = s.script.ordered;
+    while (k > 0i64) decreases k { // from the last one, so that the first one comes first
+        k = k - 1i64;
+        ScrOutSec:from = s.script.out_secs[k];
+        int64:to = NONE;
+        for (int64:i in s.script.ordered...s.script.out_secs.count) {
+            if (to == NONE && s.script.out_secs[i].name.i == from.name.i) { to = i; }
+        }
+        if (to == NONE) {
+            string:text = raw at_line(from.line, raw str_text(s, from.name));
+            discard(raw diag_record(s, SCR_INSERT, text, raw script_place(from.file)));
+            pass false;
+        }
+        int64:begin = s.script.items.count;
+        ScrOutSec:own = s.script.out_secs[to];
+        drop move_items(s, from.first_item, from.item_count);
+        drop move_items(s, own.first_item, own.item_count);
+        s.script.out_secs[to].first_item = begin;
+        s.script.out_secs[to].item_count = from.item_count + own.item_count;
+        s.script.out_secs[k].item_count = 0i64;
+        s.script.out_secs[k].off = true;
+        for (int64:i in 0i64...s.script.pats.count) {
+            if (s.script.pats[i].out == k) { s.script.pats[i].out = to; }
+        }
+    }
+    drop sort_patterns(s);
+    List<ScrStmt>:stmts = raw list_init::<ScrStmt>(s.script.stmts.count + 1i64);
+    for (int64:i in 0i64...s.script.stmts.count) {
+        if (s.script.stmts[i].out == NONE || s.script.stmts[i].out >= s.script.ordered) { drop list_push(@stmts, s.script.stmts[i]); }
+    }
+    s.script.stmts = move(stmts);
+    pass true;
+};
+
 // Put all statements in order, when all scripts have been read. False after an error.
 pub func:order_statements = bool(Session->:s) never fails {
     // In an object no section has an address, and none stands beside another.
     if (s.opts.mode == LinkMode.Relocatable) { pass true; }
-    bool:adds = s.opts.section_starts.count > 0i64 || s.script.inserts.count > 0i64 || s.script.adds_sections;
+    bool:adds = s.opts.section_starts.count > 0i64 || s.script.inserts.count > 0i64 || s.script.adds_sections || s.script.ordered > 0i64;
     for (int64:i in s.script.from_inputs...s.script.stmts.count) {
         if (s.script.stmts[i].insert == NONE) { s.script.stmts[i].insert = ADDED; }
     }
     if (adds && !s.script.has_sections && !(raw take_built_in(s))) { pass false; }
     drop apply_section_starts(s);
-    pass raw move_inserted(s);
+    if (!(raw move_inserted(s))) { pass false; }
+    pass s.script.ordered == 0i64 || (raw put_ordered_first(s));
 };

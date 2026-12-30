@@ -48,6 +48,7 @@ zero/one/two/three/zero/wo//
 #   half       main.cc and shapes.cc in a program, the others in a shared library
 #   joined     objects are joined by -r in two steps, and then linked to a program
 GC = "-Wl,--gc-sections"
+FOLD = "-Wl,--icf=all"
 WAYS = {
     "gcc -O2 -fno-pie": [
         "program -static", f"program -static {GC}", "half -no-pie", "half -no-pie -Wl,-z,lazy", "joined -static"],
@@ -55,6 +56,8 @@ WAYS = {
         "program -static-pie", "program -no-pie", "library -pie", "half -pie -Wl,-z,pack-relative-relocs", "joined -pie"],
     "gcc -Os -fPIC -ffunction-sections -fdata-sections -g3 -fdebug-types-section": [
         f"program -pie {GC}", f"library -pie {GC} -Wl,-Bsymbolic", f"joined -pie {GC}"],
+    "gcc -O2 -fPIE -ffunction-sections -fdata-sections -g": [
+        f"program -pie {FOLD}", f"program -static {GC} {FOLD} -Wl,--ignore-data-address-equality", "program -static -Wl,--icf=safe"],
     "gcc -O2 -fPIC -mtls-dialect=gnu2 -fno-plt": [
         "library -pie", "half -no-pie", "program -static"],
     "gcc -O2 -fno-pie -mcmodel=medium": ["program -no-pie", "program -static"],
@@ -75,9 +78,12 @@ WAYS = {
         f"program -pie {GC}", f"program -static {GC}", f"half -pie {GC}"],
     "clang -O1 -fPIC -ffunction-sections -g -gdwarf-4 -fdebug-types-section -ggnu-pubnames": [
         f"program -pie {GC}", f"joined -static-pie {GC}"],
+    "clang -O2 -fPIC -ffunction-sections -fdata-sections -g -fstack-size-section": [
+        f"library -pie {FOLD}", f"program -static {GC} {FOLD} -Wl,--ignore-data-address-equality", "program -static -Wl,--icf=safe"],
     "clang -O2 -fPIC -mtls-dialect=gnu2 -fno-plt": ["library -pie -Wl,-z,pack-relative-relocs", "program -pie"],
     "clang -O2 -fPIC -mcmodel=medium": ["library -pie", "program -pie"],
     "clang -O2 -fno-pie -mcmodel=large": ["program -static", "program -pie -Wl,-z,notext"],
+    "clang -O2 -fPIC -g -ffunction-sections -Wa,--crel,--allow-experimental-crel": ["program -pie", "library -pie", "joined -static-pie"],
     "clang -O2 -fPIC -fbasic-block-sections=all": ["program -pie", "program -static"],
     "clang -O2 -fPIC -fpatchable-function-entry=4,2 -ffunction-sections -fstack-size-section": [f"library -pie {GC}"],
 }
@@ -86,7 +92,9 @@ WAYS = {
 NOT_FOR_LLD = ("-fPIC -mcmodel=large",  # it changes only the shorter forms of thread-local code
                "-fsplit-stack",         # it doesn't know how functions of today begin
                "-gdwarf-4",             # debug information about unused strings leads to others
-               "-Bsymbolic")            # the name of a thread-local variable, and the place of its own one
+               "-Bsymbolic",            # the name of a thread-local variable, and the place of its own one
+               "--icf=all",             # it folds functions whose unwind records differ
+               "-fstack-size-section")  # with -g: strings that .debug_addr leads to, as above
 
 CHANGED_PER_OUTPUT = 60
 
@@ -125,7 +133,7 @@ class Way:
 
     def __init__(self, options, linker, directory):
         self.compiler, *self.flags = options.split()
-        self.linker, self.directory, self.joins = linker, directory, {}
+        self.linker, self.directory, self.joins, self.folded = linker, directory, {}, ""
         self.count, self.wrong, self.changed, self.links = collections.Counter(), [], 0, 0
         (directory / "ld").symlink_to(LINKERS[linker])  # GCC looks for a program of this name
         self.driver = [COMPILERS[self.compiler][1],
@@ -148,7 +156,9 @@ class Way:
         always = ["-Wl,--defsym=tiny=0x42,--defsym=small=0x1234", f"-Wl,-Map={output}.map"]
         if self.linker == "lld":
             always.append("-Wl,-z,nostart-stop-gc")  # what the others do
-        run([*self.driver, "-o", output, *words, *always], cwd=self.directory)
+        if any("--icf" in word for word in words):
+            always.append("-Wl,--print-icf-sections")
+        self.folded = run([*self.driver, "-o", output, *words, *always], cwd=self.directory).stdout
         self.links += 1
         return self.follow(self.directory / output)
 
@@ -157,7 +167,7 @@ class Way:
         here = os.getcwd()
         os.chdir(self.directory)  # the map has the names as they were given
         try:
-            result = checker.check(data, text, self.joins)
+            result = checker.check(data, text, self.joins, self.folded)
             self.count += result.count
             for finding in result.findings:
                 place = f"{finding.file}:({finding.section}+{finding.offset:#x})"
@@ -189,7 +199,7 @@ class Way:
             changed = bytearray(data)
             for (*_, at, width, _), value in changes:
                 changed[at:at + width] = value
-            found = {(f.file, f.section, f.offset) for f in checker.check(bytes(changed), text, self.joins).findings}
+            found = {(f.file, f.section, f.offset) for f in checker.check(bytes(changed), text, self.joins, self.folded).findings}
             return [change for change in changes if change[0][:3] not in found]
 
         for change in unseen(changes):

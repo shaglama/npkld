@@ -42,6 +42,16 @@ func:write_to = bool(Session->:s, int64:code, string:shown, uint8->:path, oflags
     pass true;
 };
 
+// Remove a file, if it's there.
+pub func:remove_file = NIL(string:path) never fails {
+    Result<cstring>:name = to_cstring(path);
+    if (name.is_error) { pass NIL; }
+    uint8->:at = name.value.ptr =>! uint8->;
+    Result<int64>:gone = sys(raw NR_UNLINK(), at);
+    if (gone.is_error) { }
+    pass NIL;
+};
+
 // Replace what is at `path`, or write to the device there. False after an error,
 // which has been recorded: `code`, or OUT_RENAME when the finished file couldn't
 // be put in its place.

@@ -1335,6 +1335,32 @@ pub func:parse_layout_script = bool(Session->:s, string:path, string:text) never
     pass !lx.bad;
 };
 
+// Whether an output section of --section-ordering-file is only a name and what stands in it.
+func:is_plain = bool(ScrOutSec->:o) never fails {
+    if (o.addr_expr != NONE || o.at_expr != NONE || o.align_expr != NONE || o.subalign_expr != NONE) { pass false; }
+    if (o.region.i > 0i64 || o.load_region.i > 0i64 || o.overlay != NONE || o.phdr_count > 0i64 || o.fill.len > 0i64) { pass false; }
+    pass o.sh_type == 0u32 && o.only_if == ScrOnlyIf.Always && !o.no_contents && !o.unloaded && !o.read_only;
+};
+
+// Read --section-ordering-file, which is what could stand inside of SECTIONS, before all other
+// scripts. False after an error.
+pub func:parse_ordering_script = bool(Session->:s, string:path, string:text) never fails {
+    StrId:id = raw intern_str(s, path);
+    Lex:lx = raw lex_new(id, text.len);
+    drop list_push(@s.script_stack, id);
+    drop read_statements(s, text, @lx, Level.InSections, NONE, false, 48i64);
+    discard(raw list_pop(@s.script_stack));
+    s.script.given = true;
+    s.script.ordered = s.script.out_secs.count;
+    for (int64:i in 0i64...s.script.ordered) {
+        if (lx.bad || raw is_plain(@s.script.out_secs[i])) { continue; }
+        string:name = raw str_text(s, s.script.out_secs[i].name);
+        lx.line = s.script.out_secs[i].line;
+        drop syntax(s, @lx, string_concat("only the name of a section and what stands in it can be in an ordering file: ", name));
+    }
+    pass !lx.bad;
+};
+
 // Put the sections of --section-start and the like at their addresses, unless the
 // script has done so with SEGMENT_START. For those that it doesn't mention, add_orphan
 // does this.

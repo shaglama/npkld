@@ -147,6 +147,7 @@ pub func:begin_reproduction = bool(Session->:s) never fails {
     drop make_room_for(s, s.opts.dep_file);
     drop make_room_for(s, s.opts.why_file);
     drop make_room_for(s, s.opts.stats_file);
+    drop make_room_for(s, s.opts.call_order_file);
     drop make_room_for(s, s.opts.json_diag_file);
     pass true;
 };

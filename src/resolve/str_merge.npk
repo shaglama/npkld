@@ -79,6 +79,25 @@ func:add_piece = NIL(Session->:s, int64:pos, int64:size) never fails {
     pass NIL;
 };
 
+// Relocations of debug sections mean millions of strings, in any order. So that nobody has to search
+// all pieces of a section for each of them, a table says in which piece every MARKED bytes begin.
+fixed int64:MARKED = 64i64;
+
+func:mark_pieces = NIL(Session->:s, InputSec->:sec) never fails {
+    sec.first_mark = s.piece_marks.len;
+    int64:base = s.pieces[sec.first_piece].pos;
+    int64:next = 0i64; // where the next mark belongs
+    for (int64:i in 0i64...sec.piece_count) {
+        int64:stop = s.pieces[sec.first_piece + i + 1i64].pos - base;
+        while (next < stop) decreases stop - next {
+            s.piece_marks = raw table_push::<uint32>(@s.mark_map, i =>! uint32);
+            next = next + MARKED;
+        }
+    }
+    s.piece_marks = raw table_push::<uint32>(@s.mark_map, (sec.piece_count - 1i64) =>! uint32);
+    pass NIL;
+};
+
 func:cut_section = NIL(Session->:s, int64:si) never fails {
     InputSec:sec = s.input_secs[si];
     int64:base = raw bytes_pos(s, @sec);
@@ -102,6 +121,7 @@ func:cut_section = NIL(Session->:s, int64:si) never fails {
     sec.piece_count = s.pieces.len - sec.first_piece;
     s.pieces = raw table_push::<Piece>(@s.piece_map, Piece{ pos: stop, to: 0i64, hash: 0u32, live: false });
     sec.body = SecBody.Pieces;
+    drop mark_pieces(s, @sec);
     s.input_secs[si] = sec;
     pass NIL;
 };
@@ -127,17 +147,24 @@ pub func:cut_merge_sections = NIL(Session->:s) never fails {
 pub func:find_piece = int64(Session->:s, InputSec->:sec, uint64:off) never fails {
     if (sec.body != SecBody.Pieces || off >= sec.sh_size) { pass 0i64 - 1i64; }
     int64:pos = (raw bytes_pos(s, sec)) + (off =>! int64);
-    int64:lo = sec.first_piece;
-    int64:hi = sec.first_piece + sec.piece_count;
+    // One relocation asks several times. Another section can have the same bytes of the file.
+    int64:last = s.last_piece;
+    if (last >= sec.first_piece && last < (sec.first_piece + sec.piece_count)
+            && s.pieces[last].pos <= pos && pos < s.pieces[last + 1i64].pos) { pass last; }
+    int64:mark = sec.first_mark + ((off =>! int64) / MARKED);
+    int64:lo = sec.first_piece + (s.piece_marks[mark] => int64);
+    int64:hi = sec.first_piece + (s.piece_marks[mark + 1i64] => int64) + 1i64;
     while ((hi - lo) > 1i64) decreases hi - lo {
         int64:mid = lo + ((hi - lo) / 2i64);
         if (s.pieces[mid].pos <= pos) { lo = mid; }
         else { hi = mid; }
     }
+    s.last_piece = lo;
     pass lo;
 };
 
-func:same_piece = bool(Session->:s, int64:a, int64:b) never fails {
+// Whether two pieces have the same bytes.
+pub func:same_piece = bool(Session->:s, int64:a, int64:b) never fails {
     int64:size = s.pieces[a + 1i64].pos - s.pieces[a].pos;
     if ((s.pieces[b + 1i64].pos - s.pieces[b].pos) != size) { pass false; }
     pass raw bytes_equal(s.raw_bytes, s.pieces[a].pos, s.raw_bytes, s.pieces[b].pos, size);

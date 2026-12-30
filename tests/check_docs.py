@@ -153,6 +153,8 @@ FILES = {
         }""",
     "names.list": "{ work; _st*; };",
     "kept.list": "_start\nwork\n",
+    "calls.list": "_start work 5\n",
+    "first.ld": ".text : { *(.text.work) }\n",
     "files.list": "nothing.o = other.o\n",
     "versions.map": "V1 { global: work; local: *; };",
 }
@@ -283,6 +285,8 @@ VALUES = {
     "demangle": "gnu-v3", "sort-section": "name", "a": "default", "rsp-quoting": "posix",
     "remap-inputs": "nothing.o=other.o", "remap-inputs-file": "files.list", "why-extract": "why.txt",
     "print-archive-stats": "stats.txt", "undefined-glob": "wor?", "N": "3",
+    "icf": "all", "symbol-ordering-file": "kept.list", "call-graph-ordering-file": "calls.list", "call-graph-profile-sort": "none",
+    "print-symbol-order": "order.list", "section-ordering-file": "first.ld", "shuffle-sections": "*=7",
     "compress-sections": ".comm*=zlib", "reproduce": "case.tar", "-z isa-level-report": "all",
     "FORMAT": "default", "LEVEL": "2", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
@@ -311,7 +315,7 @@ def check_options(links):
         for name in sorted(described - code):
             fault(where, f"{name} is described{place}, but the parser doesn't treat it so")
     for name, times in collections.Counter(option.name for option in options).items():
-        if times > 1 and name != "icf":
+        if times > 1:
             fault(where, f"{name} is described {times} times")
     in_page = " ".join(spans(page))
     for value in sorted(values):

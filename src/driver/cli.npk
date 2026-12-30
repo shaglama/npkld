@@ -21,6 +21,7 @@ use "../io/text_buf.npk".*;
 use "../input/name_list.npk".*;
 use "./option_values.npk".*;
 use "./z_keywords.npk".*;
+use "./lto.npk".*;
 
 // What later inputs are subject to; --push-state and --pop-state save it.
 #[derive(Copy)]
@@ -63,14 +64,16 @@ func:takes_value = bool(string:name) pure never fails {
          raw one_of("retain-symbols-file spare-dynamic-tags ignore-unresolved-symbol Y a rsp-quoting", name) ||
          raw one_of("remap-inputs remap-inputs-file why-extract print-archive-stats undefined-glob", name) ||
          raw one_of("compress-sections reproduce chroot", name) ||
-         raw one_of("warn-backrefs-exclude", name) ||
+         raw one_of("warn-backrefs-exclude keep-unique symbol-ordering-file section-ordering-file", name) ||
+         raw one_of("call-graph-ordering-file call-graph-profile-sort print-symbol-order shuffle-sections", name) ||
+         raw one_of("error-handling-script", name) ||
          raw one_of("O plugin plugin-opt flto-partition fuse-ld error-limit A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
 // Accepted because they change nothing here: this linker always, or never, does
 // what they ask for, or they only tune how another linker works.
 func:is_ignored_flag = bool(string:name) pure never fails {
-    pass raw one_of("g EL sort-common no-icf-sections", name) ||
+    pass raw one_of("g EL sort-common", name) ||
          raw one_of("color-diagnostics no-color-diagnostics threads no-threads stats no-keep-memory", name) ||
          raw one_of("keep-memory reduce-memory-overheads mmap-output-file no-mmap-output-file", name) ||
          raw one_of("map-whole-files no-map-whole-files no-gdb-index no-fat-lto-objects", name) ||
@@ -78,20 +81,20 @@ func:is_ignored_flag = bool(string:name) pure never fails {
          raw one_of("warn-once no-add-needed no-copy-dt-needed-entries no-stats", name) ||
          raw one_of("strip-discarded discard-sframe Qy", name) ||
          raw one_of("no-use-android-relr-tags no-debug-names no-optimize-bb-jumps", name) ||
-         raw one_of("no-ctf-variables no-accept-unknown-input-arch plugin-save-temps", name) ||
+         raw one_of("no-ctf-variables no-accept-unknown-input-arch", name) ||
          // For other kinds of files and other systems.
          raw one_of("qmagic traditional-format embedded-relocs force-exe-suffix flto", name) ||
          raw one_of("warn-constructors warn-multiple-gp warn-alternate-em", name);
 };
 
 func:is_ignored_value = bool(string:name) pure never fails {
-    pass raw one_of("plugin plugin-opt flto-partition fuse-ld rpath-link error-limit", name) ||
+    pass raw one_of("plugin flto-partition fuse-ld rpath-link error-limit", name) ||
          raw one_of("A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
 // Known to other linkers and deliberately not done here. docs/OPTIONS.md says why.
 func:is_unsupported = bool(string:name) pure never fails {
-    pass raw one_of("section-ordering-file symbol-ordering-file", name) ||
+    pass raw one_of("randomize-section-padding", name) ||
          raw one_of("EB accept-unknown-input-arch add-needed copy-dt-needed-entries", name) ||
          raw one_of("gdb-index debug-names ctf-variables ctf-share-types no-strip-discarded", name) ||
          raw one_of("default-imported-symver optimize-bb-jumps fat-lto-objects", name) ||
@@ -115,7 +118,7 @@ func:print_help = NIL() never fails {
     t = string_concat(t, "Inputs:   -lNAME  -LDIR  --as-needed  --whole-archive  -Bstatic  -Bdynamic\n");
     t = string_concat(t, "Symbols:  -e NAME  -u NAME  --defsym=NAME=VALUE  --wrap=NAME  -E  --version-script=FILE\n");
     t = string_concat(t, "Dynamic:  -soname NAME  -rpath DIR  -dynamic-linker FILE  -Bsymbolic  -z now|lazy|relro|defs\n");
-    t = string_concat(t, "Size:     --gc-sections  -s  -S  -x\n");
+    t = string_concat(t, "Size:     --gc-sections  --icf=all|safe  -s  -S  -x\n");
     t = string_concat(t, "Reports:  -Map=FILE  --json-diag[=FILE]  -t  -y NAME  --print-gc-sections  --version\n\n");
     t = string_concat(t, "All options are described in docs/OPTIONS.md.\n\n");
     t = string_concat(t, "npkld: supported targets: elf64-x86-64\nnpkld: supported emulations: elf_x86_64\n");
@@ -315,9 +318,26 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
     if (raw str_eq(name, "compress-debug-sections")) { pass raw apply_compression(s, v); }
     if (raw str_eq(name, "compress-sections")) { pass raw add_pack_rule(s, v); }
     if (raw str_eq(name, "icf")) {
-        if (raw str_eq(v, "none")) { pass Applied.Yes; }
-        pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--icf=", v));
+        if (raw str_eq(v, "none")) { s.opts.fold = Folding.FoldNone; }
+        else if (raw str_eq(v, "safe")) { s.opts.fold = Folding.FoldSafe; }
+        else if (raw str_eq(v, "all")) { s.opts.fold = Folding.FoldAll; }
+        else { pass raw refuse(s, CLI_USAGE, string_concat("--icf needs all, safe or none: ", v)); }
+        pass Applied.Yes;
     }
+    if (raw str_eq(name, "keep-unique")) { drop list_push(@s.opts.keep_unique, raw intern_str(s, v)); pass Applied.Yes; }
+    if (raw str_eq(name, "error-handling-script")) { s.opts.error_script = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "symbol-ordering-file")) { s.opts.order_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "call-graph-ordering-file")) { s.opts.call_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "call-graph-profile-sort")) {
+        // The two ways to sort are ld.lld's. npkld has one, which stands for both.
+        s.opts.sort_calls = raw one_of("hfsort cdsort", v);
+        if (s.opts.sort_calls || raw str_eq(v, "none")) { pass Applied.Yes; }
+        pass raw refuse(s, CLI_USAGE, string_concat("--call-graph-profile-sort needs hfsort, cdsort or none: ", v));
+    }
+    if (raw str_eq(name, "plugin-opt")) { drop take_plugin_option(s, v); pass Applied.Yes; }
+    if (raw str_eq(name, "print-symbol-order")) { s.opts.call_order_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "section-ordering-file")) { s.opts.section_order_file = raw str_copy(v); pass Applied.Yes; }
+    if (raw str_eq(name, "shuffle-sections")) { pass raw apply_shuffle(s, v); }
     if (raw str_eq(name, "rsp-quoting")) {
         if (raw str_eq(v, "posix")) { pass Applied.Yes; }
         pass raw refuse(s, CLI_UNSUPPORTED_OPT, string_concat("--rsp-quoting=", v));
@@ -481,6 +501,14 @@ func:apply_flag = Applied(Session->:s, Parse->:ps, string:name) never fails {
     if (raw str_eq(name, "gc-keep-exported")) { s.opts.gc_keep_exported = true; pass Applied.Yes; }
     if (raw str_eq(name, "print-gc-sections")) { s.opts.print_gc = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-print-gc-sections")) { s.opts.print_gc = false; pass Applied.Yes; }
+    if (raw str_eq(name, "no-icf-sections")) { s.opts.fold = Folding.FoldNone; pass Applied.Yes; }
+    if (raw str_eq(name, "plugin-save-temps")) { s.opts.save_made = true; pass Applied.Yes; }
+    if (raw str_eq(name, "print-icf-sections")) { s.opts.print_folded = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-print-icf-sections")) { s.opts.print_folded = false; pass Applied.Yes; }
+    if (raw str_eq(name, "warn-symbol-ordering")) { s.opts.warn_order = true; pass Applied.Yes; }
+    if (raw str_eq(name, "no-warn-symbol-ordering")) { s.opts.warn_order = false; pass Applied.Yes; }
+    if (raw str_eq(name, "ignore-data-address-equality")) { s.opts.fold_data = true; pass Applied.Yes; }
+    if (raw str_eq(name, "ignore-function-address-equality")) { s.opts.own_addresses = true; pass Applied.Yes; }
     if (raw str_eq(name, "eh-frame-hdr")) { s.opts.eh_frame_hdr = true; pass Applied.Yes; }
     if (raw str_eq(name, "no-eh-frame-hdr")) { s.opts.eh_frame_hdr = false; pass Applied.Yes; }
     if (raw str_eq(name, "ld-generated-unwind-info")) { s.opts.stub_frames = true; pass Applied.Yes; }
@@ -654,6 +682,11 @@ func:only_for_images = string(Session->:s, Parse->:ps) never fails {
     if (s.opts.oformat_binary) { pass "--oformat=binary"; }
     if (s.opts.has_image_base) { pass "--image-base"; }
     if (s.opts.section_starts.count > 0i64) { pass "--section-start"; }
+    if (s.opts.fold != Folding.FoldNone) { pass "--icf"; }
+    if (s.opts.order_file.len > 0i64) { pass "--symbol-ordering-file"; }
+    if (s.opts.call_file.len > 0i64) { pass "--call-graph-ordering-file"; }
+    if (s.opts.section_order_file.len > 0i64) { pass "--section-ordering-file"; }
+    if (s.opts.shuffles.count > 0i64) { pass "--shuffle-sections"; }
     pass "";
 };
 

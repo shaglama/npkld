@@ -1,0 +1,355 @@
+// The table by which debug information says which line of the source each instruction comes from:
+// .debug_line of DWARF 2 to 5 (plan doc 00 section 2). It also has the names of the source files.
+
+mod:line_table;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../io/region.npk".*;
+use "./dwarf_bytes.npk".*;
+use "./reloc_view.npk".*;
+
+// A place to look for.
+#[derive(Copy)]
+pub struct:Asked = {
+    int64:owner;         // the number of the message that has it, or -1 minus that of the note
+    int64:sec;
+    uint64:offset;
+    uint64:start;        // where the object or function begins that has it
+    int64:part;          // where the part of the line table begins that knows it, or -1
+    uint64:file;         // the number of the source file there
+    int64:line;
+};
+
+// --- the places that messages name -------------------------------------------
+
+pub func:place_by = Place(Session->:s, int64:owner) never fails {
+    if (owner >= 0i64) { pass s.diags[owner].place; }
+    pass s.related_places[(0i64 - 1i64) - owner].place;
+};
+
+pub func:put_place_by = NIL(Session->:s, int64:owner, Place:p) never fails {
+    if (owner >= 0i64) {
+        Diag:d = s.diags[owner];
+        d.place = p;
+        s.diags[owner] = d;
+        pass NIL;
+    }
+    int64:i = (0i64 - 1i64) - owner;
+    RelatedPlace:r = s.related_places[i];
+    r.place = p;
+    s.related_places[i] = r;
+    pass NIL;
+};
+
+// The first of the places `from` to `to` that stands at `offset` in a section, or behind it.
+pub func:first_asked = int64(List<Asked>->:asked, int64:from, int64:to, int64:sec, uint64:offset) never fails {
+    int64:lo = from;
+    int64:hi = to;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        Asked:q = (<-asked)[mid];
+        if (q.sec < sec || (q.sec == sec && q.offset < offset)) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass lo;
+};
+
+// --- a unit of the line table ------------------------------------------------
+
+fixed uint8:LNS_COPY             = 1u8;
+fixed uint8:LNS_ADVANCE_PC       = 2u8;
+fixed uint8:LNS_ADVANCE_LINE     = 3u8;
+fixed uint8:LNS_SET_FILE         = 4u8;
+fixed uint8:LNS_CONST_ADD_PC     = 8u8;
+fixed uint8:LNS_FIXED_ADVANCE_PC = 9u8;
+fixed uint64:LNE_END_SEQUENCE    = 1u64;
+fixed uint64:LNE_SET_ADDRESS     = 2u64;
+fixed uint64:LNCT_PATH            = 1u64;
+fixed uint64:LNCT_DIRECTORY_INDEX = 2u64;
+fixed uint64:FORM_DATA2     = 05hexu64;
+fixed uint64:FORM_DATA4     = 06hexu64;
+fixed uint64:FORM_DATA8     = 07hexu64;
+fixed uint64:FORM_STRING    = 08hexu64;
+fixed uint64:FORM_BLOCK     = 09hexu64;
+fixed uint64:FORM_DATA1     = 0Bhexu64;
+fixed uint64:FORM_STRP      = 0Ehexu64;
+fixed uint64:FORM_UDATA     = 0Fhexu64;
+fixed uint64:FORM_DATA16    = 01Ehexu64;
+fixed uint64:FORM_LINE_STRP = 01Fhexu64;
+
+// The header of a unit. Places are those in Session.raw_bytes.
+#[derive(Copy)]
+pub struct:LineUnit = {
+    int64:begin;
+    int64:stop;
+    bool:ok;             // whether npkld can read it
+    int64:offset_size;   // 4 bytes, or 8 in the format for large tables
+    int64:version;
+    int64:lengths;       // how many numbers follow each opcode, from the first one on
+    int64:tables;        // the directories and files
+    int64:program;
+    uint64:step;         // bytes for each unit of an address
+    int64:line_base;     // what an opcode of its own says about the line
+    int64:line_range;
+    int64:opcode_base;   // the first opcode of its own
+};
+
+pub func:read_line_unit = LineUnit(Session->:s, int64:at, int64:stop) never fails {
+    LineUnit:u = LineUnit{
+        begin: at, stop: stop, ok: false, offset_size: 4i64, version: 0i64, lengths: 0i64, tables: 0i64,
+        program: 0i64, step: 1u64, line_base: 0i64, line_range: 1i64, opcode_base: 1i64
+    };
+    DwarfBytes:r = DwarfBytes{ at: at, stop: stop, ok: true };
+    uint64:size = raw dwarf_number(s, @r, 4i64);
+    if (size == 0FFFFFFFFhexu64) { u.offset_size = 8i64; size = raw dwarf_number(s, @r, 8i64); }
+    if (!r.ok || size > ((stop - r.at) =>! uint64)) { pass u; }
+    u.stop = r.at + (size =>! int64);
+    r.stop = u.stop;
+    u.version = (raw dwarf_number(s, @r, 2i64)) =>! int64;
+    if (u.version < 2i64 || u.version > 5i64) { pass u; }
+    if (u.version == 5i64) { discard(raw dwarf_number(s, @r, 2i64)); } // sizes of addresses and selectors
+    uint64:header = raw dwarf_number(s, @r, u.offset_size);
+    if (!r.ok || header > ((u.stop - r.at) =>! uint64)) { pass u; }
+    u.program = r.at + (header =>! int64);
+    r.stop = u.program;
+    u.step = raw dwarf_number(s, @r, 1i64);
+    if (u.version >= 4i64) { discard(raw dwarf_number(s, @r, 1i64)); } // operations in an instruction
+    discard(raw dwarf_number(s, @r, 1i64)); // whether lines are statements
+    int64:base = (raw dwarf_number(s, @r, 1i64)) =>! int64;
+    u.line_base = is (base > 127i64) : (base - 256i64) : base;
+    u.line_range = (raw dwarf_number(s, @r, 1i64)) =>! int64;
+    u.opcode_base = (raw dwarf_number(s, @r, 1i64)) =>! int64;
+    if (!r.ok || u.line_range == 0i64 || u.opcode_base == 0i64) { pass u; }
+    u.lengths = r.at;
+    if (!(raw dwarf_take(@r, (u.opcode_base - 1i64) =>! uint64))) { pass u; }
+    u.tables = r.at;
+    u.ok = true;
+    pass u;
+};
+
+#[derive(Copy)]
+struct:LineRow = { uint64:address; uint64:file; int64:line; };
+
+// Run the program of a unit, which gives a row for each address at which another line begins,
+// and note the row of each place that is asked for. Whether there was one.
+func:run_program = bool(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f,
+                        InputSec->:table, LineUnit:u) never fails {
+    int64:base = f.data_off + (table.sh_offset =>! int64);
+    int64:rel = raw reloc_lower_bound(s, table, (u.program - base) =>! uint64);
+    DwarfBytes:r = DwarfBytes{ at: u.program, stop: u.stop, ok: true };
+    LineRow:now = LineRow{ address: 0u64, file: 1u64, line: 1i64 };
+    LineRow:row = now;         // the last one, if there is one
+    bool:has_row = false;
+    int64:sec = 0i64;          // the section whose addresses these are
+    int64:next = to;           // the first place that no row has reached yet
+    bool:found = false;
+    while (r.ok && r.at < r.stop) decreases r.stop - r.at {
+        int64:op = (raw dwarf_number(s, @r, 1i64)) =>! int64;
+        bool:gives_row = false;
+        bool:ends = false;
+        if (op >= u.opcode_base) {
+            int64:by = op - u.opcode_base;
+            now.address = now.address +% (((by / u.line_range) =>! uint64) *% u.step);
+            now.line = now.line +% (u.line_base + (by % u.line_range));
+            gives_row = true;
+        } else if (op == 0i64) {
+            uint64:size = raw dwarf_leb(s, @r, false);
+            DwarfBytes:x = r;
+            if (!(raw dwarf_take(@r, size)) || size == 0u64) { continue; }
+            uint64:what = raw dwarf_number(s, @x, 1i64);
+            if (what == LNE_END_SEQUENCE) { gives_row = true; ends = true; }
+            else if (what == LNE_SET_ADDRESS) {
+                uint64:here = (x.at - base) =>! uint64;
+                while (rel < table.reloc_count) decreases table.reloc_count - rel {
+                    if ((raw reloc_offset(s, table, rel)) >= here) { break; }
+                    rel = rel + 1i64;
+                }
+                sec = 0i64;
+                next = to;
+                has_row = false;
+                if (rel >= table.reloc_count) { continue; }
+                InputReloc:target = raw reloc_get(s, table, rel);
+                if (target.r_offset != here) { continue; }
+                InputSym:y = s.input_syms[f.first_sym + target.sym_index];
+                sec = y.sec.i;
+                now.address = y.value +% (target.r_addend =>! uint64);
+                next = raw first_asked(asked, from, to, sec, now.address);
+            }
+        } else {
+            pick (op =>! uint8) {
+                (LNS_COPY) { gives_row = true; },
+                (LNS_ADVANCE_PC) { now.address = now.address +% ((raw dwarf_leb(s, @r, false)) *% u.step); },
+                (LNS_ADVANCE_LINE) { now.line = now.line +% ((raw dwarf_leb(s, @r, true)) =>! int64); },
+                (LNS_SET_FILE) { now.file = raw dwarf_leb(s, @r, false); },
+                (LNS_CONST_ADD_PC) {
+                    now.address = now.address +% ((((255i64 - u.opcode_base) / u.line_range) =>! uint64) *% u.step);
+                },
+                (LNS_FIXED_ADVANCE_PC) { now.address = now.address +% (raw dwarf_number(s, @r, 2i64)); },
+                (*) {
+                    int64:numbers = s.raw_bytes[u.lengths + (op - 1i64)] => int64;
+                    for (int64:i in 0i64...numbers) { discard(raw dwarf_leb(s, @r, false)); }
+                }
+            }
+        }
+        if (!gives_row) { continue; }
+        // The row before this one goes up to here.
+        while (next < to) decreases to - next {
+            Asked:q = (<-asked)[next];
+            if (q.sec != sec || q.offset >= now.address) { break; }
+            if (has_row && q.offset >= row.address) {
+                q.part = u.begin;
+                q.file = row.file;
+                q.line = row.line;
+                (<-asked)[next] = q;
+                found = true;
+            }
+            next = next + 1i64;
+        }
+        row = now;
+        has_row = !ends;
+        if (ends) {
+            now = LineRow{ address: 0u64, file: 1u64, line: 1i64 };
+            sec = 0i64;
+            next = to;
+        }
+    }
+    pass found;
+};
+
+// --- names of source files ---------------------------------------------------
+
+#[derive(Copy)]
+struct:FileEntry = { DwarfText:name; uint64:dir; };
+
+func:no_entry = FileEntry() pure never fails {
+    pass FileEntry{ name: DwarfText{ at: 0i64, len: 0i64 }, dir: 0u64 };
+};
+
+// The text that the relocation at `here` leads to, in .debug_line_str or .debug_str.
+func:pointed_text = DwarfText(Session->:s, InputFile:f, InputSec->:table, int64:here) never fails {
+    DwarfBytes:r = raw bytes_from(s, f, raw led_to(s, f, table, here));
+    pass is (r.ok) : (raw dwarf_text(s, @r)) : DwarfText{ at: 0i64, len: 0i64 };
+};
+
+// Read one of the lists of version 5, the directories or the files, and give the entry with
+// the number `wanted`. Each list says what its entries consist of.
+func:read_entries = FileEntry(Session->:s, InputFile:f, InputSec->:table, LineUnit:u, DwarfBytes->:r, uint64:wanted) never fails {
+    FileEntry:e = raw no_entry();
+    int64:kinds = (raw dwarf_number(s, r, 1i64)) =>! int64;
+    DwarfBytes:first_kind = <-r;
+    for (int64:i in 0i64...kinds) {
+        discard(raw dwarf_leb(s, r, false));
+        discard(raw dwarf_leb(s, r, false));
+    }
+    uint64:count = raw dwarf_leb(s, r, false);
+    if (kinds == 0i64) { pass e; }
+    uint64:n = 0u64;
+    while (r.ok && n < count) decreases r.stop - r.at {
+        DwarfBytes:kind = first_kind;
+        for (int64:i in 0i64...kinds) {
+            uint64:what = raw dwarf_leb(s, @kind, false);
+            uint64:form = raw dwarf_leb(s, @kind, false);
+            DwarfText:t = DwarfText{ at: r.at, len: 0i64 };
+            uint64:v = 0u64;
+            if (form == FORM_STRING) { t = raw dwarf_text(s, r); }
+            else if (form == FORM_LINE_STRP || form == FORM_STRP) {
+                discard(raw dwarf_number(s, r, u.offset_size));
+                if (n == wanted && what == LNCT_PATH) { t = raw pointed_text(s, f, table, t.at); }
+            }
+            else if (form == FORM_UDATA) { v = raw dwarf_leb(s, r, false); }
+            else if (form == FORM_DATA1) { v = raw dwarf_number(s, r, 1i64); }
+            else if (form == FORM_DATA2) { v = raw dwarf_number(s, r, 2i64); }
+            else if (form == FORM_DATA4) { v = raw dwarf_number(s, r, 4i64); }
+            else if (form == FORM_DATA8) { v = raw dwarf_number(s, r, 8i64); }
+            else if (form == FORM_DATA16) { discard(raw dwarf_take(r, 16u64)); }
+            else if (form == FORM_BLOCK) { discard(raw dwarf_take(r, raw dwarf_leb(s, r, false))); }
+            else { r.ok = false; }
+            if (n != wanted) { continue; }
+            if (what == LNCT_PATH) { e.name = t; }
+            else if (what == LNCT_DIRECTORY_INDEX) { e.dir = v; }
+        }
+        n = n + 1u64;
+    }
+    pass e;
+};
+
+// The name of a source file: with its directory, unless that's where the compiler ran.
+pub func:source_name = StrId(Session->:s, InputFile:f, InputSec->:table, LineUnit:u, uint64:number) never fails {
+    DwarfBytes:r = DwarfBytes{ at: u.tables, stop: u.program, ok: true };
+    FileEntry:file = raw no_entry();
+    DwarfText:dir = file.name;
+    if (u.version == 5i64) {
+        DwarfBytes:dirs = r;
+        discard(raw read_entries(s, f, table, u, @r, 0u64));
+        file = raw read_entries(s, f, table, u, @r, number);
+        if (file.dir > 0u64) { dir = (raw read_entries(s, f, table, u, @dirs, file.dir)).name; }
+    } else {
+        // Directories up to an empty text, then files up to another one. Both count from 1.
+        DwarfBytes:dirs = r;
+        while (r.ok && (raw dwarf_text(s, @r)).len > 0i64) decreases r.stop - r.at { }
+        uint64:n = 0u64;
+        while (r.ok && n < number) decreases number - n {
+            n = n + 1u64;
+            file.name = raw dwarf_text(s, @r);
+            if (file.name.len == 0i64) { pass NO_STR; }
+            file.dir = raw dwarf_leb(s, @r, false);
+            discard(raw dwarf_leb(s, @r, false)); // when it was changed
+            discard(raw dwarf_leb(s, @r, false)); // and how long it was
+        }
+        n = 0u64;
+        while (dirs.ok && n < file.dir) decreases file.dir - n {
+            n = n + 1u64;
+            dir = raw dwarf_text(s, @dirs);
+            if (dir.len == 0i64) { break; }
+        }
+    }
+    if (!r.ok || file.name.len == 0i64) { pass NO_STR; }
+    if (dir.len == 0i64 || s.raw_bytes[file.name.at] == 47u8) { pass raw intern_raw(s, file.name.at, file.name.len); }
+    string:path = string_concat(raw region_string(s.in_map, dir.at, dir.len), "/");
+    pass raw intern_str(s, string_concat(path, raw region_string(s.in_map, file.name.at, file.name.len)));
+};
+
+// --- lines -------------------------------------------------------------------
+
+func:read_table = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f, InputSec:table) never fails {
+    int64:at = f.data_off + (table.sh_offset =>! int64);
+    int64:stop = at + (table.sh_size =>! int64);
+    while (at < stop) decreases stop - at {
+        LineUnit:u = raw read_line_unit(s, at, stop);
+        at = u.stop;
+        if (!u.ok) { continue; }
+        if (!(raw run_program(s, asked, from, to, f, @table, u))) { continue; }
+        uint64:number = 0u64;
+        StrId:name = NO_STR;
+        bool:known = false;
+        for (int64:a in from...to) {
+            Asked:q = (<-asked)[a];
+            if (q.part != u.begin || q.line <= 0i64) { continue; } // line 0: the compiler made it up
+            if (!known || q.file != number) {
+                number = q.file;
+                name = raw source_name(s, f, @table, u, number);
+                known = true;
+            }
+            if (name.i <= 0i64) { continue; }
+            Place:p = raw place_by(s, q.owner);
+            p.source = name;
+            p.line = q.line;
+            drop put_place_by(s, q.owner, p);
+        }
+    }
+    pass NIL;
+};
+
+pub func:find_lines = NIL(Session->:s, List<Asked>->:asked, int64:from, int64:to, InputFile:f) never fails {
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        InputSec:sec = s.input_secs[i];
+        if (sec.sh_type == SHT_NOBITS || (sec.sh_flags & SHF_COMPRESSED) != 0u64) { continue; }
+        if (raw str_eq_lit(s, sec.name, ".debug_line")) { drop read_table(s, asked, from, to, f, sec); }
+    }
+    pass NIL;
+};

@@ -57,7 +57,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-35` | `Stage 4 / Track E` | `src/emit/writer.npk`, `src/emit/symtab_out.npk`, `src/emit/str_table.npk`, `src/emit/object_out.npk`, `src/emit/object_syms.npk`, `src/emit/kept_relocs.npk`, `src/reloc/as_rewritten.npk`, `src/emit/pack_debug.npk`, `src/io/repeats.npk`, `src/io/bit_sink.npk`, `src/io/deflate.npk`, `src/io/zstd_pack.npk`, `src/io/out_file.npk` | `PORT-10, PORT-11, WP-33 -> PORT-12` | The file, `--strip-all`, flat output with gaps, joined objects (doc 03 §7), compressed debug sections (doc 03 §8), relocations that stay (doc 03 §9), write and rename (`AT-15`, `AT-21`, `AT-24`, `AT-28`, `AT-29`) |
 | `WP-36` | `Stage 4 / Track F` | `tests/elf_audit.py` | `PORT-12 -> NONE` | The audit of doc 04 §2 and its 55 planted faults (`AT-22`) |
 | `WP-37` | `Stage 0` | `src/npkld.npk`, `tests/thin/` | `PORT-01, PORT-02 -> NONE` | The thin path, `failsafe`, and the program's top level (`AT-23`, `AT-27`) |
-| `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/demangle.py`, `tests/version_scripts.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28` to `AT-31`) |
+| `WP-38` | `Stage 5` | `tests/diff_lld.py`, `tests/malformed_elf.py`, `tests/unpack.py`, `tests/demangle.py`, `tests/version_scripts.py`, `tests/unwind_dlopen.py`, `tests/repeat.py`, `tests/semantics/`, `tests/relocations/` | `PORT-12 -> NONE` | Doc 04 §3 (`AT-21`, `AT-24`, `AT-25`, `AT-28` to `AT-32`) |
 | `WP-39` | `Stage 5` | `tests/trophies/` | `PORT-12 -> NONE` | The six rungs of doc 04 §4 (`AT-26`) |
 
 ## 3. Gates
@@ -97,6 +97,7 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-29` | Compressed sections as doc 04 §3 says | The generator |
 | `AT-30` | Names of C++ as doc 04 §3 says | `c++filt`; by hand |
 | `AT-31` | 500 version scripts as doc 04 §3 says | GNU `ld` |
+| `AT-32` | Every relocation of a program in 22 ways of compiling, as doc 04 §3 says, and about 3,000 planted faults | `checker.py`; the lines that the program prints |
 
 ## 4. What depends on what
 

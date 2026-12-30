@@ -141,6 +141,10 @@ Where npkld isn't like GNU ld:
 - NASM's references from code to strings, which only name the section and a distance, find their strings. GNU ld warns and takes another place, and ld.lld refuses some. The strings of such a section aren't merged.
 - A library's symbol without a type can't be bound to a program at a fixed address, because a function needs a stub and an object needs a copy. GNU ld guesses.
 - TLS descriptors are filled when the module is loaded, as with ld.lld. GNU ld fills them at the first use.
+- A label behind the last string or constant of a mergeable section is taken, as GNU ld does, and the section stays as it is. ld.lld refuses that.
+- An offset in the module's block (`foo@dtpoff`) that stands in data stays one, as with GNU ld. ld.lld takes data for code, and in a program puts the offset from the thread pointer there.
+- `add %r24, foo@gottpoff(%rip), %r11` and the like, with the registers of APX and three operands, keep their registers in a program, as with GNU ld. ld.lld 20 adds `%r16` in place of `%r24`.
+- What debug information says about a string that `--gc-sections` dropped is 0, as for everything else that was dropped. With ld.lld it leads to the first of the strings that stay. GNU ld keeps the strings of a section all or not at all.
 - An output with TLS descriptors needs the version `GLIBC_ABI_GNU2_TLS` if the glibc that is linked has it, as with GNU ld 2.46. ld.lld never asks for it.
 - Functions compiled with `-fsplit-stack` ask for more stack where they call code that was compiled without it, as with ld.lld. That also works behind the `endbr64` that GCC puts first on many systems, for which ld.lld gives an error. GNU ld changes nothing, and such a program can crash. `--split-stack-adjust-size` says how much more, as with gold; ld.lld looks at it only for PowerPC.
 - Unwind records for no code at all, which Clang writes with `-fbasic-block-sections`, aren't in the search table, as with GNU ld. In ld.lld's table such a record can hide the one of the function behind it, whose exceptions then aren't caught.

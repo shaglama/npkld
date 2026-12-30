@@ -176,11 +176,17 @@ pub func:reloc_value = RelocValue(Session->:s, InputSym->:isym, InputReloc:rel) 
     }
     SecId:home = raw kept_section(s, isym.sec);
     if (home.i <= 0i64) { pass raw dropped_value(); }
-    if (s.input_secs[home.i - 1i64].body == SecBody.Pieces && isym.typ == STT_SECTION &&
-        (raw reloc_is_sum(rel.r_type))) {
-        // The section stands for the piece the addend selects (doc 01 section 1.3).
-        pass RelocValue{ sym: raw input_vaddr(s, home, isym.value +% add), add: 0u64, size: isym.size,
-                         undefined: false, dropped: false };
+    if (s.input_secs[home.i - 1i64].body == SecBody.Pieces) {
+        // A section stands for the piece the addend selects (doc 01 section 1.3).
+        bool:selects = isym.typ == STT_SECTION && (raw reloc_is_sum(rel.r_type));
+        uint64:at = is (selects) : (isym.value +% add) : isym.value;
+        // --gc-sections drops the strings that only debug information refers to.
+        int64:piece = raw find_piece(s, @s.input_secs[home.i - 1i64], at);
+        if (piece >= 0i64 && !s.pieces[piece].live) { pass raw dropped_value(); }
+        if (selects) {
+            pass RelocValue{ sym: raw input_vaddr(s, home, at), add: 0u64, size: isym.size,
+                             undefined: false, dropped: false };
+        }
     }
     pass RelocValue{ sym: raw input_vaddr(s, home, isym.value), add: add, size: isym.size,
                      undefined: false, dropped: false };

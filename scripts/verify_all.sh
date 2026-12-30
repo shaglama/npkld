@@ -53,6 +53,7 @@ gates=(
     "rung6|python3 tests/trophies/rung6_native_chain.py|AT-26: npkc, npkcee and noom"
     "stage3|python3 tests/stage3/run_stage3.py|AT-12 to AT-14, AT-16 to AT-18: layout, tables"
     "rung4|python3 tests/trophies/rung4_tls_ifunc_lua.py|AT-26: thread-locals, IFUNC, dlopen, Lua"
+    "relocations|python3 tests/relocations/run_relocations.py --workers $workers|AT-32: every relocation of real programs"
     "semantics|python3 tests/semantics/run_semantics.py|AT-28: small links whose result is known"
     "semantics-O0|env NPKLD=build/npkld-O0 python3 tests/semantics/run_semantics.py|AT-28: with npkld built at -O0"
     "semantics-lld|python3 tests/semantics/run_semantics.py --linker lld|AT-28: ld.lld agrees with the cases"

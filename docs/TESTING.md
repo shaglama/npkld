@@ -60,7 +60,7 @@ If the check is red, open the step *Gates*. Its table says which gate failed, an
 
 ## The gates
 
-The numbers `AT-01` to `AT-31` are those of [the plan](../roadmap/plan/05-MASTER-PARALLEL-EXECUTION-PLAN.md), which says what each of them has to show.
+The numbers `AT-01` to `AT-32` are those of [the plan](../roadmap/plan/05-MASTER-PARALLEL-EXECUTION-PLAN.md), which says what each of them has to show.
 
 | Gate | What it checks |
 | --- | --- |
@@ -69,6 +69,7 @@ The numbers `AT-01` to `AT-31` are those of [the plan](../roadmap/plan/05-MASTER
 | `semantics-lld`, `semantics-bfd` | The same with ld.lld and with GNU ld. A case that one of them sees in another way says so, and why. So the cases can't expect what only npkld does without anybody noticing. |
 | `diff` | 5,000 random links, compared with ld.lld: does it link, and does the program print the same? For every fourth one, npkld joins some of the inputs with `-r` first, for every third, `--start-lib` stands in for archives, and every fifth keeps its relocations. |
 | `malformed` | 100,000 damaged objects, archives, libraries and scripts. npkld must report an error or write a sound output, for some with compressed debug sections or with `--emit-relocs`. It must not crash, hang or fill the disk. Every tenth input is joined with `-r` too, and what comes out must link or fail like the input itself. Another tenth is also linked behind `--start-lib`, and with a third one a damaged program gives its names to `--just-symbols`. |
+| `relocations` | One program in C, C++ and assembly, which GCC and Clang compile in 22 ways: code models, forms of thread-local code, debug information, sanitizers. It becomes 64 programs and libraries, each prints what it should, and `tests/relocations/checker.py` follows every relocation of every input: the field, the GOT slot or the changed instruction has to lead to what the input names. Then it has to find 3,000 fields that were changed on purpose. |
 | `unpack` | Compressed sections with random contents, and damaged ones. npkld must read what other programs have packed, and they must read what npkld packs. |
 | `versions` | 500 random version scripts whose names and patterns get in each other's way. The library has to export the same as from GNU ld. |
 | `demangle` | What 747 symbols of C++ stand for, and that 50,000 damaged ones do no harm. |
@@ -131,6 +132,8 @@ If npkld differs from both others on purpose, [DIFFERENCES.md](DIFFERENCES.md) s
 - `python3 tests/semantics/run_semantics.py --keep NAME` keeps the directory of a case and prints where it is.
 - `-Map=FILE` shows where everything went, `-t` which files were read, `-y SYMBOL` who defines and uses a symbol, `--cref` the same for all of them, and `--print-gc-sections` what was dropped.
 - `python3 tests/elf_audit.py OUTPUT --mode PieExec` looks for faults in an output. The other modes are `StaticExec`, `StaticPie`, `DynamicExec` and `SharedDso`.
+- `python3 tests/relocations/checker.py OUTPUT MAP` follows the relocations of all inputs into an output, wherever it comes from. The map is what `-Map` wrote, and the names in it must lead to the inputs from the directory where you call this. It works for the outputs of ld.lld too.
+- `python3 tests/relocations/run_relocations.py mcmodel=large --keep DIR` does only the ways of compiling that contain these words, and leaves all files in `DIR`. With `--linker lld`, ld.lld does the links.
 - To see what GCC passes to the linker, add `-###` to its command line.
 - The random inputs of `diff`, `malformed` and `versions` are numbered, and a number always stands for the same one. `python3 tests/diff_lld.py --first 4711 --count 1 --keep` does number 4711 again, keeps its files and shows the commands if it fails. `malformed` keeps the inputs that npkld failed on in `build/malformed`. Other numbers are other inputs: `python3 tests/malformed_elf.py --first 100000`.
 

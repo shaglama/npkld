@@ -85,7 +85,7 @@ func:is_ignored_flag = bool(string:name) pure never fails {
 };
 
 func:is_ignored_value = bool(string:name) pure never fails {
-    pass raw one_of("plugin plugin-opt flto-partition fuse-ld rpath-link O error-limit", name) ||
+    pass raw one_of("plugin plugin-opt flto-partition fuse-ld rpath-link error-limit", name) ||
          raw one_of("A architecture G gpsize hash-size max-cache-size assert", name);
 };
 
@@ -179,6 +179,12 @@ func:apply_value = Applied(Session->:s, Parse->:ps, string:name, string:v) never
         pass Applied.Yes;
     }
     if (raw str_eq(name, "Y")) { drop add_dirs(@s.opts.last_paths, v); pass Applied.Yes; }
+    if (raw str_eq(name, "O")) {
+        uint64:level = 0u64;
+        if (!(raw parse_number(v, @level))) { pass raw refuse(s, CLI_USAGE, string_concat("-O needs a number: ", v)); }
+        s.opts.share_ends = level >= 2u64;
+        pass Applied.Yes;
+    }
     if (raw str_eq(name, "remap-inputs")) {
         int64:eq = raw index_of(v, 61u8);
         if (eq <= 0i64 || (eq + 1i64) == v.len) {
@@ -633,7 +639,7 @@ func:apply_option = Applied(Session->:s, Parse->:ps, string:a, string:next, bool
     if (dashes == 1i64 && body.len > 1i64) {
         string:letter = raw str_slice_safe(body, 0i64, 1i64);
         if (raw is_ignored_value(letter)) { pass Applied.Yes; }
-        if (raw one_of("o e m b l L z u I h R T y F P Y a", letter)) {
+        if (raw one_of("o e m b l L z u I h R T y F P Y a O", letter)) {
             pass raw apply_value(s, ps, letter, raw str_slice_safe(body, 1i64, body.len));
         }
     }

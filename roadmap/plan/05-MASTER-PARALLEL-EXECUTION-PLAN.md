@@ -37,7 +37,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-15` | `Stage 2 / Track C` | `src/resolve/exports.npk` | `PORT-04 -> NONE` | What the output exports, what the loader may replace, which libraries are needed (`AT-09`, `AT-22`) |
 | `WP-16` | `Stage 2 / Track C` | `src/resolve/symtab.npk`, `src/resolve/cli_syms.npk`, `src/resolve/undefined.npk` | `PORT-04, PORT-05, WP-14, WP-15 -> PORT-06` | Doc 02 §1.1 to §1.4, common symbols, and the queue of members to take (`AT-08`, `AT-09`) |
 | `WP-17` | `Stage 2 / Track C` | `src/resolve/synth_syms.npk`, `src/resolve/script_syms.npk` | `PORT-06 -> NONE` | `__start_`/`__stop_`, `__ehdr_start`, `_DYNAMIC`, `__rela_iplt_*`, and the symbols of a script (`AT-09`, `AT-28`) |
-| `WP-18` | `Stage 2 / Track C` | `src/resolve/str_merge.npk` | `PORT-04 -> NONE` | Doc 01 §1.3 (`AT-10`) |
+| `WP-18` | `Stage 2 / Track C` | `src/resolve/str_merge.npk`, `src/resolve/str_tails.npk` | `PORT-04 -> NONE` | Doc 01 §1.3, doc 03 §4 (`AT-10`) |
 | `WP-19` | `Stage 2 / Track C` | `src/resolve/gc_merge.npk` | `PORT-06, WP-10, WP-18 -> PORT-07` | Doc 03 §3: roots, edges, start/stop names, unwind records (`AT-10`, `AT-11`) |
 | `WP-20` | `Stage 3 / Track D` | `src/target/target_ops.npk` | `PORT-01, PORT-02 -> NONE` | `TargetOps`: where the image begins, and how large it may be for changed loads (`AT-12`) |
 | `WP-21` | `Stage 3 / Track D` | `src/target/tls_ifunc_plan.npk` | `PORT-06, PORT-07 -> NONE` | Which row of doc 02 §3 and §4 applies to each reference (`AT-13`, `AT-19`) |

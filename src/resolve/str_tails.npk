@@ -1,0 +1,156 @@
+// Strings that another one ends with (-O2): "bar" has its place in "foobar" then (plan doc 03
+// section 4). str_merge.npk has already found the equal ones.
+//
+// Sorted by their characters from the last one to the first, all strings that end alike stand
+// together, and each comes right before one that ends with it, if there is any.
+
+mod:str_tails;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+
+// Some of the sorted strings, whose last `known` bytes are the same.
+#[derive(Copy)]
+struct:Alike = {
+    int64:from;
+    int64:to;
+    int64:known;
+};
+
+fixed int64:FEW = 24i64; // that are sorted faster by looking at each other
+
+// How many bytes piece `i` has without the character that ends it. Each takes `width` bytes.
+func:text_len = int64(Session->:s, int64:i, int64:width) never fails {
+    pass s.pieces[i + 1i64].pos - s.pieces[i].pos - width;
+};
+
+// The 8 bytes of a string in front of its last `known` ones, as a number that begins with the
+// last of them. Where the string has no more it's zeros, and no character is that.
+func:sort_key = uint64(Session->:s, int64:i, int64:width, int64:known) never fails {
+    int64:left = (raw text_len(s, i, width)) - known;
+    int64:pos = s.pieces[i].pos;
+    if (left >= 8i64) { pass raw load_u64(s.raw_bytes, pos + left - 8i64); }
+    uint64:v = 0u64;
+    for (int64:k in 0i64...left) { v = (v >> 8u64) | ((s.raw_bytes[pos + k] => uint64) << 56u64); }
+    pass v;
+};
+
+func:sort_part = NIL(Session->:s, List<SortItem>->:all, Alike:a, int64:width, List<SortItem>->:room) never fails {
+    for (int64:k in a.from...a.to) { (<-all)[k].key = raw sort_key(s, (<-all)[k].val, width, a.known); }
+    if ((a.to - a.from) <= FEW) {
+        for (int64:k in (a.from + 1i64)...a.to) {
+            SortItem:it = (<-all)[k];
+            int64:at = k;
+            while (at > a.from && (<-all)[at - 1i64].key > it.key) decreases at {
+                (<-all)[at] = (<-all)[at - 1i64];
+                at = at - 1i64;
+            }
+            (<-all)[at] = it;
+        }
+        pass NIL;
+    }
+    drop list_clear(room);
+    for (int64:k in a.from...a.to) { drop list_push(room, (<-all)[k]); }
+    drop sort_items(room);
+    for (int64:k in a.from...a.to) { (<-all)[k] = (<-room)[k - a.from]; }
+    pass NIL;
+};
+
+// Sort strings by what they end with. If the last 8 bytes of some are the same, the 8 in front
+// of these decide, and so on.
+func:sort_by_ends = NIL(Session->:s, List<SortItem>->:all, int64:width) never fails {
+    // The first character of 8 bytes. If a string has that, there may be more in front of it.
+    uint64:first = is (width == 1i64) : 0FFhexu64 : (is (width == 2i64) : 0FFFFhexu64 : 0FFFFFFFFhexu64);
+    List<SortItem>:room = raw list_init::<SortItem>(64i64);
+    List<Alike>:todo = raw list_init::<Alike>(64i64);
+    drop list_push(@todo, Alike{ from: 0i64, to: all.count, known: 0i64 });
+    while (todo.count > 0i64) unbounded { // what a part leaves behind has more known bytes than it
+        Alike:a = todo[todo.count - 1i64];
+        drop list_truncate(@todo, todo.count - 1i64);
+        drop sort_part(s, all, a, width, @room);
+        int64:from = a.from;
+        for (int64:k in (a.from + 1i64)...(a.to + 1i64)) {
+            uint64:key = (<-all)[from].key;
+            if (k < a.to && (<-all)[k].key == key) { continue; }
+            if ((k - from) > 1i64 && (key & first) != 0u64) {
+                drop list_push(@todo, Alike{ from: from, to: k, known: a.known + 8i64 });
+            }
+            from = k;
+        }
+    }
+    pass NIL;
+};
+
+// Do it for the strings of one pool, which are in the sections `secs` from `from` to `to`.
+func:share_in_pool = NIL(Session->:s, List<SortItem>->:secs, int64:from, int64:to) never fails {
+    int64:pool = ((<-secs)[from].key =>! int64) - 1i64;
+    int64:width = s.input_secs[pool].sh_entsize =>! int64;
+    uint64:align = s.input_secs[pool].sh_addralign;
+    List<int64>:used = raw list_init::<int64>(256i64); // in the order of their first use
+    List<SortItem>:sorted = raw list_init::<SortItem>(256i64);
+    for (int64:k in from...to) {
+        InputSec->:sec = @s.input_secs[(<-secs)[k].val];
+        for (int64:i in sec.first_piece...(sec.first_piece + sec.piece_count)) {
+            if (!s.pieces[i].live || s.pieces[i].to < 0i64) { continue; }
+            drop list_push(@used, i);
+            drop list_push(@sorted, SortItem{ key: 0u64, val: i });
+        }
+    }
+    if (used.count == 0i64) { pass NIL; }
+    drop sort_by_ends(s, @sorted, width);
+
+    // From the last one on, each may be the end of the one that came before. As long as places
+    // aren't known, such a string has the number of the longest one, like one of equal pieces.
+    int64:longer = sorted[sorted.count - 1i64].val;
+    int64:longest = longer;
+    for (int64:k in 2i64...(sorted.count + 1i64)) {
+        int64:i = sorted[sorted.count - k].val;
+        int64:n = raw text_len(s, i, width);
+        int64:more = (raw text_len(s, longer, width)) - n;
+        bool:ends_it = more > 0i64 && ((more =>! uint64) & (align - 1u64)) == 0u64 &&
+                       (raw bytes_equal(s.raw_bytes, s.pieces[longer].pos + more, s.raw_bytes, s.pieces[i].pos, n));
+        if (ends_it) { s.pieces[i].to = 0i64 - 1i64 - longest; }
+        else { longest = i; }
+        longer = i;
+    }
+
+    uint64:size = 0u64;
+    for (int64:k in 0i64...used.count) {
+        int64:i = used[k];
+        if (s.pieces[i].to < 0i64) { continue; }
+        size = raw align_up(size, align);
+        s.pieces[i].to = size =>! int64;
+        size = size + ((s.pieces[i + 1i64].pos - s.pieces[i].pos) =>! uint64);
+    }
+    for (int64:k in 0i64...used.count) {
+        int64:i = used[k];
+        if (s.pieces[i].to >= 0i64) { continue; }
+        int64:whole = 0i64 - 1i64 - s.pieces[i].to;
+        s.pieces[i].to = s.pieces[whole].to + ((raw text_len(s, whole, width)) - (raw text_len(s, i, width)));
+    }
+    s.input_secs[pool].sh_size = size;
+    pass NIL;
+};
+
+// Let every string that another one of its pool ends with have its place in that.
+pub func:share_ends = NIL(Session->:s) never fails {
+    List<SortItem>:secs = raw list_init::<SortItem>(64i64);
+    for (int64:i in 0i64...s.input_secs.len) {
+        InputSec->:sec = @s.input_secs[i];
+        if (sec.body != SecBody.Pieces || sec.discarded || sec.pool.i <= 0i64) { continue; }
+        if ((sec.sh_flags & SHF_STRINGS) != 0u64) { drop list_push(@secs, SortItem{ key: sec.pool.i =>! uint64, val: i }); }
+    }
+    drop sort_items(@secs);
+    int64:from = 0i64;
+    for (int64:k in 1i64...(secs.count + 1i64)) {
+        if (k < secs.count && secs[k].key == secs[from].key) { continue; }
+        drop share_in_pool(s, @secs, from, k);
+        from = k;
+    }
+    pass NIL;
+};

@@ -302,6 +302,7 @@ The addresses of `-Ttext`, `-Tdata`, `-Tbss`, `--section-start` and `-Ttext-segm
 | `--retain-symbols-file=FILE` | Of the symbol table, keep the names that stand in the file, separated by blanks or line ends, and those that relocations need. Debug sections stay: of this option, `-s` and `-S`, the last one counts. The names for the loader aren't affected. |
 | `--compress-debug-sections=HOW` | Compress the debug sections of the output, each one if it gets shorter: with `zlib` or `zstd`, or with `none`, the default. `gcc -gz` and `gcc -gz=zstd` pass this option. `zlib-gabi` is another name for `zlib`. |
 | `--compress-sections=PATTERN=HOW` | Repeatable. The same for all output sections with such names, which mustn't be loaded. The last pattern that fits counts, and more than `--compress-debug-sections`. A level behind the method, as in `zstd:9`, changes nothing. |
+| `-O LEVEL` | With a level of 2 or more, strings that others end with have no place of their own, as `"bar"` with `"foobar"`. Lower levels are all the same: equal strings and constants are there once. |
 | `-x`, `--discard-all` | Leave out all local symbols. |
 | `-X`, `--discard-locals` | Leave out local symbols whose names begin with `.L`. |
 | `--discard-none` | Keep all local symbols. By default those with `.L` in mergeable sections are left out. |
@@ -442,7 +443,6 @@ npkld always, or never, does what these ask for, or they only tune how another l
 
 | Option | Why |
 |---|---|
-| `-O LEVEL` | There are no levels: mergeable sections are always merged. |
 | `-g`, `-EL`, `-Qy`, `--no-icf-sections`, `--no-debug-names`, `--no-optimize-bb-jumps`, `--no-use-android-relr-tags`, `--no-accept-unknown-input-arch`, `--no-ctf-variables` | This is how npkld works anyway. |
 | `--rpath-link=DIR` | Libraries that libraries need aren't searched for. |
 | `--error-limit=N` | All errors are reported. |

@@ -184,6 +184,8 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 
 After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in order of first use. That order depends only on the order of the files.
 
+With `-O2` or more, a string that others of its group end with gets no place of its own. It lies in the longest of these, unless its alignment doesn't allow that. To find them, the strings are sorted by their characters from the last to the first. Then each one that others end with stands right before one of these.
+
 **`.symtab`** begins with local symbols: hidden ones that the linker made, then for each file its own local ones and those of its global ones that nobody outside of the output can see, last those that `--defsym` made. The global ones follow in the order in which they were first named.
 
 - Left out are section symbols, unless §9 needs them, and all symbols of dropped sections and pieces.

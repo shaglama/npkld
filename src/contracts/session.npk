@@ -267,6 +267,7 @@ pub struct:Options = {
     bool:sign;                  // --enable-linker-version: .comment says who linked it
     Packing:packing;            // --compress-debug-sections
     List<PackRule>:pack_rules;  // --compress-sections. The last one that fits a name counts
+    bool:share_ends;            // -O2: strings that another one ends with are part of that
     bool:gc_sections;           // --gc-sections
     bool:gc_keep_exported;      // --gc-keep-exported
     bool:print_gc;              // --print-gc-sections
@@ -646,6 +647,7 @@ pub func:options_default = Options() never fails {
         sign: false,
         packing: Packing.PackingNone,
         pack_rules: raw list_init::<PackRule>(0i64),
+        share_ends: false,
         gc_sections: false,
         gc_keep_exported: false,
         print_gc: false,

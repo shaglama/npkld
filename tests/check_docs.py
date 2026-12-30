@@ -284,7 +284,7 @@ VALUES = {
     "remap-inputs": "nothing.o=other.o", "remap-inputs-file": "files.list", "why-extract": "why.txt",
     "print-archive-stats": "stats.txt", "undefined-glob": "wor?", "N": "3",
     "compress-sections": ".comm*=zlib", "reproduce": "case.tar", "-z isa-level-report": "all",
-    "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
+    "FORMAT": "default", "LEVEL": "2", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),

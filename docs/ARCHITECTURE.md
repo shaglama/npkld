@@ -236,6 +236,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/exports.npk` | exports, versions, libraries that are needed |
 | `src/resolve/gc_merge.npk` | `--gc-sections` |
 | `src/resolve/str_merge.npk` | equal strings and constants |
+| `src/resolve/str_tails.npk` | strings that others end with, for `-O2` |
 | `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
 | `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
 

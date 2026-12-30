@@ -216,7 +216,7 @@ None of these changes what a program does. They matter if you compare files byte
 - The property note says what all objects say about IBT and shadow stacks, which level of the instruction set they need, and whether others may have copies of the output's objects. ld.lld leaves out the last two, and GNU ld adds a few more properties.
 - Several sections of the loader are only there if something needs them, such as `.got.plt`, `.hash` and `.eh_frame_hdr`.
 - Large data of the medium code model stands behind all other data, with the constants in `.lrodata` first, about as with GNU ld. ld.lld puts these constants in front of everything unless `-z lrodata-after-bss` is given.
-- Strings are merged, but not by their ends: `"bar"` isn't found in `"foobar"`. GNU ld and `ld.lld -O2` do that.
+- Strings are merged by their ends only with `-O2`, as with ld.lld: then `"bar"` is found in `"foobar"`. GNU ld always does that.
 - The words that the loader is going to write have their values already, as with ld.lld's `--apply-dynamic-relocs`. ld.lld leaves them 0 otherwise. GNU ld fills in addresses, but not the numbers to add to a symbol.
 - `--retain-symbols-file` chooses what stays in `.symtab`, as with GNU ld. ld.lld takes the list for a version script: the library no longer exports what isn't in it, and `.symtab` stays as it is.
 - `.symtab` has no hidden symbols that are weak and undefined. A copied object of a library stays weak if it was, as with GNU ld.

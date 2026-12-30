@@ -38,7 +38,30 @@ pub func:apply_sort_section = Applied(Session->:s, string:v) never fails {
     pass raw refuse(s, CLI_OPTION, string_concat("--sort-section=", v));
 };
 
-// An ID that has nothing to do with the output. Nothing else that npkld writes is random.
+// PATTERN=SEED. A pattern may hold a '=' itself, and a seed doesn't.
+pub func:apply_shuffle = Applied(Session->:s, string:v) never fails {
+    int64:at = v.len - 1i64;
+    while (at >= 0i64 && v.ptr[at] != 61u8) decreases at + 1i64 { at = at - 1i64; }
+    uint64:seed = 0u64;
+    string:text = is (at > 0i64) : (raw str_slice_safe(v, at + 1i64, v.len)) : "";
+    bool:turned = raw str_eq(text, "-1");
+    if (!turned && !(raw parse_number(text, @seed))) {
+        pass raw refuse(s, CLI_USAGE, string_concat("--shuffle-sections needs a pattern, '=' and a number: ", v));
+    }
+    if (!turned && seed == 0u64) {
+        uint8[8]:bytes = [];
+        if (!(raw bytes_random(bytes[0i64...8i64]))) {
+            pass raw refuse(s, CLI_USAGE, string_concat("--shuffle-sections: the system has no random numbers: ", v));
+        }
+        seed = raw load_u64(bytes[0i64...8i64], 0i64);
+    }
+    StrId:pattern = raw intern_str(s, raw str_slice_safe(v, 0i64, at));
+    drop list_push(@s.opts.shuffles, Shuffle{ pattern: pattern, seed: seed, turned: turned });
+    pass Applied.Yes;
+};
+
+// An ID that has nothing to do with the output. Of what npkld writes, only this is random, and
+// the order of sections if --shuffle-sections asks for that.
 func:take_random_id = Applied(Session->:s) never fails {
     uint8[16]:bytes = [];
     if (!(raw bytes_random(bytes[0i64...16i64]))) {

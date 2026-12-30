@@ -21,6 +21,7 @@ use "../io/region.npk".*;
 use "../io/diag_json.npk".*;
 use "../io/paths.npk".*;
 use "./elf_validate.npk".*;
+use "./crel.npk".*;
 use "./unpack.npk".*;
 
 pub func:file_place = Place(StrId:path_id, StrId:member_id) pure never fails {
@@ -153,7 +154,25 @@ func:is_large_name = bool(string:name) pure never fails {
 // file says that they're loaded.
 pub func:is_own_table = bool(uint32:sh_type) pure never fails {
     pass sh_type == SHT_SYMTAB || sh_type == SHT_STRTAB || sh_type == SHT_SYMTAB_SHNDX ||
-         sh_type == SHT_RELA || sh_type == SHT_REL;
+         sh_type == SHT_RELA || sh_type == SHT_REL || (raw is_compact(sh_type));
+};
+
+func:is_compact = bool(uint32:sh_type) pure never fails { pass sh_type == SHT_CREL || sh_type == SHT_CREL_LLVM; };
+
+// True for a kind of section that no standard has when this was written, so that nobody knows what it
+// asks of a linker. What belongs to a system, a processor or a program may be copied, unless a program
+// wants to have its own loaded.
+func:is_strange = bool(uint32:sh_type, uint64:sh_flags) pure never fails {
+    if (sh_type >= SHT_LOUSER) { pass (sh_flags & SHF_ALLOC) != 0u64; }
+    pass sh_type < SHT_LOOS && (sh_type == 12u32 || sh_type == 13u32 || sh_type > SHT_CREL) && !(raw is_compact(sh_type));
+};
+
+// True for relocations about nothing but how often functions call each other. Clang takes the short
+// form for them, which has no other use on x86-64: they only name the functions.
+func:is_about_calls = bool(Session->:s, FileScan->:fs, int64:table, int64:hdr) never fails {
+    int64:about = (raw load_u32(s.raw_bytes, hdr + 44i64)) => int64;
+    if (about >= fs.sec_count) { pass false; }
+    pass (raw load_u32(s.raw_bytes, table + (about * 64i64) + 4i64)) == SHT_LLVM_CALL_GRAPH_PROFILE;
 };
 
 // Read every section header. The table was checked against the file's length.
@@ -182,7 +201,7 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
 
         // Nothing asks for the name of a relocation section, and there are many.
         StrId:sname = NO_STR;
-        if (sh_type != SHT_RELA) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
+        if (sh_type != SHT_RELA && !(raw is_compact(sh_type))) { sname = relay cur_intern_cstr(s, vh.shstr_cur, sh_name => uint64); }
         // Tables of stack frames can't be joined by putting them behind each other, and
         // .eh_frame has all that they say. The build ID of an input isn't the output's.
         bool:unwanted = sh_type == SHT_GNU_SFRAME || raw str_eq_lit(s, sname, ".sframe") ||
@@ -194,7 +213,12 @@ func:read_sections = bool(Session->:s, FileScan->:fs, ValidatedElfHdr:vh) {
                            (raw str_starts_lit(s, sname, ".debug_") || raw str_starts_lit(s, sname, ".zdebug_")));
                 fs.has_packed = fs.has_packed || !unwanted;
             }
-            if (sh_type == SHT_REL) {
+            if (raw is_strange(sh_type, sh_flags)) {
+                fs.place.section = sname;
+                pass raw refuse(s, fs, ELF_BAD_HEADER, string_concat("unknown section type ", raw hex_text(sh_type => uint64)));
+            }
+            if (sh_type == SHT_LLVM_CALL_GRAPH_PROFILE) { s.has_profile = true; }
+            if (sh_type == SHT_REL && !(raw is_about_calls(s, fs, table, hdr))) {
                 pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_REL relocations are not supported (expected SHT_RELA)");
             }
         }
@@ -602,10 +626,19 @@ func:read_groups = bool(Session->:s, FileScan->:fs) {
     pass true;
 };
 
-// Attach every SHT_RELA section to the section it relocates.
+// Attach every SHT_RELA section to the section it relocates, and unpack those of SHT_CREL.
 func:read_relocs = bool(Session->:s, FileScan->:fs) {
     for (int64:ri in 0i64...fs.sec_count) {
         InputSec:rs = raw section_at(s, fs, ri);
+        if (raw is_compact(rs.sh_type)) {
+            int64:about = rs.sh_info => int64;
+            if (about <= 0i64 || about >= fs.sec_count) { pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "SHT_CREL sh_info out of range"); }
+            InputSec:used = raw section_at(s, fs, about);
+            bool:is_profile = used.sh_type == SHT_LLVM_CALL_GRAPH_PROFILE;
+            if (used.discarded && !is_profile) { continue; }
+            if (!(raw unpack_relocs(s, fs.place, used.name, fs.cur.base, fs.first_sec + ri, is_profile))) { pass false; }
+            rs = raw section_at(s, fs, ri);
+        }
         if (rs.sh_type != SHT_RELA) { continue; }
         if (rs.sh_entsize != ELF64_RELA_SIZE || (rs.sh_size % ELF64_RELA_SIZE) != 0u64) {
             pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "bad SHT_RELA entsize or size");
@@ -621,9 +654,9 @@ func:read_relocs = bool(Session->:s, FileScan->:fs) {
         if (ts.reloc_count > 0i64) {
             pass raw refuse(s, fs, ELF_BAD_RELOC_SEC, "two SHT_RELA sections relocate one section");
         }
-        BinCursor:table = relay cur_sub(fs.cur, rs.sh_offset, rs.sh_size);
+        int64:table = fs.cur.base + (rs.sh_offset =>! int64); // inside of the file, or unpacked behind it
         for (int64:m in 0i64...n) {
-            uint32:sym = raw load_u32(s.raw_bytes, table.base + (m * 24i64) + 12i64);
+            uint32:sym = raw load_u32(s.raw_bytes, table + (m * 24i64) + 12i64);
             if ((sym => int64) >= fs.sym_count) {
                 fs.place.section = ts.name;
                 string:last = string_concat(", and the last symbol has the number ", int_to_string(fs.sym_count - 1i64));
@@ -631,7 +664,7 @@ func:read_relocs = bool(Session->:s, FileScan->:fs) {
             }
         }
         int64:ti = fs.first_sec + target;
-        s.input_secs[ti].rel_off = table.base;
+        s.input_secs[ti].rel_off = table;
         s.input_secs[ti].first_reloc = s.rel_map.used;
         s.input_secs[ti].reloc_count = n;
         if (!(raw region_grow(@s.rel_map, n))) { !!! HeapOom; }

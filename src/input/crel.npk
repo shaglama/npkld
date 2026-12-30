@@ -1,0 +1,97 @@
+// Relocations in the compact form that Clang writes with --crel (SHT_CREL): each one only says
+// what is different from the one before, in numbers of variable length. They are unpacked into
+// ordinary ones behind the files that were loaded, and the section then points there, so that
+// nothing else has to know.
+//
+// The format is the one that F. Song has proposed for the gABI ("CREL", generic-abi, 2024).
+
+mod:crel;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+
+// The rest of a section.
+struct:Bytes = {
+    int64:at;
+    int64:stop;
+    bool:damaged;
+};
+
+func:next_byte = uint8(uint8[]:b, Bytes->:from) never fails {
+    if (from.at >= from.stop) { from.damaged = true; pass 0u8; }
+    from.at = from.at + 1i64;
+    pass b[from.at - 1i64];
+};
+
+// A number of 7 bits in each byte, the lowest first. A sign is that of its highest bit.
+func:next_number = uint64(uint8[]:b, Bytes->:from, bool:has_sign) never fails {
+    uint64:value = 0u64;
+    uint64:shift = 0u64;
+    uint8:byte = 128u8;
+    while ((byte & 128u8) != 0u8) decreases 70u64 - shift {
+        if (shift >= 70u64) { from.damaged = true; pass 0u64; }
+        byte = raw next_byte(b, from);
+        if (shift < 64u64) { value = value | (((byte & 127u8) => uint64) << shift); }
+        shift = shift + 7u64;
+    }
+    if (has_sign && (byte & 64u8) != 0u8 && shift < 64u64) { value = value | ((~0u64) << shift); }
+    pass value;
+};
+
+func:refuse_relocs = bool(Session->:s, Place:file, StrId:name, string:why) never fails {
+    Place:at = file;
+    at.section = name;
+    discard(raw diag_record(s, ELF_BAD_RELOC_SEC, why, at));
+    pass false;
+};
+
+// Unpack section `index` of Session.input_secs, which has relocations for the one called `name`.
+// `data_off` is where the file stands in Session.raw_bytes. Without `alone`, the numbers to add
+// have to be with them, and not in the places that they're added to.
+pub func:unpack_relocs = bool(Session->:s, Place:file, StrId:name, int64:data_off, int64:index, bool:alone) never fails {
+    int64:first = data_off + (s.input_secs[index].sh_offset =>! int64);
+    int64:size = s.input_secs[index].sh_size =>! int64;
+    Bytes:from = Bytes{ at: first, stop: first + size, damaged: false };
+    uint64:front = raw next_number(s.raw_bytes, @from, false);
+    bool:has_addends = (front & 4u64) != 0u64;
+    uint64:count = front >> 3u64;
+    if (from.damaged || count > (size =>! uint64)) { pass raw refuse_relocs(s, file, name, "damaged SHT_CREL section"); }
+    if (!has_addends && !alone && count > 0u64) {
+        pass raw refuse_relocs(s, file, name, "SHT_CREL relocations without addends are not supported");
+    }
+    int64:n = count =>! int64;
+    int64:to = raw region_room(@s.in_map, n * 24i64);
+    if (to < 0i64) { pass raw refuse_relocs(s, file, name, "too many relocations"); }
+    s.raw_bytes = raw region_view(s.in_map);
+
+    uint64:flag_bits = is (has_addends) : 3u64 : 2u64;
+    uint64:offset = 0u64;
+    uint64:sym = 0u64;
+    uint64:kind = 0u64;
+    uint64:addend = 0u64;
+    for (int64:i in 0i64...n) {
+        uint8:byte = raw next_byte(s.raw_bytes, @from);
+        offset = offset +% (((byte & 127u8) => uint64) >> flag_bits);
+        if ((byte & 128u8) != 0u8) { offset = offset +% ((raw next_number(s.raw_bytes, @from, false)) << (7u64 - flag_bits)); }
+        if ((byte & 1u8) != 0u8) { sym = sym +% (raw next_number(s.raw_bytes, @from, true)); }
+        if ((byte & 2u8) != 0u8) { kind = kind +% (raw next_number(s.raw_bytes, @from, true)); }
+        if (has_addends && (byte & 4u8) != 0u8) { addend = addend +% (raw next_number(s.raw_bytes, @from, true)); }
+        if (from.damaged) { break; }
+        int64:at = to + (i * 24i64);
+        drop store_u64(s.raw_bytes, at, offset << (front & 3u64));
+        drop store_u64(s.raw_bytes, at + 8i64, (sym << 32u64) | (kind & 0FFFFFFFFhexu64));
+        drop store_u64(s.raw_bytes, at + 16i64, addend);
+    }
+    if (from.damaged || from.at != from.stop) { pass raw refuse_relocs(s, file, name, "damaged SHT_CREL section"); }
+    s.input_secs[index].sh_type = SHT_RELA;
+    s.input_secs[index].sh_offset = (to - data_off) =>! uint64;
+    s.input_secs[index].sh_size = count * 24u64;
+    s.input_secs[index].sh_entsize = 24u64;
+    pass true;
+};

@@ -93,7 +93,7 @@ class Object:
         self.sections = file.shdrs
         self.symbols = file.read_symtab(elf.SHT_SYMTAB)
         self.contents = {}
-        self.tables = [sh for sh in file.shdrs if sh["sh_type"] == elf.SHT_RELA]
+        self.tables = [sh for sh in file.shdrs if sh["sh_type"] in elf.RELOCATIONS]
         self.groups = {}  # section -> the name of its COMDAT group
         for sh in file.shdrs:
             if sh["sh_type"] == elf.SHT_GROUP:
@@ -176,6 +176,8 @@ class Output:
         self.places = collections.defaultdict(list)  # (file, section) -> [(address, size, output section)]
         self.copies = {}                             # (group, section, size) -> address, for what isn't loaded, or None
         self.parts = set()                           # files that others were joined from
+        self.folded = {}                             # (file, section) -> the same of an equal one that is there for it
+        self.moved = set()                           # names of what is defined in such sections
         self.own = []                                # what the linker made: (start, end)
         self.read_places(map_text)
 
@@ -208,6 +210,16 @@ class Output:
                     self.places[name, inside[:-1]].append((address, size, section))
                 elif section in self.sections and self.sections[section]["sh_flags"] & elf.SHF_ALLOC:
                     self.own.append((address, address + size))
+
+    def read_folded(self, text):
+        """What --print-icf-sections says."""
+        kept = None
+        for line in text.splitlines():
+            name, _, inside = line.partition(" section ")[2].rpartition(":(")
+            if line.startswith("selected section "):
+                kept = name, inside[:-1]
+            elif line.startswith("  removing identical section "):
+                self.folded[name, inside[:-1]] = kept
 
     def offset(self, address):
         """Where the file has what will be at an address, or None."""
@@ -344,7 +356,9 @@ class Follower:
         self.output, self.name, self.object, self.result = output, name, obj, result
         self.home = {}     # section -> (address, output section)
         self.unclear = set()
+        self.folded = set()
         self.place_sections()
+        self.place_folded()
 
     def place_sections(self):
         """Find the sections of this input in the map. Those of the same name stand there in their order."""
@@ -372,6 +386,29 @@ class Follower:
                 self.home[sh["idx"]] = address, section
                 if address % (sh["sh_addralign"] or 1) and not sh["sh_flags"] & elf.SHF_COMPRESSED:
                     self.wrong(name, 0, f"stands at {address:#x}, which isn't a multiple of {sh['sh_addralign']}")
+
+    def place_folded(self):
+        """Sections of this input that are in the output as the equal ones of others are where those are."""
+        for name, mine in self.object.by_name.items():
+            kept = self.output.folded.get((self.name, name))
+            if not kept:
+                continue
+            there = self.output.places[kept]
+            mine = [sh for sh in mine if sh["idx"] not in self.home and there and self.object.size_of(sh) == there[0][1]]
+            if len(there) != 1 or len(mine) != 1:
+                self.wrong(name, 0, f"was folded, but it isn't clear where: {len(mine)} sections, {len(there)} places")
+                continue
+            index, (address, _, section) = mine[0]["idx"], there[0]
+            self.home[index] = address, section
+            self.folded.add(index)
+            self.result.count["folded sections"] += 1
+            self.output.moved.update(sym["name"].split("@")[0] for sym in self.object.symbols if sym["bind"] and sym["shndx"] == index)
+            if address % (mine[0]["sh_addralign"] or 1):
+                self.wrong(name, 0, f"was folded and stands at {address:#x}, which isn't a multiple of {mine[0]['sh_addralign']}")
+
+    def is_folded(self, sym):
+        """Whether a symbol is defined in a section that another one stands for."""
+        return sym["shndx"] in self.folded if sym["bind"] == elf.STB_LOCAL else sym["name"].split("@")[0] in self.output.moved
 
     def add_parts(self, map_text):
         """This input was joined from others. Tell the output where their sections are. Returns the names."""
@@ -476,6 +513,8 @@ class Follower:
         if header["sh_flags"] & elf.SHF_COMPRESSED:
             after = unpacked(output.file, header)[base:base + len(before)]
         code = Code(self, target, before, after, base, loaded, at)
+        if target["idx"] in self.folded:
+            self.compare_rest(table, target, before, after)
         done = 0  # up to here a changed sequence has replaced the instructions
         for offset, index, kind, addend in elf.relas(self.object.file, table):
             if kind == elf.R_X86_64_NONE:
@@ -494,6 +533,17 @@ class Follower:
             if found:
                 name = sym["name"] or self.object.sections[min(sym["shndx"], len(self.object.sections) - 1)]["name"]
                 self.wrong(target["name"], offset, f"{NAMES.get(kind, kind)} {name}{addend:+#x} {found}")
+
+
+    def compare_rest(self, table, target, before, after):
+        """All of a folded section that isn't about a relocation has to be what the other one has there."""
+        near = set()  # an instruction can change up to 6 bytes before a field, and a sequence up to 18 bytes behind it
+        for offset, *_ in elf.relas(self.object.file, table):
+            near.update(range(offset - 6, offset + 18))
+        for i, (old, new) in enumerate(zip(before, after)):
+            if old != new and i not in near:
+                self.wrong(target["name"], i, f"was folded, and has {new:#x} there, not {old:#x}")
+                return
 
 
 class Code:
@@ -581,6 +631,8 @@ class Code:
         if kind != elf.R_X86_64_32S and not elf.FIELDS[kind][0].endswith("-P"):
             value &= mask
         right = {{".debug_loc": 1, ".debug_ranges": 1, ".debug_names": -1}.get(self.header["name"], 0) & mask}
+        if self.follower.is_folded(sym) and self.header["name"] != ".debug_line":  # it would have two functions
+            return None if value & mask in right else f"says that there's {value & mask:#x}, which is folded into another one"
         if value & mask in right and wanted[0] == "contents":
             if self.object.sections[wanted[1]]["sh_flags"] & elf.SHF_ALLOC:
                 return None  # with --gc-sections a string can be gone that only debug information refers to
@@ -875,20 +927,23 @@ def follow_frames(output, followers, result):
         return held[:2] if held else ("at", value)
 
     stubs = {sh["sh_addr"]: sh["sh_size"] for name, sh in output.sections.items() if name in (".plt", ".plt.got", ".plt.sec", ".iplt")}
-    left = collections.defaultdict(list)
+    left, all_there = collections.defaultdict(list), collections.defaultdict(list)
     for position, where, *record in read_frames(raw, there):
         code, _ = elf.decode_eh_ptr(raw, position + 8, dict(record[-1][6])["R"], start + position + 8)
         if stubs.get(code) != record[0]:  # otherwise it's one of the linker's own, about a section with its stubs
             left[where].append((position, record))
+            all_there[where].append(record)
     for follower in followers:
         obj = follower.object
         for table in obj.tables:
             target = obj.sections[table["sh_info"]]
             if target["name"] != ".eh_frame":
                 continue
-            wanted = {}
+            wanted, folded = {}, set()
             for offset, index, _, addend in elf.relas(obj.file, table):
                 to = follower.wanted(obj.symbols[index])
+                if follower.is_folded(obj.symbols[index]):
+                    folded.add(offset)
                 wanted[offset] = ("at", to[1] + addend) if to and to[0] == "at" else to
 
             def here(position, way):
@@ -908,6 +963,11 @@ def follow_frames(output, followers, result):
                 if where is None or where[0] != "at":
                     follower.wrong(".eh_frame", position, "has a function whose place isn't clear")
                     continue
+                if position + 8 in folded:  # the one of the other function does for both
+                    if record not in all_there[where]:
+                        follower.wrong(".eh_frame", position, f"what {where[1]:#x} was folded into has another record: "
+                                                              f"{all_there[where][:1]}, not {record}")
+                    continue
                 same = next((entry for entry in left[where] if entry[1] == record), None)
                 if same:
                     left[where].remove(same)
@@ -923,11 +983,13 @@ def follow_frames(output, followers, result):
                                                                                 "input has"))
 
 
-def check(data, map_text, joins=None):
+def check(data, map_text, joins=None, folded=""):
     """Follow all relocations of the inputs that a map names. Returns a Checked. `joins` has the maps of inputs that
-    were joined from others by -r, by name: then those are followed too, all the way."""
+    were joined from others by -r, by name: then those are followed too, all the way. `folded` is what
+    --print-icf-sections has said."""
     output, result = Output(data, map_text), Checked()
-    followers, names = [], list(dict.fromkeys(name for name, _ in output.places))
+    output.read_folded(folded)
+    followers, names = [], list(dict.fromkeys(name for name, _ in (*output.places, *output.folded)))
     for name in names:
         obj = open_input(name)
         if obj is None:

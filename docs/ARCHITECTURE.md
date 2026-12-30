@@ -35,6 +35,7 @@ command line                                              driver/cli
   │
   ├─ what stays?
   │    --gc-sections, equal strings and constants         resolve/gc_merge, str_merge
+  │    equal functions, for --icf                         resolve/fold, addr_uses
   │    the libraries that are needed                      resolve/exports
   │
   ├─ what does every relocation need?
@@ -42,6 +43,7 @@ command line                                              driver/cli
   │    then the dynamic tables                            layout/dyn_eh, gnu_hash, relr
   │                                                       (the sizes of all sections are known now)
   ├─ where does everything go?
+  │    what options want to have first                    layout/section_order, call_order
   │    the usual layout                                   layout/sec_group, segments
   │    or that of a linker script                         layout/script_match, _group, _layout
   │
@@ -169,7 +171,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## The source files
 
-About 26,000 lines, all in `src/`. Every file begins with a comment that says more.
+About 32,000 lines, all in `src/`. Every file begins with a comment that says more.
 
 ### Main program
 
@@ -206,6 +208,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/archive.npk` | archives, taking members, and what kind of file an input is |
 | `src/input/elf_reader.npk` | objects and shared libraries |
 | `src/input/elf_validate.npk` | the ELF header and the bounds of the section table |
+| `src/input/crel.npk` | relocations in compact form, unpacked |
 | `src/input/unpack.npk` | compressed sections |
 | `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/names_file.npk` | the names of another program, for `--just-symbols` |
@@ -214,13 +217,13 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
 | `src/input/linker_script.npk` | scripts among the inputs, such as glibc's `libc.so` |
-| `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, and where each `--defsym` stands |
+| `src/input/script_order.npk` | the order of the statements of all scripts; `INSERT`, `--section-ordering-file`, and where each `--defsym` stands |
 | `src/input/layout_script.npk` | scripts given with `-T` |
 | `src/input/script_inputs.npk` | the files that scripts name, and their places among the inputs |
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts and dynamic lists |
-| `src/input/name_list.npk` | the lists of `--retain-symbols-file` and `--remap-inputs-file` |
+| `src/input/name_list.npk` | the lists of `--retain-symbols-file`, `--remap-inputs-file`, `--symbol-ordering-file` and `--call-graph-ordering-file` |
 
 ### `resolve`: names, and what is kept
 
@@ -237,6 +240,8 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/gc_merge.npk` | `--gc-sections` |
 | `src/resolve/str_merge.npk` | equal strings and constants |
 | `src/resolve/str_tails.npk` | strings that others end with, for `-O2` |
+| `src/resolve/addr_uses.npk` | which functions and constants need an address of their own, for `--icf` |
+| `src/resolve/fold.npk` | equal functions and constants, for `--icf` |
 | `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
 | `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
 
@@ -256,6 +261,8 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | File | What it does |
 | --- | --- |
 | `src/layout/made_secs.npk` | the sections that the linker makes |
+| `src/layout/section_order.npk` | what stands first in an output section, if an option says so, and `--shuffle-sections` |
+| `src/layout/call_order.npk` | the order of functions by who calls whom |
 | `src/layout/sec_group.npk` | output sections and their order |
 | `src/layout/old_arrays.npk` | `.ctors` and `.dtors`, which become `.init_array` and `.fini_array` |
 | `src/layout/object_layout.npk` | output sections of an object that is made of others |

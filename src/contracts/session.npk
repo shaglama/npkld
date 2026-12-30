@@ -147,6 +147,30 @@ pub struct:PackRule = {
     Packing:how;
 };
 
+// --shuffle-sections=PATTERN=SEED
+#[derive(Copy)]
+pub struct:Shuffle = {
+    StrId:pattern;
+    uint64:seed;
+    bool:turned;         // the seed is -1: from the last to the first
+};
+
+// A line of --symbol-ordering-file.
+#[derive(Copy)]
+pub struct:OrderedName = {
+    StrId:name;
+    int64:line;
+};
+
+// A line of --call-graph-ordering-file: how often one function calls another.
+#[derive(Copy)]
+pub struct:NamedCall = {
+    StrId:caller;
+    StrId:callee;
+    uint64:weight;
+    int64:line;
+};
+
 // The address of an output section: --section-start=NAME=ADDRESS, -Ttext and the like.
 #[derive(Copy)]
 pub struct:SectionStart = {
@@ -210,6 +234,14 @@ pub enum:UndefCheck = {
 #[derive(Copy)]
 pub enum:Packing = { PackingNone; PackingZlib; PackingZstd; };
 
+// Which of several identical sections are there once.
+#[derive(Copy)]
+pub enum:Folding = {
+    FoldNone;
+    FoldSafe;            // those whose address nobody uses
+    FoldAll;             // functions, whoever uses their address
+};
+
 // Which local symbols go into .symtab.
 #[derive(Copy)]
 pub enum:LocalSyms = {
@@ -268,6 +300,18 @@ pub struct:Options = {
     Packing:packing;            // --compress-debug-sections
     List<PackRule>:pack_rules;  // --compress-sections. The last one that fits a name counts
     bool:share_ends;            // -O2: strings that another one ends with are part of that
+    Folding:fold;               // --icf
+    bool:fold_data;             // --ignore-data-address-equality
+    bool:print_folded;          // --print-icf-sections
+    List<StrId>:keep_unique;    // --keep-unique=<symbol>
+    bool:own_addresses;         // --ignore-function-address-equality
+    string:order_file;          // --symbol-ordering-file
+    string:call_file;           // --call-graph-ordering-file
+    bool:sort_calls;            // --call-graph-profile-sort, unless it's none
+    bool:warn_order;            // --[no-]warn-symbol-ordering, about both files
+    string:call_order_file;     // --print-symbol-order, "-" for standard output
+    string:section_order_file;  // --section-ordering-file
+    List<Shuffle>:shuffles;     // --shuffle-sections
     bool:gc_sections;           // --gc-sections
     bool:gc_keep_exported;      // --gc-keep-exported
     bool:print_gc;              // --print-gc-sections
@@ -392,6 +436,7 @@ pub struct:StrEntry = {
 pub struct:Script = {
     bool:given;
     bool:has_sections;         // it has SECTIONS, and so lays out the image
+    int64:ordered;             // how many of the first output sections are --section-ordering-file's
     bool:adds_sections;        // it has some that only add to a layout: INSERT, or a script among the inputs
     bool:built_in;             // the layout comes from input/default_script.npk
     // While a script is read: whether it has SECTIONS that no INSERT has moved so far, and
@@ -432,6 +477,7 @@ func:script_empty = Script() never fails {
         has_sections: false,
         adds_sections: false,
         built_in: false,
+        ordered: 0i64,
         open_sections: false,
         open_from: 0i64,
         from_inputs: 0i64,
@@ -508,6 +554,13 @@ pub struct:Session = {
     Region:fde_map;
     EhFde[]:eh_fdes;
     bool:eh_fallback_raw;
+    List<OrderedName>:ordered_names; // what --symbol-ordering-file says
+    List<NamedCall>:named_calls;     // and --call-graph-ordering-file
+    bool:has_profile;           // an object says how often its functions call each other
+    List<int64>:turns;          // indexes in input_secs, in the order after --shuffle-sections. Empty without that
+    List<int64>:places;         // by section: where it stands among those that go first in their
+                                // output section, counted from 1. 0 for all others. Empty if there are none
+    bool:has_folded;            // some symbols stand for places in other sections than their own (--icf)
     bool:eh_has_end;           // an input's .eh_frame ends with a record without a length
     // Archives, shared versions, version scripts, and -T linker scripts
     List<Archive>:archives;
@@ -648,6 +701,18 @@ pub func:options_default = Options() never fails {
         packing: Packing.PackingNone,
         pack_rules: raw list_init::<PackRule>(0i64),
         share_ends: false,
+        fold: Folding.FoldNone,
+        fold_data: false,
+        print_folded: false,
+        keep_unique: raw list_init::<StrId>(0i64),
+        own_addresses: false,
+        order_file: "",
+        call_file: "",
+        sort_calls: true,
+        warn_order: true,
+        call_order_file: "",
+        section_order_file: "",
+        shuffles: raw list_init::<Shuffle>(0i64),
         gc_sections: false,
         gc_keep_exported: false,
         print_gc: false,
@@ -838,6 +903,12 @@ pub func:session_init = Session() never fails {
         fde_map: raw region_reserve(room / 32i64),
         eh_fdes: raw no_table::<EhFde>(),
         eh_fallback_raw: false,
+        ordered_names: raw list_init::<OrderedName>(0i64),
+        named_calls: raw list_init::<NamedCall>(0i64),
+        has_profile: false,
+        turns: raw list_init::<int64>(0i64),
+        places: raw list_init::<int64>(0i64),
+        has_folded: false,
         eh_has_end: false,
         archives: raw list_init::<Archive>(8i64),
         archive_members: raw list_init::<ArchiveMember>(32i64),

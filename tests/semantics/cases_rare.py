@@ -736,12 +736,28 @@ def names_of_all_lengths_in_an_archive(t):
 def nothing_is_said_twice(t):
     """A link that has to begin anew, because a script puts something far away, doesn't repeat what it has said."""
     t.ar("libx.a", t.obj("f.s", ".globl f\nf: ret\n"))
-    a = t.obj("a.s", ".globl _start\n_start: mov far@GOTPCREL(%rip), %rax\n call f\n"
-                     ".section .far,\"aw\"\n.globl far\nfar: .quad 1\n")
-    t.file("s.ld", "SECTIONS { . = 0x10000; .text : { *(.text) } .got : { *(.got) } . = 0x200000000; .far : { *(.far) } }")
-    more = [] if t.linker == "bfd" else ["--why-extract=-", "--print-archive-stats=-"]
+    a = t.obj("a.s", ".globl _start, one, two\n_start: mov far@GOTPCREL(%rip), %rax\n call f\n"
+                     ".section .text.one,\"ax\"\none: nop\nret\n.section .text.two,\"ax\"\ntwo: nop\nret\n"
+                     ".section .far,\"aw\"\n.globl far\nfar: .quad _start\n")
+    t.file("s.ld", "SECTIONS { . = 0x10000; .text : { *(.text*) } .got : { *(.got) } . = 0x200000000; .far : { *(.far) } }")
+    t.file("calls.txt", "nobody one 1\n_start one 2\n")
+    more = [] if t.linker == "bfd" else ["--why-extract=-", "--print-archive-stats=-", "--icf=all", "--print-icf-sections",
+                                         "--print-gc-sections", "--gc-sections", "-u", "one", "-u", "two",
+                                         "--call-graph-ordering-file=calls.txt", "--print-symbol-order=-", "--call-graph-profile-sort=hfsort"]
+    if t.linker != "bfd":
+        more += ["--keep-unique=no_one"]
+    if t.linker != "lld":
+        more += ["-pie", "-z", "report-relative-reloc"]
     r = t.ld_try("-v", "-t", "-y", "far", "-T", "s.ld", "-o", "p", a, "libx.a", *more)
     expect(r.rc, 0, f"exit code of the link ({r.err})")
     lines = r.out.splitlines()
     expect(sorted(line for line in set(lines) if lines.count(line) > 1), [], "lines that come twice")
+    warnings = [line for line in r.err.splitlines() if "nobody" in line]
+    expect(len(warnings), int(t.linker != "bfd"), "warnings about a name that isn't there")
+    if t.npkld:
+        expect(r.err.count("no_one"), 1, "warnings about another one")
+    if t.linker != "bfd":
+        expect(sum("identical" in line for line in lines), 1, "functions that were left out for another one")
+    if t.linker != "lld":
+        expect((r.out + r.err).count("R_X86_64_RELATIVE"), 2, "words that depend on the address")
     expect(t.elf("p").sym("far")["value"], 0x200000000, "address of far")

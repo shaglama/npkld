@@ -18,7 +18,8 @@ Two of five are linked with compressed debug sections, one in each format, every
 with --emit-relocs, and a quarter with one of the options in RARE. Every tenth one is also joined with -r, by the same rules and in two of
 three cases with compression. The object that comes out must then link or fail as the input
 itself did. Another tenth is linked once more between --start-lib and --end-lib. And with
-another one, a damaged program gives its names to --just-symbols, by the same rules.
+another one, a damaged program gives its names to --just-symbols, by the same rules, and with
+one more, a damaged file says in which order the sections of an object stand.
 """
 
 import argparse
@@ -49,7 +50,10 @@ RARE = [["--gc-sections"], ["-z", "notext"], ["--why-extract=/dev/null"], ["-Map
         ["-z", "report-relative-reloc"], ["-z", "isa-level-report=all"], ["-z", "indirect-extern-access"], ["-pie"],
         ["--warn-section-align"], ["--noinhibit-exec"], ["-z", "pack-relative-relocs", "-pie"], ["-shared", "-u", "_start"], ["-s"], ["-S"],
         ["-x"], ["--trace"], ["-N"], ["-n"], ["--oformat=binary"], ["--warn-common"], ["--no-relax"], ["--hash-style=both"],
-        ["--export-dynamic"], ["--package-metadata={}"], ["--just-symbols=program"], ["--no-gc-sections"]]
+        ["--export-dynamic"], ["--package-metadata={}"], ["--just-symbols=program"], ["--no-gc-sections"], ["--icf=all"], ["--icf=safe"]]
+# These are for objects that have something twice, and say how often one function calls another.
+FOLDING = [["--icf=all"], ["--icf=safe"], ["--icf=all", "--ignore-data-address-equality", "--print-icf-sections"]]
+ORDERING = [[], ["--symbol-ordering-file=names.txt"], ["--shuffle-sections=*=5"], ["--call-graph-profile-sort=none"], ["--print-symbol-order=/dev/null"]]
 # With these, the output isn't what the audit is about.
 UNLIKE = ("nosectionheader", "-N", "-n", "--oformat=binary")
 
@@ -82,7 +86,25 @@ __asm__(".section .text.shared,\"axG\",@progbits,shared,comdat\n.weak shared\nsh
         ".globl versioned\nversioned: ret\n.symver versioned, versioned@@V1\n");
 """
 
-# And of what a linker script can say.
+# Functions and constants that are there twice, for --icf, with all that belongs to a function.
+TWINS_OBJECT = """
+int seen;
+void __gcc_personality_v0(void) { }
+static void undo(int *held) { seen -= *held; }
+__attribute__((noinline)) void step(int n) { seen += n; }
+#define TWICE(what) what(1) what(2)
+#define FIRST(i) const int fixed##i[] = {3, 1, 4, 1, 5}; int even##i(int); int odd##i(int);
+#define SECOND(i) __attribute__((noinline)) int twin##i(int n) { \\
+        __attribute__((cleanup(undo))) int held = n; step(n); return fixed##i[n & 3]; } \\
+    __attribute__((noinline)) int even##i(int n) { return n ? odd##i(n - 1) + 2 : 1; } \\
+    __attribute__((noinline)) int odd##i(int n) { return n ? even##i(n - 1) * 3 : 0; } \\
+    __attribute__((weak)) int chosen##i(void) { return 7; } static int (*own##i)(void) = chosen##i; \\
+    int asked##i(void) { return own##i() + sizeof "ab" + "abc"[seen & 1]; }
+TWICE(FIRST) TWICE(SECOND)
+__asm__(".cg_profile _start, twin1, 20\\n.cg_profile twin1, step, 300\\n.cg_profile even2, odd2, 7\\n.cg_profile _start, odd2, 9");
+void _start(void) { step(twin1(1) + twin2(2) + even1(3) + even2(4) + asked1() + asked2()); for (;;) __asm__("hlt"); }
+"""
+
 # Whatever is said about it names functions and lines, which npkld reads from its line table.
 LINES_OBJECT = """
 int absent(int);
@@ -97,6 +119,12 @@ int _start(int n)
   return absent(n + 1);
 }
 """
+# What options may read to find out what comes first.
+ORDERS = [b"# names\ntwin2\n  step\nabsent\n\nfixed1 # the first one\n",
+          b"_start twin1 20\ntwin1 step 300\nstep twin2 18446744073709551615\neven2 odd2 0x7 # and more\n",
+          b".text : { *(.text.step) twins.o(.text.odd? .text.even?) mark = . + 8; BYTE(1) }\n/* more */ .data : { KEEP(*(SORT(.data.*))) }\n"
+          b".rodata : { *(EXCLUDE_FILE(*crt*.o) .rodata.fixed*) }\n"]
+# And of what a linker script can say.
 RICH_SCRIPT = """
 ENTRY(_start) SEARCH_DIR(.) EXTERN(work)
 MEMORY { rom (rx) : ORIGIN = 0x10000, LENGTH = 64K  ram (rw!x) : ORIGIN = 0x200000, LENGTH = 1M }
@@ -250,6 +278,13 @@ _start:
 
     subprocess.run([CC, "-c", "-O1", "-fPIC", "-fcommon", "rich.c", "-o", "rich.o"], cwd=cdir, check=True)
     rich_obj = (cdir / "rich.o").read_bytes()
+    (cdir / "twins.c").write_text(TWINS_OBJECT)
+    subprocess.run([CC, "-c", "-g", "-O1", "-fPIC", "-ffunction-sections", "-fdata-sections", "-fexceptions", "-fstack-size-section",
+                    "-fdebug-compilation-dir=.", "twins.c", "-o", "twins.o"], cwd=cdir, check=True)
+    twins_obj = (cdir / "twins.o").read_bytes()
+    (cdir / "names.txt").write_bytes(ORDERS[0])
+    subprocess.run([CC, "-c", "-O1", "-fPIC", "-Wa,--crel,--allow-experimental-crel", "rich.c", "-o", "crel.o"], cwd=cdir, check=True)
+    crel_obj = (cdir / "crel.o").read_bytes()
     scripts = [RICH_SCRIPT.encode(), RICH_SCRIPT.encode() + b"INPUT(rich.o)\n"]
 
     # A program, and an object that uses names of it.
@@ -258,7 +293,7 @@ _start:
                                  '.section .note.GNU-stack,"",@progbits\n')
     subprocess.run([CC, "-c", "user.s", "-o", "user.o"], cwd=cdir, check=True)
 
-    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, *scripts, ok_arc, thin_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
+    seeds = [ok_obj, *packed_objs, *lines_objs, rich_obj, twins_obj, crel_obj, *scripts, ok_arc, thin_arc, ok_so, b"INPUT ( nonexist.o )\n", b"GROUP ( AS_NEEDED ( bad ) )\n"]
     return directed, seeds, (cdir / "program").read_bytes()
 
 
@@ -308,6 +343,8 @@ def damaged(seeds: list, number: int) -> tuple:
     options += ([[], [], [], *PACKED])[number % 5]
     if rng.random() < 0.25:
         options += rng.choice(RARE)
+    if b"twin2" in base:
+        options += FOLDING[number % 3] + ORDERING[number % 5]
     if number % 3 == 1 and not any(option in ("nosectionheader", "--oformat=binary") for option in options):
         options += ["--emit-relocs"]
     return bytes(base), options
@@ -337,10 +374,12 @@ def fields_overlap(data: bytes) -> bool:
         return False
     elf = elf_audit.ElfFile(data, "")
     for sh in elf.shdrs:
-        if sh["sh_type"] != elf_audit.SHT_RELA:
+        if sh["sh_type"] not in elf_audit.RELOCATIONS:
             continue
         ranges = []
-        for place, _, r_type, _ in elf_audit.relas(elf, dict(sh, sh_size=sh["sh_size"] // 24 * 24)):
+        if sh["sh_type"] == elf_audit.SHT_RELA:
+            sh = dict(sh, sh_size=sh["sh_size"] // 24 * 24)
+        for place, _, r_type, _ in elf_audit.relas(elf, sh):
             wide = r_type in (elf_audit.R_X86_64_TLSGD, elf_audit.R_X86_64_TLSLD)
             width = elf_audit.FIELDS.get(r_type, ("", 0))[1]
             ranges.append((place - 4 * wide, place + (8 if wide else width)))
@@ -405,6 +444,18 @@ def verdict_on_names(corpus: str, data: bytes, options: list, in_path: pathlib.P
     return why and f"--just-symbols: {why}"
 
 
+def verdict_on_order(corpus: str, number: int, in_path: pathlib.Path, out_path: pathlib.Path) -> str:
+    """What is wrong with how npkld takes a damaged file about the order of sections."""
+    option = ("--symbol-ordering-file", "--call-graph-ordering-file", "--section-ordering-file")[number // 10 % 3]
+    data, options = damaged(ORDERS, number)
+    in_path.write_bytes(data)
+    r = npkld(corpus, *options, "-w", "-o", out_path, f"{option}={in_path}", "twins.o")
+    if r.returncode == 2 and b"NPKLD-CLI-" in r.stderr:  # a line that says nothing, or a file that isn't there
+        return ""
+    why = verdict(r, b"\x7fELF\x02\x01\x01", options, out_path)
+    return why and f"{option}: {why}"
+
+
 def run_worker(args_tuple):
     first, count, seeds, program, work_base, corpus = args_tuple
     limit = 256 << 20
@@ -431,6 +482,9 @@ def run_worker(args_tuple):
                 data, options = damaged([program], number)
                 in_path.write_bytes(data)
                 why = verdict_on_names(corpus, data, options, in_path, out_path)
+            if not why and number % 10 == 7:
+                why = verdict_on_order(corpus, number, in_path, out_path)
+                data = in_path.read_bytes() if why else data
             linked += r.returncode == 0
         except subprocess.TimeoutExpired:
             why = "TIMEOUT"

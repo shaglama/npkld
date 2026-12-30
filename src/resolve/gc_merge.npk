@@ -29,7 +29,7 @@ fixed int64:NONE = -1i64;
 
 // What stays along with a section, as chains through lists of indexes that end
 // with NONE.
-struct:Graph = {
+pub struct:Graph = {
     List<int64>:queue;       // live sections, in the order they were found
     List<int64>:fde_first;   // by section: the FDEs that describe its code
     List<int64>:fde_next;    // by FDE
@@ -53,7 +53,7 @@ func:described_by = SecId(Session->:s, int64:fde) never fails {
     pass s.eh_fdes[fde].target_sec;
 };
 
-func:build_graph = Graph(Session->:s) never fails {
+pub func:build_graph = Graph(Session->:s) never fails {
     int64:n = s.input_secs.len;
     Graph:g = Graph{
         queue: raw list_init::<int64>(n + 1i64),

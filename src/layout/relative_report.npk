@@ -45,7 +45,6 @@ func:pointee = string(Session->:s, DynReloc->:dr, int64:ri) never fails {
 // Write a line for each word to standard output, in the order of their addresses and in the form
 // that GNU ld has for them. The words in `img` have their addresses.
 pub func:report_relative = NIL(Session->:s, uint8[]:img) never fails {
-    if (s.again) { pass NIL; }
     List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.len + 1i64);
     List<int64>:found = raw list_init::<int64>(s.dyn_relocs.len + 1i64);
     SecId:last = NO_SEC;

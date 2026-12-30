@@ -43,6 +43,8 @@ use "./resolve/undefined.npk".*;
 use "./resolve/cli_syms.npk".*;
 use "./resolve/script_syms.npk".*;
 use "./resolve/gc_merge.npk".*;
+use "./resolve/fold.npk".*;
+use "./layout/section_order.npk".*;
 use "./target/x86_64_scan.npk".*;
 use "./layout/made_secs.npk".*;
 use "./layout/old_arrays.npk".*;
@@ -106,8 +108,17 @@ func:needs_default_script = bool(Session->:s) never fails {
     pass s.opts.scripts.count == 0i64 || (s.script.inserts.count > 0i64 && !s.script.has_sections);
 };
 
+// Read what --section-ordering-file adds to them.
+func:read_ordering_script = bool(Session->:s) never fails {
+    if (s.opts.section_order_file.len == 0i64) { pass true; }
+    string:path = raw str_copy(s.opts.section_order_file);
+    string:text = "";
+    pass (raw read_option_file(s, path, @text)) && (raw parse_ordering_script(s, path, text));
+};
+
 // Read all of them. They count as one.
 func:read_layout_scripts = bool(Session->:s) never fails {
+    if (!(raw read_ordering_script(s))) { pass false; }
     List<int64>:starts = raw list_init::<int64>(4i64);
     for (int64:i in 0i64...s.opts.scripts.count) {
         drop list_push(@starts, s.script.stmts.count);
@@ -194,6 +205,16 @@ func:read_option_files = bool(Session->:s) never fails {
         string:text = "";
         if (!(raw read_option_file(s, raw str_copy(s.opts.kept_file), @text))) { pass false; }
         drop read_kept_names(s, text);
+    }
+    if (s.opts.order_file.len > 0i64) {
+        string:text = "";
+        if (!(raw read_option_file(s, raw str_copy(s.opts.order_file), @text))) { pass false; }
+        drop read_ordered_names(s, text);
+    }
+    if (s.opts.call_file.len > 0i64) {
+        string:path = raw str_copy(s.opts.call_file);
+        string:text = "";
+        if (!(raw read_option_file(s, path, @text)) || !(raw read_named_calls(s, path, text))) { pass false; }
     }
     pass true;
 };
@@ -296,6 +317,7 @@ func:load_inputs = bool(Session->:s) never fails {
 
 // Give every section its place, by the script if it says how.
 func:lay_out = bool(Session->:s) never fails {
+    if (!(raw order_sections(s))) { pass false; }
     if (s.script.has_sections) { pass raw layout_with_script(s); }
     if (!(raw layout_elf_image(s))) { pass false; }
     if (s.script.given && !(raw evaluate_script(s))) { pass false; }
@@ -345,6 +367,7 @@ func:link = bool(Session->:s) never fails {
     drop combine_property_notes(s);
     drop run_gc_and_merge(s);
     if (relocatable) { pass raw join_objects(s); }
+    drop fold_sections(s);
     drop finalize_as_needed(s);
     drop check_shared_libraries(s);
     drop add_made_sections(s);
@@ -386,8 +409,10 @@ func:run = bool(cstring[]:argv, bool:first, int32->:code) never fails {
         s.opts.trace = false; // this has been said already
         drop list_truncate(@s.opts.trace_syms, 0i64);
         s.opts.print_gc = false;
+        s.opts.print_folded = false;
         s.opts.why_file = "";
         s.opts.stats_file = "";
+        s.opts.call_order_file = "";
     }
     if (ok) { ok = raw begin_reproduction(@s); }
     if (ok) { ok = raw link(@s); }

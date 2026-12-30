@@ -1,0 +1,247 @@
+// Which sections hold something whose address the program uses, for --icf (plan doc 03
+// section 3.1). A section that is folded into an equal one has the address of that, and C and
+// C++ promise that two functions, and two objects, don't have the same.
+//
+// Clang's objects list the symbols whose address counts, in .llvm_addrsig. What other compilers
+// make tells by itself, at least for functions: a call doesn't use an address, and everything
+// else does. An object with a name is one whose address counts.
+
+mod:addr_uses;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+use "../input/reloc_view.npk".*;
+use "../input/eh_split.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+
+struct:Uses = {
+    List<bool>:used;       // by section: the address of something in it is used
+    List<bool>:divided;    // by section: more than its start has a name
+    List<SortItem>:tables; // the virtual tables of C++, as place_key makes it, and their ends
+};
+
+func:place_key = uint64(int64:si, uint64:off) pure never fails {
+    pass ((si =>! uint64) << 32u64) | off;
+};
+
+// Whether the address of what is in a section counts at all.
+func:counts = bool(Session->:s, InputSec->:sec) never fails {
+    if ((sec.sh_flags & SHF_EXECINSTR) != 0u64) { pass s.opts.fold == Folding.FoldSafe; }
+    pass !s.opts.fold_data;
+};
+
+func:use_section = NIL(Session->:s, Uses->:u, SecId:id) never fails {
+    if (id.i > 0i64 && (raw counts(s, @s.input_secs[id.i - 1i64]))) { u.used[id.i - 1i64] = true; }
+    pass NIL;
+};
+
+// The section that input symbol number `k` is in, wherever that is defined.
+pub func:home_of_symbol = SecId(Session->:s, int64:k) never fails {
+    SymId:global = s.input_syms[k].global_sym;
+    if (global.i <= 0i64) { pass s.input_syms[k].sec; }
+    pass is (s.symbols[global.i - 1i64].def == DefKind.SharedDef) : NO_SEC : s.symbols[global.i - 1i64].def_sec;
+};
+
+// --- objects that say it -----------------------------------------------------
+
+// The section that lists symbols by their numbers, or NO_SEC. A tool that doesn't know it and
+// has changed the symbol table leaves it without one.
+func:list_of = SecId(Session->:s, InputFile->:f) never fails {
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        if (s.input_secs[i].sh_type != SHT_LLVM_ADDRSIG) { continue; }
+        int64:table = s.input_secs[i].sh_link => int64;
+        if (table >= f.sec_count || s.input_secs[f.first_sec + table].sh_type != SHT_SYMTAB) { pass NO_SEC; }
+        pass s.input_secs[i].id;
+    }
+    pass NO_SEC;
+};
+
+// Take the symbols of the list. False if it's damaged.
+func:read_list = bool(Session->:s, Uses->:u, InputFile:f, SecId:id) never fails {
+    int64:pos = f.data_off + (s.input_secs[id.i - 1i64].sh_offset =>! int64);
+    int64:stop = pos + (s.input_secs[id.i - 1i64].sh_size =>! int64);
+    uint64:number = 0u64;
+    uint64:shift = 0u64;
+    while (pos < stop) decreases stop - pos { // ULEB128: 7 bits in each byte, the lowest first
+        uint8:b = s.raw_bytes[pos];
+        pos = pos + 1i64;
+        if (shift > 28u64) { pass false; }
+        number = number | (((b & 07Fhexu8) => uint64) << shift);
+        shift = shift + 7u64;
+        if ((b & 080hexu8) != 0u8) { continue; }
+        if ((number =>! int64) >= f.sym_count) { pass false; }
+        drop use_section(s, u, raw home_of_symbol(s, f.first_sym + (number =>! int64)));
+        number = 0u64;
+        shift = 0u64;
+    }
+    pass shift == 0u64;
+};
+
+// --- objects that don't ------------------------------------------------------
+
+// Every object with a name counts, also one that another file defines.
+func:use_named_data = NIL(Session->:s, Uses->:u, InputFile:f) never fails {
+    for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+        if (s.input_syms[k].typ == STT_SECTION || s.input_syms[k].name.i <= 0i64) { continue; }
+        SecId:home = raw home_of_symbol(s, k);
+        if (home.i <= 0i64 || (s.input_secs[home.i - 1i64].sh_flags & SHF_EXECINSTR) != 0u64) { continue; }
+        drop use_section(s, u, home);
+    }
+    pass NIL;
+};
+
+// Virtual functions are called with the help of a table. What their addresses are doesn't
+// matter to anybody: C++ doesn't say what comes out if pointers to them are compared.
+func:is_in_table = bool(Uses->:u, int64:si, uint64:off) never fails {
+    uint64:key = raw place_key(si, off);
+    int64:lo = 0i64;
+    int64:hi = u.tables.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + ((hi - lo) / 2i64);
+        if (u.tables[mid].key <= key) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    if (lo == 0i64) { pass false; }
+    pass (u.tables[lo - 1i64].key >> 32u64) == (key >> 32u64) && (off =>! int64) < u.tables[lo - 1i64].val;
+};
+
+// Whether the instruction that ends with the field at `pos` calls something or jumps there: by
+// a distance, or by an address in the GOT.
+func:is_call = bool(Session->:s, int64:pos, uint64:before) never fails {
+    if (before < 1u64) { pass false; }
+    uint8:last = s.raw_bytes[pos - 1i64];
+    if (last == 0E8hexu8 || last == 0E9hexu8) { pass true; }
+    if (before < 2u64) { pass false; }
+    uint8:first = s.raw_bytes[pos - 2i64];
+    if (first == 0Fhexu8) { pass (last & 0F0hexu8) == 080hexu8; }
+    pass first == 0FFhexu8 && (last == 015hexu8 || last == 025hexu8);
+};
+
+// Whether relocation `ri` of a section wants the address of a function, if it leads to code at
+// offset `at`. `divided` says that there may be more functions than the one at offset 0.
+func:wants_address = bool(Session->:s, Uses->:u, InputSec->:sec, InputReloc:rel, uint64:at, bool:divided) never fails {
+    uint32:rt = raw reloc_base(rel.r_type);
+    if (rt == R_X86_64_NONE || rt == R_X86_64_PLT32 || rt == R_X86_64_PLTOFF64) { pass false; }
+    if (rt == R_X86_64_SIZE32 || rt == R_X86_64_SIZE64) { pass false; }
+    bool:in_code = (sec.sh_flags & SHF_EXECINSTR) != 0u64;
+    bool:from_place = raw reloc_is_pcrel(rt);
+    if (in_code && from_place) {
+        int64:pos = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64) + (rel.r_offset =>! int64);
+        if (rel.r_offset <= sec.sh_size && (raw is_call(s, pos, rel.r_offset))) { pass false; }
+    }
+    if (divided || (raw reloc_is_got_slot(rt))) { pass true; }
+    if (!from_place) { pass at == 0u64 && !(raw is_in_table(u, sec.id.i - 1i64, rel.r_offset)); }
+    // The addend also makes up for the bytes between the field and the end of the instruction.
+    // In a table of distances from its start, that's what comes before the field.
+    uint64:back = is (in_code) : 0u64 : rel.r_offset;
+    pass (at =>! int64) <= (back =>! int64);
+};
+
+// Look at everything that a loaded section refers to.
+func:use_targets = NIL(Session->:s, Uses->:u, int64:si, int64:first_sym) never fails {
+    InputSec:sec = s.input_secs[si];
+    for (int64:ri in 0i64...sec.reloc_count) {
+        InputReloc:rel = raw reloc_get(s, @sec, ri);
+        SecId:home = raw home_of_symbol(s, first_sym + rel.sym_index);
+        if (home.i <= 0i64 || u.used[home.i - 1i64]) { continue; }
+        if ((s.input_secs[home.i - 1i64].sh_flags & SHF_EXECINSTR) == 0u64) { continue; }
+        SymId:global = s.input_syms[first_sym + rel.sym_index].global_sym;
+        uint64:value = is (global.i > 0i64) : s.symbols[global.i - 1i64].def_value : s.input_syms[first_sym + rel.sym_index].value;
+        uint64:at = value +% (rel.r_addend =>! uint64);
+        if (raw wants_address(s, u, @sec, rel, at, u.divided[home.i - 1i64])) { u.used[home.i - 1i64] = true; }
+    }
+    pass NIL;
+};
+
+// Whether code computes the address of its own start, which needs no relocation: lea with a
+// distance from the next instruction. If other places in it have names too, all of these count.
+func:knows_itself = bool(Session->:s, InputSec->:sec, int64:start, bool:divided) never fails {
+    int64:size = sec.sh_size =>! int64;
+    for (int64:i in 2i64...(size - 3i64)) {
+        if (s.raw_bytes[start + i - 2i64] != 08Dhexu8 || (s.raw_bytes[start + i - 1i64] & 0C7hexu8) != 05hexu8) { continue; }
+        uint32:distance = raw load_u32(s.raw_bytes, start + i);
+        int64:to = i + 4i64 + ((distance =>! int32) => int64);
+        if (to == 0i64 || (divided && distance != 0u32 && to > 0i64 && to < size)) { pass true; }
+    }
+    pass false;
+};
+
+func:use_functions = NIL(Session->:s, Uses->:u, InputFile:f) never fails {
+    for (int64:si in f.first_sec...(f.first_sec + f.sec_count)) {
+        InputSec:sec = s.input_secs[si];
+        if (sec.discarded || !sec.live || (sec.sh_flags & SHF_ALLOC) == 0u64 || sec.sh_type == SHT_NOBITS) { continue; }
+        if (raw is_eh_frame(s, @sec)) { continue; } // it only describes them
+        drop use_targets(s, u, si, f.first_sym);
+        if ((sec.sh_flags & SHF_EXECINSTR) == 0u64 || u.used[si]) { continue; }
+        if (raw knows_itself(s, @sec, f.data_off + (sec.sh_offset =>! int64), u.divided[si])) { u.used[si] = true; }
+    }
+    pass NIL;
+};
+
+// --- all of them -------------------------------------------------------------
+
+func:note_names = NIL(Session->:s, Uses->:u, InputFile:f) never fails {
+    for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
+        InputSym->:isym = @s.input_syms[k];
+        if (isym.sec.i <= 0i64 || isym.typ == STT_SECTION) { continue; }
+        if (isym.value != 0u64) { u.divided[isym.sec.i - 1i64] = true; }
+        bool:is_table = raw str_starts_lit(s, isym.name, "_ZTV") || raw str_starts_lit(s, isym.name, "_ZTC");
+        if (!is_table || isym.value > 0FFFFFFFFhexu64 || isym.size > IMAGE_MAX) { continue; }
+        drop list_push(@u.tables, SortItem{ key: raw place_key(isym.sec.i - 1i64, isym.value), val: (isym.value + isym.size) =>! int64 });
+    }
+    pass NIL;
+};
+
+// What --keep-unique names.
+func:use_kept_names = NIL(Session->:s, Uses->:u) never fails {
+    for (int64:i in 0i64...s.opts.keep_unique.count) {
+        SymId:sid = raw sym_find(s, s.opts.keep_unique[i]);
+        SecId:home = NO_SEC;
+        if (sid.i > 0i64 && s.symbols[sid.i - 1i64].def != DefKind.SharedDef) { home = s.symbols[sid.i - 1i64].def_sec; }
+        if (home.i > 0i64) { u.used[home.i - 1i64] = true; }
+        else {
+            discard(raw diag_simple(s, SYM_NOT_THERE, string_concat("--keep-unique=", raw str_text(s, s.opts.keep_unique[i]))));
+        }
+    }
+    pass NIL;
+};
+
+// For every section, whether it needs an address of its own.
+pub func:used_addresses = List<bool>(Session->:s) never fails {
+    int64:n = s.input_secs.len;
+    Uses:u = Uses{ used: raw list_init::<bool>(n + 1i64), divided: raw list_init::<bool>(n + 1i64),
+                   tables: raw list_init::<SortItem>(16i64) };
+    for (int64:i in 0i64...n) {
+        drop list_push(@u.used, false);
+        drop list_push(@u.divided, false);
+    }
+    for (int64:i in 0i64...s.files.count) {
+        if (s.files[i].kind == InputFileKind.ObjFile) { drop note_names(s, @u, s.files[i]); }
+    }
+    drop sort_items(@u.tables);
+    for (int64:i in 0i64...s.files.count) {
+        InputFile:f = s.files[i];
+        if (f.kind != InputFileKind.ObjFile) { continue; }
+        SecId:list = raw list_of(s, @f);
+        if (list.i > 0i64 && (raw read_list(s, @u, f, list))) { continue; }
+        drop use_named_data(s, @u, f);
+        if (s.opts.fold == Folding.FoldSafe) { drop use_functions(s, @u, f); }
+    }
+    // What another module may use, and what a script has seen.
+    for (int64:i in 0i64...s.symbols.len) {
+        if (s.symbols[i].is_exported && s.symbols[i].def != DefKind.SharedDef) { drop use_section(s, @u, s.symbols[i].def_sec); }
+    }
+    for (int64:i in 0i64...s.script.syms.count) {
+        if (s.script.syms[i].has_input && s.script.syms[i].input_sec.i > 0i64) { u.used[s.script.syms[i].input_sec.i - 1i64] = true; }
+    }
+    drop use_kept_names(s, @u);
+    pass move(u.used);
+};

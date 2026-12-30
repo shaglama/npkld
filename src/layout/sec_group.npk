@@ -107,7 +107,8 @@ pub func:home_of_commons = StrId(Session->:s, uint64:sh_flags) never fails {
     pass raw intern_str(s, is (raw is_large_data(sh_flags)) : ".lbss" : ".bss");
 };
 
-func:standard_name = StrId(Session->:s, InputSec->:sec) never fails {
+// The output section for a section that no script has a place for.
+pub func:standard_name = StrId(Session->:s, InputSec->:sec) never fails {
     if (raw is_common(sec)) { pass raw home_of_commons(s, sec.sh_flags); }
     string:family = raw family_of(raw str_text(s, sec.name));
     if (family.len == 0i64) { pass sec.name; }
@@ -162,6 +163,31 @@ pub func:array_priority = uint64(string:name) pure never fails {
         i = i + 1i64;
     }
     pass n;
+};
+
+// A number for the output section that will have a section.
+pub func:output_key = int64(Session->:s, int64:si) never fails {
+    if (!s.script.has_sections) { pass (raw standard_name(s, @s.input_secs[si])).i; }
+    int64:home = s.script.homes[si];
+    pass is (home < 0i64) : s.input_secs[si].name.i : (0i64 - 1i64 - s.script.pats[home].out);
+};
+
+// Whether a section is a piece of one function, or of a table whose first and last pieces come
+// from the compiler's own objects. These always stand in the order of the inputs.
+pub func:is_piece_of_one = bool(Session->:s, InputSec->:sec) never fails {
+    string:name = raw str_text(s, sec.name);
+    if (raw one_of(".init .fini .jcr .tm_clone_table", name)) { pass true; }
+    pass (raw in_family(name, ".ctors")) || (raw in_family(name, ".dtors"));
+};
+
+// Whether an option may give a section another place in its output section. Constructors run in
+// the order in which they stand, and what describes other sections stands like those.
+pub func:is_movable = bool(Session->:s, InputSec->:sec) never fails {
+    if (sec.discarded || !sec.live || sec.file.i <= 0i64 || (sec.sh_flags & SHF_ALLOC) == 0u64) { pass false; }
+    if (sec.body == SecBody.Pieces || sec.body == SecBody.Records || (sec.sh_flags & SHF_LINK_ORDER) != 0u64) { pass false; }
+    string:name = raw str_text(s, sec.name);
+    if ((raw in_family(name, ".init_array")) || (raw in_family(name, ".fini_array")) || (raw in_family(name, ".preinit_array"))) { pass false; }
+    pass !(raw is_piece_of_one(s, sec));
 };
 
 // --- what goes out -----------------------------------------------------------
@@ -483,13 +509,20 @@ func:order_out_secs = NIL(Session->:s) never fails {
 
 // What the members of an output section are sorted by.
 #[derive(Copy)]
-enum:MemberKey = { ByPriority; ByAlignment; ByCodeGroup; };
+enum:MemberKey = { ByPriority; ByAlignment; ByCodeGroup; ByPlace; };
+
+// What an option has said about section `si` (layout/section_order.npk). All others stand behind.
+pub func:place_key = uint64(Session->:s, int64:si) never fails {
+    if (si >= s.places.count || s.places[si] == 0i64) { pass ~0u64; }
+    pass s.places[si] =>! uint64;
+};
 
 func:member_key = uint64(Session->:s, InputSec->:sec, MemberKey:by) never fails {
     pick (by) {
         (MemberKey.ByPriority)  { pass raw array_priority(raw str_text(s, sec.name)); },
         (MemberKey.ByAlignment) { pass ~sec.sh_addralign; }, // the greatest first
-        (MemberKey.ByCodeGroup) { pass raw code_group(raw str_text(s, sec.name)); }
+        (MemberKey.ByCodeGroup) { pass raw code_group(raw str_text(s, sec.name)); },
+        (MemberKey.ByPlace)     { pass raw place_key(s, sec.id.i - 1i64); }
     }
 };
 
@@ -548,6 +581,25 @@ func:sort_as_asked = NIL(Session->:s) never fails {
         if (raw str_eq(name, ".init_array") || raw str_eq(name, ".fini_array") || raw str_eq(name, ".preinit_array")) { continue; }
         if (s.opts.sort_sections == ScrSort.SortAlignment) { drop sort_members(s, s.out_secs[i].id, MemberKey.ByAlignment); }
         else { drop sort_by_name(s, s.out_secs[i].first_member, s.out_secs[i].member_count); }
+    }
+    pass NIL;
+};
+
+// Section number `k` in the order of the inputs, or in the one that --shuffle-sections has made of it.
+pub func:turn = int64(Session->:s, int64:k) never fails {
+    pass is (k < s.turns.count) : s.turns[k] : k;
+};
+
+// Put first what an option wants to have first.
+func:sort_by_place = NIL(Session->:s) never fails {
+    if (s.places.count == 0i64) { pass NIL; }
+    for (int64:oi in 0i64...s.out_secs.count) {
+        bool:asked = false;
+        int64:first = s.out_secs[oi].first_member;
+        for (int64:i in first...(first + s.out_secs[oi].member_count)) {
+            if ((raw place_key(s, s.members[i])) != ~0u64) { asked = true; break; }
+        }
+        if (asked) { drop sort_members(s, s.out_secs[oi].id, MemberKey.ByPlace); }
     }
     pass NIL;
 };
@@ -611,7 +663,8 @@ func:list_members = NIL(Session->:s) never fails {
     drop list_clear(@s.members);
     drop list_reserve(@s.members, n);
     for (int64:i in 0i64...n) { drop list_push(@s.members, 0i64); }
-    for (int64:i in 0i64...s.input_secs.len) {
+    for (int64:k in 0i64...s.input_secs.len) {
+        int64:i = raw turn(s, k);
         InputSec->:sec = @s.input_secs[i];
         if (sec.out_sec.i <= 0i64 || sec.body == SecBody.Pieces) { continue; }
         OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
@@ -620,6 +673,7 @@ func:list_members = NIL(Session->:s) never fails {
     }
     drop sort_as_asked(s);
     drop sort_code(s);
+    drop sort_by_place(s);
     drop sort_members(s, raw find_out_sec(s, ".init_array"), MemberKey.ByPriority);
     drop sort_members(s, raw find_out_sec(s, ".fini_array"), MemberKey.ByPriority);
     if (!s.has_linked) { pass NIL; }

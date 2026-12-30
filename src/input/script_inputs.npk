@@ -105,6 +105,7 @@ func:list_files_of_patterns = NIL(Session->:s) never fails {
         if (!(raw names_a_file(s, p.file)) || known[p.file.text.i]) { continue; }
         known[p.file.text.i] = true;
         int64:script = s.script.items[p.item].script;
+        if (script < 0i64) { continue; } // --section-ordering-file isn't one of them
         StrId:file = s.script.items[p.item].file;
         string:found = "";
         if (!(raw find_script_file(s, raw str_text(s, file), raw str_text(s, p.file.text), false, @found))) { continue; }

@@ -9,6 +9,7 @@ What npkld follows, and the versions of the tools that it is built and tested wi
 | x86-64: relocation types, GOT and PLT, shortened GOT loads, IFUNC, unwind tables | *System V Application Binary Interface, AMD64 Architecture Processor Supplement* ([psABI](https://gitlab.com/x86-psABIs/x86-64-ABI)), version 1.0, chapters 3 to 5. The relocation types are those from 0 to 51, with the ones for APX. |
 | ELF: sections, symbols, groups, extended numbering, mergeable sections, program headers | *System V Application Binary Interface* (gABI), edition 4.1, with its later drafts |
 | Compressed sections | gABI, "Section Compression", with [`ELFCOMPRESS_ZSTD`](https://groups.google.com/g/generic-abi/c/satyPkuMisk). The data itself: RFC 1950 and 1951 (zlib), RFC 8878 (Zstandard) |
+| Compact relocations | [CREL](https://groups.google.com/g/generic-abi/c/ppkaxtLb0P0), as proposed for the gABI in 2024 and as Clang 20 writes it with `-Wa,--crel,--allow-experimental-crel` |
 | Packed relative relocations | [`SHT_RELR`](https://groups.google.com/g/generic-abi/c/bX460iggiKg), as accepted for the gABI: an even entry is an address, an odd one a bitmap |
 | Thread-local variables | Ulrich Drepper, *ELF Handling For Thread-Local Storage*, version 0.21, section 4.4 |
 | Descriptors for thread-local variables | Alexandre Oliva, [*Thread-Local Storage Descriptors for IA32 and AMD64/EM64T*](https://www.fsfla.org/~lxoliva/writeups/TLS/RFC-TLSDESC-x86.txt), version 0.9.6 |
@@ -17,6 +18,7 @@ What npkld follows, and the versions of the tools that it is built and tested wi
 | Debug information | *DWARF Debugging Information Format*, versions 2 to 5: the line tables, for messages, and what becomes of references to dropped code |
 | Package notes | [UAPI.8](https://uapi-group.org/specifications/specs/package_metadata_for_executable_files/), *Package Metadata for Executable Files*, version 1.0 |
 | Digests for the build ID | RFC 7693 (BLAKE2b), FIPS 180-4 (SHA-1, SHA-256), RFC 1321 (MD5) |
+| The order of functions by who calls whom | Guilherme Ottoni and Bertrand Maher, *Optimizing Function Placement for Large-Scale Data-Center Applications*, CGO 2017 |
 | Linker scripts and options | the manual of GNU ld 2.46, and what ld.lld 20.1.8 does. Where they differ, see [DIFFERENCES.md](DIFFERENCES.md). |
 
 ## Tools

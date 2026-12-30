@@ -1,5 +1,5 @@
-// Plain lists that options name: --retain-symbols-file and --remap-inputs-file (plan doc 03
-// section 4).
+// Plain lists that options name: --retain-symbols-file, --remap-inputs-file,
+// --symbol-ordering-file and --call-graph-ordering-file (plan doc 03 sections 1.1 and 4).
 
 mod:name_list;
 
@@ -8,6 +8,7 @@ use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/diag_json.npk".*;
+use "../io/text_buf.npk".*;
 
 func:is_blank = bool(uint8:c) pure never fails {
     pass c == 32u8 || (c >= 9u8 && c <= 13u8);
@@ -26,6 +27,84 @@ pub func:read_kept_names = NIL(Session->:s, string:text) never fails {
     for (int64:k in 0i64...s.strings.len) { drop list_push(@s.kept_names, false); }
     for (int64:k in 0i64...names.count) { s.kept_names[names[k].i] = true; }
     pass NIL;
+};
+
+// --- lines -------------------------------------------------------------------
+
+// What a line says, without the blanks around it and without its comment.
+struct:Line = {
+    int64:number;        // 0 before the first one
+    int64:first;
+    int64:stop;
+    int64:next;          // where the next line begins
+};
+
+func:new_line = Line() pure never fails {
+    pass Line{ number: 0i64, first: 0i64, stop: 0i64, next: 0i64 };
+};
+
+// Go on to the next line that isn't empty. `#` begins a comment. False if there is none.
+func:next_line = bool(string:text, Line->:l) never fails {
+    while (l.next < text.len) decreases text.len - l.next {
+        l.number = l.number + 1i64;
+        l.first = l.next;
+        int64:i = l.next;
+        l.stop = 0i64 - 1i64;
+        while (i < text.len && text.ptr[i] != 10u8) decreases text.len - i {
+            if (text.ptr[i] == 35u8 && l.stop < 0i64) { l.stop = i; }
+            i = i + 1i64;
+        }
+        if (l.stop < 0i64) { l.stop = i; }
+        l.next = i + 1i64;
+        while (l.first < l.stop && raw is_blank(text.ptr[l.first])) decreases l.stop - l.first { l.first = l.first + 1i64; }
+        while (l.first < l.stop && raw is_blank(text.ptr[l.stop - 1i64])) decreases l.stop - l.first { l.stop = l.stop - 1i64; }
+        if (l.first < l.stop) { pass true; }
+    }
+    pass false;
+};
+
+func:bad_line = bool(Session->:s, string:path, string:text, Line->:l, string:needs) never fails {
+    string:place = string_concat(path, string_concat(":", int_to_string(l.number)));
+    string:what = string_concat(place, needs);
+    discard(raw diag_simple(s, CLI_USAGE, string_concat(what, raw str_slice_safe(text, l.first, l.stop))));
+    pass false;
+};
+
+// --- the order of functions --------------------------------------------------
+
+// Read --symbol-ordering-file: a name in each line.
+pub func:read_ordered_names = NIL(Session->:s, string:text) never fails {
+    Line:l = raw new_line();
+    while (raw next_line(text, @l)) unbounded { // every round takes a line
+        StrId:name = raw intern_str(s, raw str_slice_safe(text, l.first, l.stop));
+        drop list_push(@s.ordered_names, OrderedName{ name: name, line: l.number });
+    }
+    pass NIL;
+};
+
+// The next word of a line, or "".
+func:next_field = string(string:text, Line->:l) never fails {
+    int64:from = l.first;
+    while (l.first < l.stop && !(raw is_blank(text.ptr[l.first]))) decreases l.stop - l.first { l.first = l.first + 1i64; }
+    int64:stop = l.first;
+    while (l.first < l.stop && raw is_blank(text.ptr[l.first])) decreases l.stop - l.first { l.first = l.first + 1i64; }
+    pass raw str_slice_safe(text, from, stop);
+};
+
+// Read --call-graph-ordering-file: two names and a number in each line. False after an error,
+// which has been recorded.
+pub func:read_named_calls = bool(Session->:s, string:path, string:text) never fails {
+    Line:l = raw new_line();
+    while (raw next_line(text, @l)) unbounded { // every round takes a line
+        Line:whole = l;
+        StrId:caller = raw intern_str(s, raw next_field(text, @l));
+        StrId:callee = raw intern_str(s, raw next_field(text, @l));
+        uint64:weight = 0u64;
+        bool:right = raw parse_number(raw next_field(text, @l), @weight);
+        if (!right || l.first < l.stop) { pass raw bad_line(s, path, text, @whole, " needs two symbols and a number: "); }
+        drop list_push(@s.named_calls, NamedCall{ caller: caller, callee: callee, weight: weight, line: l.number });
+    }
+    pass true;
 };
 
 // --- --remap-inputs-file -----------------------------------------------------
@@ -51,29 +130,11 @@ func:read_remap = bool(Session->:s, string:text, int64:at, int64:stop, List<Rema
     pass true;
 };
 
-// Add what the lines of a file say. `#` begins a comment. False after an error, which has been
-// recorded.
+// Add what the lines of a file say. False after an error, which has been recorded.
 pub func:read_remaps = bool(Session->:s, string:path, string:text, List<Remap>->:out) never fails {
-    int64:line = 1i64;
-    int64:i = 0i64;
-    while (i < text.len) decreases text.len - i {
-        int64:end_of_line = i;
-        int64:stop = 0i64 - 1i64; // where a comment begins
-        while (end_of_line < text.len && text.ptr[end_of_line] != 10u8) decreases text.len - end_of_line {
-            if (text.ptr[end_of_line] == 35u8 && stop < 0i64) { stop = end_of_line; }
-            end_of_line = end_of_line + 1i64;
-        }
-        if (stop < 0i64) { stop = end_of_line; }
-        while (i < stop && raw is_blank(text.ptr[i])) decreases stop - i { i = i + 1i64; }
-        while (i < stop && raw is_blank(text.ptr[stop - 1i64])) decreases stop - i { stop = stop - 1i64; }
-        if (i < stop && !(raw read_remap(s, text, i, stop, out))) {
-            string:place = string_concat(path, string_concat(":", int_to_string(line)));
-            string:what = string_concat(place, " needs a pattern and a file: ");
-            discard(raw diag_simple(s, CLI_USAGE, string_concat(what, raw str_slice_safe(text, i, stop))));
-            pass false;
-        }
-        i = end_of_line + 1i64;
-        line = line + 1i64;
+    Line:l = raw new_line();
+    while (raw next_line(text, @l)) unbounded { // every round takes a line
+        if (!(raw read_remap(s, text, l.first, l.stop, out))) { pass raw bad_line(s, path, text, @l, " needs a pattern and a file: "); }
     }
     pass true;
 };

@@ -8,7 +8,8 @@
 //
 // All of them are gone through twice: first to count them and to find out which symbols they
 // need, and again to write them, once these have their numbers. Those that refer to something
-// that was dropped are left out. With -r they leave a mark in the contents instead.
+// that was dropped are left out, and so are those of debug information about a function that is
+// folded into another. With -r they leave a mark in the contents instead.
 
 mod:kept_relocs;
 
@@ -170,6 +171,10 @@ func:take_reloc = bool(Session->:s, KeptRelocs->:o, InputSec->:sec, int64:ri, St
     if (s.opts.mode != LinkMode.Relocatable) {
         if (!(raw as_rewritten(s, sec, ri, @rel))) { pass true; }
     } else if (!o.writes && !(raw check_reloc(s, sec, ri, rel, part.stop))) { pass false; }
+    if ((sec.sh_flags & SHF_ALLOC) == 0u64) {
+        InputSym:isym = s.input_syms[s.files[sec.file.i - 1i64].first_sym + rel.sym_index];
+        if (raw hides_folded(s, sec, @isym)) { pass true; }
+    }
     Goal:g = raw goal_of(s, sec, rel);
     if (raw reloc_redirected(s, sec, ri)) { g.at = (raw other_morestack(s)).i - 1i64; }
     if (g.kind == Stand.Dropped) { pass raw drop_reloc(s, o, sec, ri, part); }

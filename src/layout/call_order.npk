@@ -1,0 +1,239 @@
+// The order of functions by how often they call each other (plan doc 03 section 1.1): a function
+// stands behind the one that calls it most, so that both are likely to be on one page, and what
+// is called often for its size comes first.
+//
+// The method is "C3", call-chain clustering, from G. Ottoni and B. Maher, "Optimizing Function
+// Placement for Large-Scale Data-Center Applications", CGO 2017.
+
+mod:call_order;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/addr_uses.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/out_file.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "../io/text_buf.npk".*;
+use "./sec_group.npk".*;
+
+fixed int64:NONE = -1i64;
+// The largest page there is for code. What's further apart isn't near at all.
+fixed uint64:CLUSTER_MAX = 0200000hexu64;
+
+// One function's section calls another one, by their indexes in Session.input_secs.
+#[derive(Copy)]
+pub struct:Call = {
+    int64:caller;
+    int64:callee;
+    uint64:weight;
+};
+
+// A section that calls or is called, and the cluster that it begins, if it isn't part of another.
+#[derive(Copy)]
+struct:CallNode = {
+    int64:sec;
+    uint64:weight;       // how often it's called
+    int64:caller;        // the node that calls it most, or -1,
+    uint64:caller_weight; // and how often
+    int64:head;          // a node nearer to the first of its cluster, or itself
+    int64:next;          // the one behind it in its cluster, or -1
+    int64:last;          // of the cluster that this one begins
+    uint64:size;         // and its size
+    uint64:sum;          // and how often all of its functions are called
+};
+
+func:sum_of = uint64(uint64:a, uint64:b) pure never fails {
+    uint64:sum = a +% b;
+    pass is (sum < a) : (~0u64) : sum;
+};
+
+// --- where calls come from ---------------------------------------------------
+
+// Note that section `from` calls section `to`. It only matters if they can stand side by side.
+pub func:add_call = NIL(Session->:s, List<Call>->:calls, SecId:from, SecId:to, uint64:weight) never fails {
+    if (from.i <= 0i64 || to.i <= 0i64 || from.i == to.i) { pass NIL; }
+    if (!(raw is_movable(s, @s.input_secs[from.i - 1i64])) || !(raw is_movable(s, @s.input_secs[to.i - 1i64]))) { pass NIL; }
+    if ((raw output_key(s, from.i - 1i64)) != (raw output_key(s, to.i - 1i64))) { pass NIL; }
+    drop list_push(calls, Call{ caller: from.i - 1i64, callee: to.i - 1i64, weight: weight });
+    pass NIL;
+};
+
+// The relocations of a section, which name two functions for each number in it, or NO_SEC.
+func:names_for = SecId(Session->:s, InputFile->:f, int64:shndx) never fails {
+    for (int64:i in f.first_sec...(f.first_sec + f.sec_count)) {
+        uint32:t = s.input_secs[i].sh_type;
+        if ((t == SHT_REL || t == SHT_RELA) && (s.input_secs[i].sh_info => int64) == shndx) { pass s.input_secs[i].id; }
+    }
+    pass NO_SEC;
+};
+
+// Clang's profile of a file. It's only advice, so a damaged one counts as none.
+func:add_profile = NIL(Session->:s, List<Call>->:calls, InputFile:f, int64:si) never fails {
+    SecId:names = raw names_for(s, @f, si - f.first_sec);
+    if (names.i <= 0i64) { pass NIL; }
+    uint64:width = is (s.input_secs[names.i - 1i64].sh_type == SHT_REL) : 16u64 : 24u64;
+    uint64:count = s.input_secs[si].sh_size / 8u64;
+    if (s.input_secs[si].sh_size != (count * 8u64) || s.input_secs[names.i - 1i64].sh_size != (count * 2u64 * width)) { pass NIL; }
+    int64:weights = f.data_off + (s.input_secs[si].sh_offset =>! int64);
+    int64:table = f.data_off + (s.input_secs[names.i - 1i64].sh_offset =>! int64);
+    for (int64:i in 0i64...(count =>! int64)) {
+        SecId[2]:homes = [NO_SEC, NO_SEC];
+        for (int64:k in 0i64...2i64) {
+            int64:at = table + (((i * 2i64) + k) * (width =>! int64)) + 8i64;
+            int64:sym = (raw elf64_r_sym(raw load_u64(s.raw_bytes, at))) => int64;
+            if (sym < f.sym_count) { homes[k] = raw home_of_symbol(s, f.first_sym + sym); }
+        }
+        drop add_call(s, calls, homes[0i64], homes[1i64], raw load_u64(s.raw_bytes, weights + (i * 8i64)));
+    }
+    pass NIL;
+};
+
+pub func:add_profiles = NIL(Session->:s, List<Call>->:calls) never fails {
+    for (int64:i in 0i64...s.input_secs.len) {
+        if (s.input_secs[i].sh_type != SHT_LLVM_CALL_GRAPH_PROFILE || s.input_secs[i].file.i <= 0i64) { continue; }
+        InputFile:f = s.files[s.input_secs[i].file.i - 1i64];
+        if (f.kind == InputFileKind.ObjFile) { drop add_profile(s, calls, f, i); }
+    }
+    pass NIL;
+};
+
+// --- clusters ----------------------------------------------------------------
+
+func:node_of = int64(Session->:s, List<CallNode>->:nodes, List<int64>->:number, int64:si) never fails {
+    if ((<-number)[si] != NONE) { pass (<-number)[si]; }
+    int64:k = nodes.count;
+    (<-number)[si] = k;
+    drop list_push(nodes, CallNode{ sec: si, weight: 0u64, caller: NONE, caller_weight: 0u64, head: k, next: NONE, last: k,
+                                size: s.input_secs[si].sh_size, sum: 0u64 });
+    pass k;
+};
+
+// Make a node of every section that calls or is called, and tell each who calls it most: the
+// first one in the inputs if there are several.
+func:make_nodes = NIL(Session->:s, List<CallNode>->:nodes, List<Call>->:calls) never fails {
+    List<int64>:number = raw list_init::<int64>(s.input_secs.len + 1i64);
+    for (int64:i in 0i64...s.input_secs.len) { drop list_push(@number, NONE); }
+    List<SortItem>:items = raw list_init::<SortItem>(calls.count + 1i64);
+    for (int64:i in 0i64...calls.count) {
+        Call:c = (<-calls)[i];
+        drop list_push(@items, SortItem{ key: ((c.callee =>! uint64) << 32u64) | (c.caller =>! uint64), val: i });
+    }
+    drop sort_items(@items);
+    int64:first = 0i64;
+    while (first < items.count) decreases items.count - first { // all calls of one function by another
+        uint64:weight = 0u64;
+        int64:stop = first;
+        while (stop < items.count && items[stop].key == items[first].key) decreases items.count - stop {
+            weight = raw sum_of(weight, (<-calls)[items[stop].val].weight);
+            stop = stop + 1i64;
+        }
+        int64:caller = raw node_of(s, nodes, @number, (<-calls)[items[first].val].caller);
+        int64:callee = raw node_of(s, nodes, @number, (<-calls)[items[first].val].callee);
+        CallNode:n = (<-nodes)[callee];
+        n.weight = raw sum_of(n.weight, weight);
+        n.sum = n.weight;
+        if (weight > n.caller_weight) { n.caller = caller; n.caller_weight = weight; }
+        (<-nodes)[callee] = n;
+        first = stop;
+    }
+    pass NIL;
+};
+
+// The first node of the cluster that node `k` is in.
+func:head_of = int64(List<CallNode>->:nodes, int64:k) never fails {
+    int64:at = k;
+    while ((<-nodes)[at].head != at) unbounded { // it leads to the head, and is made shorter
+        (<-nodes)[at].head = (<-nodes)[(<-nodes)[at].head].head;
+        at = (<-nodes)[at].head;
+    }
+    pass at;
+};
+
+// Beginning with the function that's called most, put the cluster of each behind that of its caller.
+func:join_clusters = NIL(List<CallNode>->:nodes) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(nodes.count + 1i64);
+    for (int64:i in 0i64...nodes.count) { drop list_push(@items, SortItem{ key: ~(<-nodes)[i].weight, val: i }); }
+    drop sort_items(@items);
+    for (int64:i in 0i64...items.count) {
+        int64:caller = (<-nodes)[items[i].val].caller;
+        if (caller == NONE) { continue; }
+        int64:to = raw head_of(nodes, caller);
+        int64:from = raw head_of(nodes, items[i].val);
+        if (to == from || ((<-nodes)[to].size + (<-nodes)[from].size) > CLUSTER_MAX) { continue; }
+        (<-nodes)[(<-nodes)[to].last].next = from;
+        (<-nodes)[to].last = (<-nodes)[from].last;
+        (<-nodes)[to].size = (<-nodes)[to].size + (<-nodes)[from].size;
+        (<-nodes)[to].sum = raw sum_of((<-nodes)[to].sum, (<-nodes)[from].sum);
+        (<-nodes)[from].head = to;
+    }
+    pass NIL;
+};
+
+// How often a cluster is called for each of its bytes, as a number with 20 binary digits behind
+// the point where there's room for them.
+func:density = uint64(CallNode->:n) never fails {
+    uint64:size = is (n.size == 0u64) : 1u64 : n.size;
+    if (n.sum < (1u64 << 43u64)) { pass (n.sum << 20u64) / size; }
+    uint64:whole = n.sum / size;
+    pass is (whole < (1u64 << 43u64)) : (whole << 20u64) : (~0u64);
+};
+
+// The sections in the order that suits the calls. Returned by SortItem.val.
+pub func:order_by_calls = List<SortItem>(Session->:s, List<Call>->:calls) never fails {
+    List<CallNode>:nodes = raw list_init::<CallNode>(calls.count + 1i64);
+    drop make_nodes(s, @nodes, calls);
+    drop join_clusters(@nodes);
+    List<SortItem>:heads = raw list_init::<SortItem>(nodes.count + 1i64);
+    // Among equals, the order of the inputs counts.
+    for (int64:i in 0i64...nodes.count) {
+        if (nodes[i].head == i) { drop list_push(@heads, SortItem{ key: nodes[i].sec =>! uint64, val: i }); }
+    }
+    drop sort_items(@heads);
+    for (int64:i in 0i64...heads.count) { heads[i].key = ~(raw density(@nodes[heads[i].val])); }
+    drop sort_items(@heads);
+    List<SortItem>:order = raw list_init::<SortItem>(nodes.count + 1i64);
+    for (int64:i in 0i64...heads.count) {
+        int64:k = heads[i].val;
+        while (k != NONE) unbounded { // a chain
+            drop list_push(@order, SortItem{ key: 0u64, val: nodes[k].sec });
+            k = nodes[k].next;
+        }
+    }
+    pass order;
+};
+
+// --- --print-symbol-order ----------------------------------------------------
+
+// Write the names of what stands in the ordered sections, one in a line, as
+// --symbol-ordering-file reads them. False after an error, which has been recorded.
+pub func:print_symbol_order = bool(Session->:s) never fails {
+    List<SortItem>:items = raw list_init::<SortItem>(64i64);
+    if (s.places.count > 0i64) {
+        for (int64:f in 0i64...s.files.count) {
+            for (int64:i in s.files[f].first_sym...(s.files[f].first_sym + s.files[f].sym_count)) {
+                SecId:home = raw home_of_symbol(s, i);
+                if (home.i <= 0i64 || s.places[home.i - 1i64] == 0i64 || s.input_secs[home.i - 1i64].file.i != (f + 1i64)) { continue; }
+                if (s.input_syms[i].name.i <= 0i64 || s.input_syms[i].typ == STT_SECTION) { continue; }
+                drop list_push(@items, SortItem{ key: s.places[home.i - 1i64] =>! uint64, val: i });
+            }
+        }
+    }
+    drop sort_items(@items);
+    TextBuf:t = raw text_new();
+    for (int64:i in 0i64...items.count) {
+        drop text_put(@t, raw str_text(s, s.input_syms[items[i].val].name));
+        drop text_put(@t, "\n");
+    }
+    if (!(raw str_eq(s.opts.call_order_file, "-"))) {
+        pass raw write_out_file(s, OUT_WRITE, s.opts.call_order_file, raw text_view(@t), MODE_TEXT);
+    }
+    if ((raw bytes_write_fd(raw text_view(@t), 1i64)) == (raw text_view(@t)).len) { pass true; }
+    discard(raw diag_simple(s, OUT_WRITE, "standard output"));
+    pass false;
+};

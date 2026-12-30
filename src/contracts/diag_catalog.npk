@@ -120,6 +120,7 @@ pub fixed int64:SYM_REQUIRE_DEF     = SYM + 8i64;
 pub fixed int64:SYM_NO_VERSION      = SYM + 9i64;
 pub fixed int64:SYM_SHLIB_UNDEFINED = SYM + 10i64;
 pub fixed int64:SYM_VERSION_NAME    = SYM + 11i64;
+pub fixed int64:SYM_NOT_THERE       = SYM + 12i64;
 
 // Relocations
 pub fixed int64:REL_UNSUPPORTED     = REL + 1i64;
@@ -169,7 +170,7 @@ pub func:diag_severity = DiagSeverity(int64:code) pure never fails {
     }
     if (code == CLI_FOREIGN_LIBRARY || code == ARC_DUP_MEMBER || code == SCR_ORPHAN || code == SCR_MISALIGNED ||
         code == SCR_INPUT_SECTIONS || code == SCR_VER_TWICE || code == SCR_MOVED || code == SYM_BACKREF ||
-        code == REL_CHANGED_TEXT ||
+        code == SYM_NOT_THERE || code == REL_CHANGED_TEXT ||
         code == LAY_NO_ENTRY || code == LAY_EXEC_STACK || code == LAY_NO_FEATURE ||
         code == EHF_UNSUPPORTED_AUG || code == EHF_DUP_FDE) {
         pass DiagSeverity.Warning;
@@ -221,7 +222,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SCR_PHDRS)           { pass "PHDRS cannot be laid out"; }
     if (code == SCR_DISCARD)         { pass "the output cannot do without a discarded section"; }
     if (code == SCR_MISALIGNED)      { pass "output section is not aligned as its contents need"; }
-    if (code == SCR_INSERT)          { pass "no such output section to INSERT others beside"; }
+    if (code == SCR_INSERT)          { pass "the linker script has no such output section"; }
     if (code == SCR_INPUT_SECTIONS)  { pass "a script among the inputs adds its sections behind all others, where -T would make it the layout"; }
     if (code == SCR_CROSS_REF)       { pass "reference between output sections that NOCROSSREFS keeps apart"; }
     if (code == SCR_VER_TWICE)       { pass "a version script has a name twice, and only one of them counts"; }
@@ -237,6 +238,7 @@ pub func:diag_text = string(int64:code) pure never fails {
     if (code == SYM_NO_VERSION)      { pass "the version script has no such version"; }
     if (code == SYM_SHLIB_UNDEFINED) { pass "undefined symbol of a shared library"; }
     if (code == SYM_VERSION_NAME)    { pass "a version script names a symbol that isn't defined"; }
+    if (code == SYM_NOT_THERE)       { pass "an option names a symbol that isn't defined"; }
     if (code == REL_UNSUPPORTED)     { pass "refused relocation type"; }
     if (code == REL_RESERVED)        { pass "reserved relocation type"; }
     if (code == REL_TEXTREL)         { pass "dynamic relocation in non-writable section (-z text)"; }

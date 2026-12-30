@@ -93,10 +93,10 @@ def start_lib_and_end_lib_without_each_other(t):
     refuses(t, "NPKLD-CLI-001", "--start-lib", "--start-lib", "x.o", "--end-lib", also="--start-lib")
 
 
-@case(differs={"lld": "joins equal functions"})
+@case(differs={"lld": "makes an index"})
 def unsupported_option(t):
     """An option that other linkers have is refused rather than ignored."""
-    refuses(t, "NPKLD-CLI-003", "--icf=all", t.obj("a.c", MAIN))
+    refuses(t, "NPKLD-CLI-003", "--gdb-index", t.obj("a.c", MAIN))
 
 
 @case

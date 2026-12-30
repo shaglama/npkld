@@ -28,7 +28,7 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-06` | `Stage 1 / Track A` | `src/io/cursor.npk`, `src/io/region.npk`, `src/io/paths.npk`, `src/io/sort.npk`, `src/io/text_buf.npk`, `src/io/tar_file.npk` | `PORT-01, PORT-02 -> PORT-03` | Bounds-checked `BinCursor`; tables that grow in place; file names, sorting, text; archives for `tar` (`AT-04`, `AT-28`) |
 | `WP-07` | `Stage 1 / Track A` | `src/io/diag_json.npk`, `src/input/source_lines.npk`, `src/resolve/mangled_name.npk`, `src/resolve/demangle.npk` | `PORT-02 -> NONE` | `NPKLD-*` diagnostics as text, with names of C++ and lines of the source, and with `--json-diag` (`AT-03`, `AT-28`, `AT-30`) |
 | `WP-08` | `Stage 1 / Track B` | `src/input/elf_validate.npk` | `PORT-03 -> NONE` | ELF64 header, `SHN_XINDEX`, and section bounds (`AT-04`) |
-| `WP-09` | `Stage 1 / Track B` | `src/input/elf_reader.npk`, `src/input/reloc_view.npk`, `src/input/unpack.npk`, `src/input/binary_file.npk`, `src/input/names_file.npk`, `src/input/asked_libs.npk`, `src/io/inflate.npk`, `src/io/zstd.npk` | `PORT-02, PORT-03 -> PORT-04` | Objects and libraries: groups, of which the first one counts, `.dynsym`, `.gnu.version*`, compressed sections, any file as data, the names of another program, libraries that objects ask for (`AT-04`, `AT-05`, `AT-29`) |
+| `WP-09` | `Stage 1 / Track B` | `src/input/elf_reader.npk`, `src/input/reloc_view.npk`, `src/input/crel.npk`, `src/input/unpack.npk`, `src/input/binary_file.npk`, `src/input/names_file.npk`, `src/input/asked_libs.npk`, `src/io/inflate.npk`, `src/io/zstd.npk` | `PORT-02, PORT-03 -> PORT-04` | Objects and libraries: groups, of which the first one counts, `.dynsym`, `.gnu.version*`, compressed sections, any file as data, the names of another program, libraries that objects ask for (`AT-04`, `AT-05`, `AT-29`) |
 | `WP-10` | `Stage 1 / Track B` | `src/input/eh_split.npk` | `PORT-04 -> NONE` | `.eh_frame` as records (`AT-05`) |
 | `WP-11` | `Stage 1 / Track B` | `src/input/script_lexer.npk`, `src/input/linker_script.npk`, `src/input/layout_script.npk`, `src/input/default_script.npk`, `src/input/script_order.npk`, `src/input/script_inputs.npk` | `PORT-03 -> NONE` | Scripts among the inputs, scripts of `-T`, and the one for `-Ttext` and its like (`AT-06`) |
 | `WP-12` | `Stage 1 / Track B` | `src/input/archive.npk` | `PORT-03, PORT-04 -> PORT-05` | Archives with an index of 32 or 64 bits, thin ones, and what kind of file an input is (`AT-06`, `AT-07`) |
@@ -38,12 +38,12 @@ Each file belongs to one package. [docs/ARCHITECTURE.md](../../docs/ARCHITECTURE
 | `WP-16` | `Stage 2 / Track C` | `src/resolve/symtab.npk`, `src/resolve/cli_syms.npk`, `src/resolve/undefined.npk` | `PORT-04, PORT-05, WP-14, WP-15 -> PORT-06` | Doc 02 §1.1 to §1.4, common symbols, and the queue of members to take (`AT-08`, `AT-09`) |
 | `WP-17` | `Stage 2 / Track C` | `src/resolve/synth_syms.npk`, `src/resolve/script_syms.npk` | `PORT-06 -> NONE` | `__start_`/`__stop_`, `__ehdr_start`, `_DYNAMIC`, `__rela_iplt_*`, and the symbols of a script (`AT-09`, `AT-28`) |
 | `WP-18` | `Stage 2 / Track C` | `src/resolve/str_merge.npk`, `src/resolve/str_tails.npk` | `PORT-04 -> NONE` | Doc 01 §1.3, doc 03 §4 (`AT-10`) |
-| `WP-19` | `Stage 2 / Track C` | `src/resolve/gc_merge.npk` | `PORT-06, WP-10, WP-18 -> PORT-07` | Doc 03 §3: roots, edges, start/stop names, unwind records (`AT-10`, `AT-11`) |
+| `WP-19` | `Stage 2 / Track C` | `src/resolve/gc_merge.npk`, `src/resolve/fold.npk`, `src/resolve/addr_uses.npk` | `PORT-06, WP-10, WP-18 -> PORT-07` | Doc 03 §3: roots, edges, start/stop names, unwind records, equal functions (`AT-10`, `AT-11`, `AT-28`) |
 | `WP-20` | `Stage 3 / Track D` | `src/target/target_ops.npk` | `PORT-01, PORT-02 -> NONE` | `TargetOps`: where the image begins, and how large it may be for changed loads (`AT-12`) |
 | `WP-21` | `Stage 3 / Track D` | `src/target/tls_ifunc_plan.npk` | `PORT-06, PORT-07 -> NONE` | Which row of doc 02 §3 and §4 applies to each reference (`AT-13`, `AT-19`) |
 | `WP-22` | `Stage 3 / Track D` | `src/target/x86_64_scan.npk`, `src/target/slots.npk` | `PORT-06, PORT-07, WP-20, WP-21 -> PORT-08` | `SlotPlan`: every slot, stub, copy, dynamic relocation and changed instruction, before layout (`AT-12`, `AT-13`) |
 | `WP-23` | `Stage 3 / Track D` | `src/target/plt_stubs.npk` | `PORT-08 -> NONE` | The bytes of `.plt`, `.plt.got`, `.plt.sec` and `.iplt` (`AT-12`) |
-| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/made_secs.npk`, `src/layout/old_arrays.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, and the order of constructors; the linker's own sections (`AT-14`, `AT-28`) |
+| `WP-24` | `Stage 3 / Track E` | `src/layout/sec_group.npk`, `src/layout/section_order.npk`, `src/layout/call_order.npk`, `src/layout/made_secs.npk`, `src/layout/old_arrays.npk`, `src/layout/object_layout.npk` | `PORT-07, PORT-08 -> NONE` | Which output section each section goes to, also with `-r`, the order of constructors, and that of functions if an option gives one; the linker's own sections (`AT-14`, `AT-28`) |
 | `WP-25` | `Stage 3 / Track E` | `src/layout/script_match.npk`, `src/layout/script_expr.npk`, `src/layout/script_group.npk`, `src/layout/script_layout.npk`, `src/layout/cross_refs.npk` | `PORT-05, PORT-07 -> NONE` | The layout that a script of `-T` asks for (`AT-15`, `AT-28`) |
 | `WP-26` | `Stage 3 / Track E` | `src/layout/segments.npk` | `PORT-07, PORT-08, WP-24, WP-25 -> PORT-09` | Doc 03 §1 with its worked examples (`AT-14`, `AT-16`) |
 | `WP-27` | `Stage 3 / Track E` | `src/layout/gnu_hash.npk` | `PORT-06, PORT-09 -> NONE` | The order of `.dynsym`, `.gnu.hash` and `.hash` (`AT-17`) |
@@ -97,7 +97,7 @@ Each has a fixture in the repository and a stated answer. `scripts/verify_all.sh
 | `AT-29` | Compressed sections as doc 04 §3 says | The generator |
 | `AT-30` | Names of C++ as doc 04 §3 says | `c++filt`; by hand |
 | `AT-31` | 500 version scripts as doc 04 §3 says | GNU `ld` |
-| `AT-32` | Every relocation of a program in 22 ways of compiling, as doc 04 §3 says, and about 3,000 planted faults | `checker.py`; the lines that the program prints |
+| `AT-32` | Every relocation of a program in 25 ways of compiling, as doc 04 §3 says, and almost 4,000 planted faults | `checker.py`; the lines that the program prints |
 
 ## 4. What depends on what
 
@@ -114,7 +114,7 @@ Nothing that `npkcee` or Nitpick pass to a linker by themselves is missing. Thes
 | What | Who would use it |
 | :--- | :--- |
 | Link-time optimization | builds with `-flto` |
-| `--icf`, `--gdb-index` | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
+| `--gdb-index` and the like | rarely needed; [docs/OPTIONS.md](../../docs/OPTIONS.md) has the full list |
 | Several threads | only speed: see [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md) |
 
 Two notes on what the gates can't show:

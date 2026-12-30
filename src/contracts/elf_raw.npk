@@ -72,6 +72,11 @@ pub fixed uint32:SHT_PREINIT_ARRAY  = 16u32;
 pub fixed uint32:SHT_GROUP          = 17u32;
 pub fixed uint32:SHT_SYMTAB_SHNDX   = 18u32;
 pub fixed uint32:SHT_RELR           = 19u32;
+// Relocations in a compact form. The first number is the proposed one, the second what Clang writes.
+pub fixed uint32:SHT_CREL           = 20u32;
+pub fixed uint32:SHT_CREL_LLVM      = 040000014hexu32;
+pub fixed uint32:SHT_LOOS           = 060000000hexu32; // those below are the same for all systems
+pub fixed uint32:SHT_LOUSER         = 080000000hexu32; // and from here on they belong to programs
 pub fixed uint32:SHT_GNU_SFRAME     = 06FFFFFF4hexu32;
 pub fixed uint32:SHT_GNU_HASH       = 06FFFFFF6hexu32;
 pub fixed uint32:SHT_GNU_VERDEF     = 06FFFFFFDhexu32;

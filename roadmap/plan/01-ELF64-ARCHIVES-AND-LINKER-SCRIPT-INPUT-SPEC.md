@@ -20,7 +20,8 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - **Large data**, which the medium code model may put further away than 2 GiB, is a loaded section with the flag `SHF_X86_64_LARGE`, or one called `.ldata`, `.lrodata` or `.lbss`, with or without a period and more behind it: GCC forgets the flag for some, and other linkers join them by their names. Code and thread-local sections never count as large data.
 - `SHT_NOBITS` sections have a size and no bytes; their `sh_offset` isn't checked.
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
-- Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
+- Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section. `SHT_REL` is refused, except for what Clang says about who calls whom (doc 03 §1.1). `SHT_CREL`, the compact form, is unpacked behind the files (`src/input/crel.npk`): it has to fill its section exactly, and to have addends.
+- A section of an unknown type is refused if the type is one that all systems share, or one that belongs to programs and the section is loaded. Others are copied.
 - An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
 - Libraries that an object names itself are inputs too (§1.8).
 - `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
@@ -139,6 +140,8 @@ GROUP ( /lib/x86_64-linux-gnu/libm.so.6  AS_NEEDED ( /lib/x86_64-linux-gnu/libmv
 - Patterns are tried in the order in which the scripts were read, not in the one in which the sections stand. So those of `INSERT` come before the built-in ones.
 - Orphans look for a place among the sections of the layout itself, not among those that were added.
 - With `-r` all of this is ignored.
+
+**`--section-ordering-file`** is read before all scripts, as the inside of a `SECTIONS`. When the order of the statements is known, what it has for an output section goes to the front of the statements of that section. Its patterns so come before the others of the same output section, but behind those of output sections further up: patterns are sorted by the place of their output section.
 
 **Rounds.** The statements are gone through from top to bottom, again and again until no address, no size and no symbol changes: at most 16 times, or it's `NPKLD-SCR-013`. One more round then reports what's wrong, and notes the data and the gaps that go into the file.
 

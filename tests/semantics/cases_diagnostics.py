@@ -454,21 +454,6 @@ def archive_with_bsd_index(t):
     refuses(t, "NPKLD-ARC-003", "b.o", t.file("bad.a", bytes(data)), "-e", "main")
 
 
-@case(differs={"lld": "reads it", "bfd": "reads it"})
-def thin_archive_with_member_elsewhere(t):
-    """A thin archive only names files in its own directory or below."""
-    (t.dir / "sub").mkdir()
-    archive(t)
-    t.must(["ar", "rcsT", "sub/thin.a", "m.o"])
-    refuses(t, "NPKLD-ARC-004", "b.o", "sub/thin.a", "-e", "main", also="sub/thin.a(../m.o)")
-    # A link in the directory leads out of it just as well.
-    (t.dir / "sub/n.o").write_bytes((t.dir / "m.o").read_bytes())
-    t.must(["ar", "rcsT", "sub/link.a", "sub/n.o"])
-    (t.dir / "sub/n.o").unlink()
-    (t.dir / "sub/n.o").symlink_to("../m.o")
-    refuses(t, "NPKLD-ARC-004", "b.o", "sub/link.a", "-e", "main", also="sub/link.a(n.o)")
-
-
 @case
 def thin_archive_whose_member_is_gone(t):
     """The member of a thin archive is a file of its own, which may be missing."""
@@ -476,6 +461,28 @@ def thin_archive_whose_member_is_gone(t):
     t.must(["ar", "rcsT", "thin.a", "m.o"])
     (t.dir / "m.o").unlink()
     refuses(t, "NPKLD-CLI-004", "b.o", "thin.a", "-e", "main", also="thin.a(m.o)")
+
+
+@case
+def thin_archive_whose_archive_has_changed(t):
+    """For a member of another archive, a thin archive says where in it the member is."""
+    plain = archive(t)
+    t.must(["ar", "rcsT", "thin.a", plain])
+    old = (t.dir / plain).read_bytes()
+    at = str(old.index(b"m.o/"))
+    thin = (t.dir / "thin.a").read_bytes()
+    entry = b"/0:" + at.encode()
+    expect(thin.count(entry), 1, "names of members in the thin archive")
+    wrong = [("another place", thin.replace(entry, f"/0:{int(at) + 2:<{len(at)}}".encode()), old, f"{plain} has no such member"),
+             ("no place", thin.replace(entry, b"/0:" + b" " * len(at)), old, "where in another archive"),
+             ("the name of an object", thin, (t.dir / "m.o").read_bytes(), "which is no archive")]
+    for what, outer, inner, says in wrong:
+        t.file("bad.a", outer)
+        t.file(plain, inner)
+        result = t.ld_try("b.o", "bad.a", "-e", "main")
+        expect(result.rc != 0, True, f"refused with {what}")
+        if t.npkld:
+            t.refused(result, "NPKLD-ARC-001", says)
 
 
 @case(differs={"lld": "has no such option", "bfd": "has no such option"})
@@ -647,6 +654,48 @@ def address_in_code_of_a_library(t):
     expect_in("a.o", r.err)
 
 
+ADDRESS_IN_CONSTANTS = ".globl main\nmain: movl $42, %eax\n ret\n.data\n.globl x\nx: .long 1\n.section .rodata\n.quad x, x\n"
+
+
+@case(differs={"lld": "has no such option"})
+def loader_writes_to_constants(t):
+    """--warn-textrel: -z notext makes the loader write to read-only memory. One warning for each section."""
+    a = t.obj("a.s", ADDRESS_IN_CONSTANTS)
+    ways = [([], 0), (["--warn-textrel"], 1)]
+    if t.npkld:
+        ways += [(["--warn-textrel", "--no-warn-textrel"], 0)]
+    for args, count in ways:
+        r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", a, "-Wl,-z,notext", *("-Wl," + arg for arg in args)])
+        expect(r.err.count("DT_TEXTREL"), count, f"warnings with {args}")
+        if t.npkld:
+            expect(r.err.count("NPKLD-REL-012 [Warning]"), count, f"warnings with {args}")
+    t.refused(t.cc_link("p", "-pie", a, "-Wl,-z,notext,--warn-textrel,--fatal-warnings"), "NPKLD-REL-012")
+    # Without such an address there is nothing to say.
+    r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", t.obj("b.c", "int main(void) { return 0; }"), "-Wl,-z,notext,--warn-textrel"])
+    expect(r.err, "", "warnings")
+
+
+@case(differs={"lld": "never warns", "bfd": "has no such option"})
+def resolvers_called_while_constants_change(t):
+    """--warn-ifunc-textrel: old loaders take the right to run code away from what they write to."""
+    a = t.obj("a.s", ADDRESS_IN_CONSTANTS)
+    b = t.obj("b.c", """static int f1(void) { return 1; } static void *choose(void) { return f1; }
+                        int f(void) __attribute__((ifunc("choose"))); int call(void) { return f(); }""", "-fPIE")
+    for args, wanted in (([a, b], False), ([a, b, "-Wl,--warn-ifunc-textrel"], True),
+                         ([a, b, "-Wl,--warn-ifunc-textrel,--no-warn-ifunc-textrel"], False), ([a, "-Wl,--warn-ifunc-textrel"], False)):
+        r = t.must(["gcc", "-B.tools/", "-pie", "-o", "p", *args, "-Wl,-z,notext"])
+        expect("glibc" in r.err, wanted, f"a warning with {args}")
+        if t.npkld:
+            expect("NPKLD-REL-012" in r.err, wanted, f"a warning with {args}")
+
+
+@case(differs={"lld": "makes a program that crashes", "bfd": "makes a program that crashes"})
+def constants_nobody_can_change(t):
+    """A program without a loader can't write to its own constants, whatever -z notext says."""
+    r = t.refused(t.cc_link("p", "-static-pie", t.obj("a.s", ADDRESS_IN_CONSTANTS), "-Wl,-z,notext"), "NPKLD-REL-003", "recompile with -fPIE")
+    expect_not_in("allow it", r.err)
+
+
 @case(differs={"lld": "doesn't check it"})
 def thread_local_mismatch(t):
     """A thread-local variable in one file is an ordinary one in another."""
@@ -770,6 +819,51 @@ def truncated_unwind_record(t):
     """A record that is longer than its section."""
     b = damage(t, t.obj("a.s", FRAMES), ".eh_frame", at=0, value=0x1000)
     refuses(t, "NPKLD-EHF-001", b, "-e", "main", "--eh-frame-hdr")
+
+
+@case(differs={"bfd": "copies it as it is"})
+def lengths_beyond_all_bounds(t):
+    """Unwind records with lengths that are too large for a sum with what stands before them."""
+    everything = ", ".join(["0xff"] * 9 + ["1"])
+    start = '.globl _start\n_start: ret\n.section .eh_frame,"a",@unwind\n'
+    long = t.obj("long.s", start + ".long -1\n.quad -1\n.long 0\n")
+    refuses(t, "NPKLD-EHF-001", long, "--eh-frame-hdr", also="extends past")
+    # The length of what an FDE says for the language. That it has none is all that a linker can make of it.
+    data = t.obj("data.s", start + f"""
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string "zLR"
+        .byte 1, 0x78, 16, 2, 0x1b, 0x1b, 0x0c, 7, 8
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b, _start - ., 1
+        .byte {everything}
+        .balign 8
+        5:""")
+    t.ld("out", data, "--eh-frame-hdr")
+
+
+@case(differs={"bfd": "gives it the letters for that"})
+def unwind_record_without_a_format(t):
+    """A common record from before there were letters for the format of addresses. They can only stay what they are."""
+    a = t.obj("a.s", """
+        .globl _start
+        _start: ret
+        .section .eh_frame,"a",@unwind
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string ""
+        .byte 1, 0x78, 16, 0x0c, 7, 8, 0x90, 1
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b
+        .quad _start, 1
+        .balign 8
+        5:""")
+    t.ld("fixed", a, "--eh-frame-hdr")
+    refuses(t, "NPKLD-REL-003", a, "-pie", "--eh-frame-hdr", also="recompile with -fPIE")
 
 
 @case(differs={"lld": "writes over it", "bfd": "writes over it"})

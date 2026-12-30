@@ -1,0 +1,91 @@
+// -z report-relative-reloc: the words that the loader only has to move along with the image, and
+// what each of them is the address of. A program has less of them if its tables have distances
+// in place of pointers.
+
+mod:relative_report;
+
+use "../contracts/handles.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../input/reloc_view.npk".*;
+use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../io/sort.npk".*;
+use "../io/text_buf.npk".*;
+use "../reloc/addresses.npk".*;
+use "../resolve/intern.npk".*;
+use "../resolve/symtab.npk".*;
+
+fixed int64:NOWHERE = 0i64 - 1i64;
+
+// The relocation of a section that `dr` is for. Those of one section are listed in their order, so
+// that the search goes on behind the last one found.
+func:reloc_behind = int64(Session->:s, DynReloc->:dr, int64:from) never fails {
+    InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+    for (int64:ri in from...sec.reloc_count) {
+        if ((raw reloc_offset(s, sec, ri)) == dr.offset && (raw reloc_get(s, sec, ri)).r_type != R_X86_64_NONE) { pass ri; }
+    }
+    pass NOWHERE;
+};
+
+// The symbol that a word points to. One without a name is a section.
+func:pointee = string(Session->:s, DynReloc->:dr, int64:ri) never fails {
+    if (ri == NOWHERE) {
+        if (dr.sym.i <= 0i64) { pass ""; }
+        Symbol->:g = @s.symbols[dr.sym.i - 1i64];
+        if (g.name.i > 0i64) { pass raw sym_base_name(s, g.name); }
+        pass is (g.def_sec.i > 0i64) : (raw str_text(s, s.input_secs[g.def_sec.i - 1i64].name)) : "";
+    }
+    Place:p = raw reloc_place(s, @s.input_secs[dr.in_sec.i - 1i64], ri);
+    pass raw sym_base_name(s, p.symbol);
+};
+
+// Write a line for each word to standard output, in the order of their addresses and in the form
+// that GNU ld has for them. The words in `img` have their addresses.
+pub func:report_relative = NIL(Session->:s, uint8[]:img) never fails {
+    if (s.again) { pass NIL; }
+    List<SortItem>:order = raw list_init::<SortItem>(s.dyn_relocs.len + 1i64);
+    List<int64>:found = raw list_init::<int64>(s.dyn_relocs.len + 1i64);
+    SecId:last = NO_SEC;
+    int64:next = 0i64;
+    for (int64:i in 0i64...s.dyn_relocs.len) {
+        DynReloc->:dr = @s.dyn_relocs[i];
+        int64:ri = NOWHERE;
+        if (dr.r_type == R_X86_64_RELATIVE) {
+            if (s.input_secs[dr.in_sec.i - 1i64].body != SecBody.FromLinker) {
+                if (dr.in_sec.i != last.i) { last = dr.in_sec; next = 0i64; }
+                ri = raw reloc_behind(s, dr, next);
+                next = ri + 1i64;
+            }
+            drop list_push(@order, SortItem{ key: raw input_vaddr(s, dr.in_sec, dr.offset), val: i });
+        }
+        drop list_push(@found, ri);
+    }
+    drop sort_items(@order);
+    TextBuf:t = raw text_new();
+    for (int64:i in 0i64...order.count) {
+        DynReloc->:dr = @s.dyn_relocs[order[i].val];
+        InputSec->:sec = @s.input_secs[dr.in_sec.i - 1i64];
+        OutSec->:os = @s.out_secs[sec.out_sec.i - 1i64];
+        bool:is_made = sec.body == SecBody.FromLinker;
+        uint64:value = 0u64;
+        if (is_made) { value = raw sym_address(s, dr.sym); }
+        else { value = raw load_u64(img, (os.file_off + sec.out_offset + dr.offset) =>! int64); }
+        drop text_put(@t, s.opts.output);
+        drop text_put(@t, ": R_X86_64_RELATIVE (offset: 0x");
+        drop text_hex(@t, order[i].key, 0i64);
+        drop text_put(@t, ", info: 0x8, addend: 0x");
+        drop text_hex(@t, value, 0i64);
+        drop text_put(@t, ") against '");
+        drop text_put(@t, raw pointee(s, dr, found[order[i].val]));
+        drop text_put(@t, "' for section '");
+        drop text_put(@t, raw str_text(s, sec.name));
+        drop text_put(@t, "' in ");
+        drop text_put(@t, is (is_made) : (raw str_copy(s.opts.output)) : (raw file_name_text(s, sec.file)));
+        drop text_put(@t, "\n");
+    }
+    discard(raw bytes_write_fd(raw text_view(@t), 1i64)); // perhaps nobody is listening
+    pass NIL;
+};

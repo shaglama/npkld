@@ -73,6 +73,11 @@ pub func:check_archive_duplicates = NIL(Session->:s) never fails {
 
 // --- exports (doc 02 section 1.4) --------------------------------------------
 
+// Whether --dynamic-list-data names a symbol.
+func:is_data = bool(Symbol->:g) never fails {
+    pass g.def_type == STT_OBJECT || g.def_type == STT_COMMON || g.def == DefKind.CommonDef;
+};
+
 // Which symbols the dynamic list and --export-dynamic-symbol name.
 func:listed_symbols = List<bool>(Session->:s, List<RuleName>->:names) never fails {
     List<bool>:listed = raw list_init::<bool>(s.symbols.len + 1i64);
@@ -86,6 +91,9 @@ func:listed_symbols = List<bool>(Session->:s, List<RuleName>->:names) never fail
         for (int64:i in 0i64...s.symbols.len) {
             if (raw rule_matches(s, rule, (<-names)[i])) { listed[i + 1i64] = true; }
         }
+    }
+    for (int64:i in 0i64...s.symbols.len) {
+        if (s.opts.list_data && raw is_data(@s.symbols[i])) { listed[i + 1i64] = true; }
     }
     pass move(listed);
 };
@@ -106,7 +114,8 @@ func:excluded_archives = List<bool>(Session->:s) never fails {
     pass move(out);
 };
 
-// The version a symbol of this output gets: a node of the version script, or -1.
+// The version a symbol of this output gets: a node of the version script or of --default-symver,
+// or -1.
 func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symbol:g, bool->:hide) never fails {
     int64:none = 0i64 - 1i64;
     if (g.version.i > 0i64) {
@@ -123,11 +132,12 @@ func:choose_version = int64(Session->:s, ExactRules->:exact, RuleName:name, Symb
         }
         pass none;
     }
-    if (s.ver_rules.count == 0i64) { pass none; }
+    if (s.ver_rules.count == 0i64) { pass s.default_node; }
     int64:rule = raw version_rule(s, exact, name);
-    if (rule < 0i64) { pass none; }
+    if (rule < 0i64) { pass s.default_node; }
     if (s.ver_rules[rule].is_local) { (<-hide) = true; pass none; }
-    pass s.ver_rules[rule].node_idx;
+    int64:node = s.ver_rules[rule].node_idx;
+    pass is (s.ver_nodes[node].name.i > 0i64) : node : s.default_node;
 };
 
 // --no-undefined-version: what a version script names, and not only by a pattern, has to
@@ -183,7 +193,8 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
     for (int64:i in 0i64...s.symbols.len) {
         Symbol:g = s.symbols[i];
         if (g.def == DefKind.None || g.def == DefKind.SharedDef) {
-            s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT;
+            bool:given_up = s.opts.skip_absent_weak && g.def == DefKind.None && !(raw ref_has_strong(g.refs));
+            s.symbols[i].preemptible = loaded && g.visibility == STV_DEFAULT && !given_up;
             continue;
         }
         if (!loaded || g.visibility == STV_HIDDEN || g.visibility == STV_INTERNAL) { continue; }
@@ -201,7 +212,7 @@ pub func:compute_symbol_exports = NIL(Session->:s) never fails {
         s.symbols[i].ver_node = node;
         s.symbols[i].is_exported = true;
         // In a shared library -Bsymbolic and a dynamic list bind what they don't name.
-        bool:bound = s.opts.dynamic_lists.count > 0i64 || raw is_bound(s, @g);
+        bool:bound = raw has_dynamic_list(s) || raw is_bound(s, @g);
         s.symbols[i].preemptible = dso && g.visibility == STV_DEFAULT && (!bound || listed[i + 1i64]);
         // Libraries are relocated before the program, and can't have its resolvers called
         // yet. They get the stub of such a function (doc 02 section 3).

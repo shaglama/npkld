@@ -88,7 +88,8 @@ In this order:
 | `RELA`, `RELASZ`, `RELAENT`, `RELACOUNT` | `.rela.dyn` isn't empty | address, bytes, 24, how many `RELATIVE`s lead (if any) |
 | `RELR`, `RELRSZ`, `RELRENT` | `.relr.dyn` isn't empty | address, bytes, 8 |
 | `PLTGOT`, `PLTRELSZ`, `PLTREL`, `JMPREL` | `.rela.plt` isn't empty | `.got.plt`, bytes, 7 (`DT_RELA`), address |
-| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin` |
+| `FLAGS` | not 0 | `DF_BIND_NOW` 8 with `-z now`, `DF_STATIC_TLS` 16, `DF_SYMBOLIC` 2 with `-Bsymbolic`, `DF_ORIGIN` 1 with `-z origin`, `DF_TEXTREL` 4 |
+| `TEXTREL` | a relocation in a section that isn't writable (`-z notext`) | 0 |
 | `FLAGS_1` | not 0 | `DF_1_NOW` 1 with `-z now`, `DF_1_PIE` 0x08000000, and those of other `-z` options, such as `DF_1_NODELETE` 8 |
 | `GNU_FLAGS_1` | not 0 | `DF_GNU_1_UNIQUE` 1 with `-z unique` |
 | `VERSYM`, `VERDEF`, `VERDEFNUM`, `VERNEED`, `VERNEEDNUM` | versions are used | address, address, count, address, count |
@@ -183,6 +184,8 @@ IFUNC symbols of the image have their stubs in `.iplt` (doc 02 §3).
 
 After dropping, each group of mergeable pieces (doc 01 §1.3) gets its places in order of first use. That order depends only on the order of the files.
 
+With `-O2` or more, a string that others of its group end with gets no place of its own. It lies in the longest of these, unless its alignment doesn't allow that. To find them, the strings are sorted by their characters from the last to the first. Then each one that others end with stands right before one of these.
+
 **`.symtab`** begins with local symbols: hidden ones that the linker made, then for each file its own local ones and those of its global ones that nobody outside of the output can see, last those that `--defsym` made. The global ones follow in the order in which they were first named.
 
 - Left out are section symbols, unless §9 needs them, and all symbols of dropped sections and pieces.
@@ -204,7 +207,9 @@ If a unique or an IFUNC symbol is defined, the header's OSABI is GNU.
 - Supported CIEs: version 1 or 3; augmentation empty, or `z` with `R`, `P`, `L`, `S`, `B`, `G`. Pointer formats: `absptr`, `udata2/4/8`, `sdata2/4/8`, plain or `pcrel`, with `indirect` for `P`. Any other is `NPKLD-EHF-003`, a warning. The sections of all inputs are then copied as they are.
 - A relocation may fill in addresses, but not the length of a record, its ID, or the format that a CIE states: then the table wouldn't be what was read. That's `NPKLD-EHF-001`, like a record that is longer than its section.
 - An FDE belongs to the section that its first address's **relocation** points to. If that section was dropped, so is the FDE. A CIE that no FDE uses is dropped. CIEs are equal, and become one, if their bytes are and their relocations have the same targets.
-- The output has all CIEs first, then the FDEs in the order of the inputs, each with a new ID, and 4 bytes of zero.
+- The output has all CIEs first, then the FDEs in the order of the inputs, each with a new ID, those for the stubs, and 4 bytes of zero.
+- **Addresses become distances** in an image that can be loaded anywhere. Code that wasn't made for that has formats without `pcrel`, and the loader would have to change what's read-only. So 8 bytes with an address get `pcrel` and `sdata8`, 4 bytes `pcrel` and `sdata4`, and the CIE says so. The routine that `P` names is mostly in a library. Then the format is `indirect` too, and the distance is one to its slot in `.got`. A 0, which says that there's none, stays 0. Only a CIE that has no `R` can't say how its FDEs hold addresses. It stays as it is, which is an error (`NPKLD-REL-003`).
+- **The stubs** of §2.3 get records too, unless `--no-ld-generated-unwind-info` is given or no input has any: one for each of `.plt`, `.plt.got`, `.plt.sec` and `.iplt` as a whole. They use the CIE that nearly all code has, in which the caller's part of the stack begins at `rsp + 8`, or bring it along. That's right everywhere but in `.plt`, whose record says more: `rsp + 16` at the start of PLT0, `rsp + 24` behind its `push`, and `rsp + 8 + ((rip & 15) >= 11) * 8` in the other entries, since the number has been pushed there after 11 of the 16 bytes. With `ENDBR64` it's 9. A linker script can put stubs more than 2 GiB from `.eh_frame`. Their record is then one for no bytes at the address 0, which readers pass over.
 - `.eh_frame_hdr`, for `--eh-frame-hdr`: `01 1B 03 3B`, the address of `.eh_frame`, the count, then pairs `(first address, record)`, both relative to the header, sorted by address. A distance that doesn't fit 32 bits is an error. With sections that were copied as they are, it only says where they begin, and that it has no table: `01 1B FF FF` and the address.
 - A record for no bytes, as Clang writes for an empty block, isn't in the table: a search would find it in place of the record for what begins at the same address, and the exception would find nobody to catch it. If there are still two records for one address, the first is kept, with a warning.
 
@@ -216,7 +221,7 @@ A section that was dropped with its group is another matter if it isn't loaded e
 
 ## 6. Build ID, map and writing
 
-- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is BLAKE2b with a digest of 16 bytes (RFC 7693, no key) over the file with those 16 bytes as zero, which `b2sum -l 128` works out as well. `sha1` has 20 bytes and `sha256` 32, over the file with their own bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, and its `sha1` is a digest of digests, so the IDs of the two differ. `0xHEX` is the ID itself, and `none` makes no note. `uuid` is refused, since it can't be repeated.
+- `--build-id=fast` writes a note with name length 4, content length 16, type 3, `GNU\0`: 32 bytes in all. The content is BLAKE2b with a digest of 16 bytes (RFC 7693, no key) over the file with those 16 bytes as zero, which `b2sum -l 128` works out as well. `md5` has 16 bytes, `sha1` 20 and `sha256` 32, over the file with their own bytes as zero. `ld.lld`'s own `fast` has 8 bytes from another hash, and its `sha1` is a digest of digests, so the IDs of the two differ. `0xHEX` is the ID itself, and `none` makes no note. `uuid` takes 16 bytes from the kernel (`getrandom`): the only thing in an output that isn't the same the next time, and only if it's asked for.
 - Why BLAKE2b: `fast` is what `--build-id` alone means, which many compilers pass always, and the file is hashed whole. SHA-256 took more than a fifth of a large link (0.23 s for 57 MB), BLAKE2b takes a third of that and is no weaker.
 - **`-Map`** has the columns of `ld.lld`: address, load address, size, alignment, then an output section, in it the input sections, and in those the symbols. Symbols that no input section has follow under a heading of their own: undefined and absolute ones, imports, and the linker's.
 - **`--cref`** adds the table of GNU `ld`, or prints it if there's no map: a line for each symbol that an object has, sorted by the bytes of the name as the map shows it. The file that defines it stands in column 51, and the others below it in the order of the inputs. Files that the link leaves out aren't there, but dropped sections make no difference.
@@ -271,7 +276,7 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 
 ## 8. Compressed debug sections (`src/emit/pack_debug.npk`)
 
-`--compress-debug-sections` packs the sections of the output whose names begin with `.debug_` and that aren't loaded, each for itself. By then they are complete, with their relocations applied.
+`--compress-debug-sections` packs the sections of the output whose names begin with `.debug_` and that aren't loaded, each for itself. By then they are complete, with their relocations applied. `--compress-sections=PATTERN=HOW` does it for any others that aren't loaded, and says for all of them how; the last pattern that fits counts.
 
 - A packed section has the flag `SHF_COMPRESSED` and begins with an `Elf64_Chdr`: the method (1 for zlib, 2 for Zstandard), four bytes of zero, then the size and the alignment of what's inside. The section's own alignment is 8, for the sake of these numbers. `ld.lld` gives it 1.
 - One that doesn't get shorter, its header counted, stays as it is.
@@ -307,6 +312,7 @@ Their types and offsets are checked as in other links. Whether a value fits its 
 | `GOTTPOFF`, or `GOTPC32_TLSDESC`, now local-exec | `TPOFF32`, but none for `_TLS_MODULE_BASE_` | + 4 | same |
 | `GOTPC32_TLSDESC`, now initial-exec | `GOTTPOFF` | same | same |
 | `TLSDESC_CALL` of either | none | | |
+| an address in `.eh_frame`, now a distance (§5.1) | `PC64` or `PC32`; `GOTPCREL64` or `GOTPCREL` if it's one to a slot | same | same |
 
 **Symbols.** Those that relocations need are in `.symtab`, whatever `-x`, `-X` and `-s` say, with those of sections first. With `-s` there are no others.
 

@@ -22,6 +22,7 @@ A separate reader of ELF, which shares no code with `npkld`. It's given the outp
 | `Relro` | It starts where a load does and ends at a page; it holds `.dynamic`, `.got`, the arrays, and `.got.plt` exactly when binding is immediate; no page of it has `.data` or `.bss` |
 | `Exports` | The set is worked out from the inputs and options, and must be equal to the defined part of `.dynsym` |
 | `GnuHash` | `symoffset` is the first export; **looking up** each export by the loader's algorithm gives its own index; 1,000 names that aren't there give nothing; every chain ends. The same for `.hash`, if there is one |
+| `Versions` | Each version that the image defines or needs has the hash of its name and a number of its own, those that it needs belong to a library in `DT_NEEDED`, and each name in `.dynsym` has one that's there |
 | `DynamicTags` | Each tag of doc 03 §2.1, present exactly when it should be, with the value worked out again |
 | `Relocations` | The dynamic ones are in the loader's order and point into writable places, also those that are packed in `.relr.dyn`. Each field that the linker filled in is computed again from the inputs' values and the output's addresses. That needs to know where each section went, so it isn't done with archives, `--gc-sections` or a linker script. Changed instructions must be one of the allowed forms with the same target. With `--emit-relocs`, no relocation of an input may be missing |
 | `KeptRelocations` | Each relocation that `--emit-relocs` left says what's in its field (doc 03 §9): its value is worked out from the output's own symbols, and a slot of the GOT is looked into. The headers of the sections that hold them are right |
@@ -32,21 +33,21 @@ A separate reader of ELF, which shares no code with `npkld`. It's given the outp
 The audit itself is tested (`AT-22`):
 
 - It passes 135 outputs, which are 27 sets of options in five kinds of link, and 24 outputs together with their inputs.
-- It's given 55 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
+- It's given 61 outputs with one planted fault each, such as a wrong `symoffset`, RELRO a page short, a swapped hash chain, a relocation off by 4, or a compressed section that ends early. The check that is named for the fault must find it.
 
 It looks at the file only. Whether the kernel and the loader protect what they should is seen by a program that writes to its GOT and to a string, each in a child process, and must get a signal at that address (`AT-16`).
 
 ## 3. The other oracles
 
-**Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Together they raise every diagnostic code that can be raised.
+**Small links whose result is known** (`tests/semantics`, `AT-28`). Each case links something for one question, such as "which of two definitions wins?", and knows the answer from the ELF specifications or by thinking. All cases run with `npkld`, with `ld.lld` and with GNU `ld`. If one of the two others sees a case differently, the case must name it and say why. So no case can expect what only `npkld` does without anybody noticing. Each image that `npkld` makes is also audited, as far as that needs neither its inputs nor its options (`check_tables`). Together the cases raise every diagnostic code that can be raised.
 
-**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them. Every fifth keeps its relocations, unless it's linked with `-s`, and then the audit looks at `npkld`'s output.
+**Against `ld.lld`** (`tests/diff_lld.py`, `AT-24`). 5,000 numbered links from a generator that says of each whether it should work, and if so, what the program prints. Both linkers must do as it says. "Both failed" is no pass for a job that should link. In every fourth job `npkld -r` joins some of the inputs first, and in every third the objects of the archives stand between `--start-lib` and `--end-lib`. Both linkers must still make the same program of them. Every fifth keeps its relocations, unless it's linked with `-s`. The audit looks at the tables of all that `npkld` makes.
 
 **Every relocation of real programs** (`tests/relocations`, `AT-32`). A program in C and C++ has what compilers make relocations for: tables of strings, functions and code, thread-local variables, IFUNC, virtual tables, exceptions, common and absent symbols, large arrays. An assembly file adds the types and instructions that compilers write rarely. GCC and Clang compile it in 22 ways, and each is linked as a program and as a library with a program, with the C and C++ libraries inside or not, some through two steps of `-r`. Each program prints what is known.
 
 `checker.py` shares no code with `npkld`. It takes from the map where each section went, and follows each relocation of each input from there, those of the C library's members too: what the field holds, what the loader will put into a slot, whether a changed instruction does the same with the same register. That must be what the input names. Merged strings and constants are compared by their contents, and unwind records one by one. All types that assemblers write and all changes of instructions must come up. Then some 50 of the fields it has read are changed in each output, and it must find each. The same runs with `ld.lld` (`--linker lld`), so the rules aren't only `npkld`'s; what `ld.lld` does otherwise is named in `run_relocations.py`.
 
-**Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Each has 10 seconds and may write 256 MiB.
+**Damaged inputs** (`tests/malformed_elf.py`, `AT-25`). 33 written by hand, such as counts and offsets at their maximum, a script that includes itself, or an archive member longer than the file; and 100,000 numbered ones, made by damaging good inputs. Every fourth is linked with options that are rarely used. Each has 10 seconds and may write 256 MiB.
 
 | What `npkld` does | Verdict |
 | :--- | :--- |
@@ -69,7 +70,7 @@ Every tenth input is also joined with `-r`, by the same rules. If that gives an 
 - GDB stops at a stated line and prints a stated variable.
 - `dlopen` of libraries with each TLS model that a library can have.
 
-**The same bytes again** (`tests/repeat.py`, `AT-21`). The same link in two directories, with another environment, and with the inputs copied to other names, gives the same file. The build ID is the one that `b2sum`, `sha1sum` or `sha256sum` work out from the file.
+**The same bytes again** (`tests/repeat.py`, `AT-21`). The same link in two directories, with another environment, and with the inputs copied to other names, gives the same file. The build ID is the one that `b2sum`, `md5sum`, `sha1sum` or `sha256sum` work out from the file, and with `uuid` another one each time.
 
 **Proofs** (`AT-01`, `AT-02`). The range tests, `align_up`, the offsets of thread-local variables and the hash step are Nitpick functions whose `requires` states their domain. A seed program tries them at both ends of it. NIKOS shows that nothing in them can overflow, divide by zero or shift too far.
 
@@ -86,4 +87,4 @@ Every rung links with `npkld` alone. A directory in front of `PATH` has programs
 | **3** | C programs through `npkcee` | The 220 programs of `c-testsuite`, at `-O0` and `-O2`, as `-no-pie`, `-pie` and `-static`, with glibc and musl: the expected output of each comes with the suite |
 | **4** | TLS, IFUNC, `dlopen` | A thread-local variable aligned to 64 bytes in 8 threads, which call an IFUNC whose resolver runs once; Lua linked with `-E` loads a module that calls back |
 | **5** | `npkcee`'s set of real programs | Their own tests pass: QOI, xxHash, LZ4, Lua, SQLite's `fuzzcheck`, zlib, libpng, and chibicc building itself in three stages |
-| **6** | The whole native chain | `npkc`, linked by `npkld`, compiles the seed program, and `npkcee` a C program; both programs, linked by `npkld`, print what they should. The game *noom*, its Nitpick version built by the one and its C version by the other, gives the digest `2102df0305e182c1` after 720 tics, with the same frames and sound from either. Its test in a window is reported by itself |
+| **6** | The whole native chain | `npkc`, linked by `npkld`, compiles the seed program, and `npkcee` a C program; both programs, linked by `npkld`, print what they should. The game *noom*, its Nitpick version built by the one and its C version by the other, gives the digest that its README names after 720 tics, with the same frames and sound from either. Its test in a window is reported by itself |

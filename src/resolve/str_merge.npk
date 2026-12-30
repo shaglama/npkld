@@ -16,6 +16,7 @@ use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../io/region.npk".*;
 use "../input/reloc_view.npk".*;
+use "./str_tails.npk".*;
 
 func:can_cut = bool(InputSec->:sec) never fails {
     if (sec.discarded || sec.sh_type == SHT_NOBITS || sec.sh_size == 0u64) { pass false; }
@@ -183,6 +184,7 @@ pub func:fill_pools = NIL(Session->:s) never fails {
         s.input_secs[sec.pool.i - 1i64].sh_size = size;
     }
     drop free_zero_table::<uint64>(table);
+    if (s.opts.share_ends) { drop share_ends(s); }
     pass NIL;
 };
 

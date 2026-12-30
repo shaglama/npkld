@@ -83,12 +83,14 @@ GCC asks for one with every link. It's a digest of the whole output, so its spee
 | Option | Speed | Digest |
 |---|---:|---|
 | `--build-id`, `--build-id=fast` | 630 MB/s | BLAKE2b, 16 bytes |
+| `--build-id=md5` | 270 MB/s | MD5, 16 bytes |
 | `--build-id=sha1` | 180 MB/s | SHA-1, 20 bytes |
 | `--build-id=sha256` | 210 MB/s | SHA-256, 32 bytes |
 | `--build-id=0xHEX` | | the number that's given |
+| `--build-id=uuid` | | 16 random bytes |
 | `--build-id=none` | | none |
 
-All three are cryptographic digests: outputs that differ have different IDs, for all practical purposes. If nothing asks for a certain one, take the first.
+Outputs that differ have different digests, for all practical purposes. Only somebody who sets out to can make two files with the same MD5 or SHA-1. If nothing asks for a certain kind, take the first.
 
 ## Memory
 

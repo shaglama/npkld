@@ -662,11 +662,13 @@ func:read_item = NIL(Session->:s, string:src, Lex->:lx, string:word, bool:quoted
             discard(raw add_item(s, it));
             pass NIL;
         }
-        // Old object formats had constructors, and only GNU ld names itself in .comment.
-        if (raw str_eq(word, "CONSTRUCTORS") || raw str_eq(word, "LINKER_VERSION") ||
-            raw str_eq(word, "CREATE_OBJECT_SYMBOLS")) {
+        // This one works only with --enable-linker-version.
+        if (raw str_eq(word, "LINKER_VERSION")) {
+            if (s.opts.sign) { drop add_text(s, lx, raw signature()); }
             pass NIL;
         }
+        // Old object formats had these.
+        if (raw str_eq(word, "CONSTRUCTORS") || raw str_eq(word, "CREATE_OBJECT_SYMBOLS")) { pass NIL; }
         if (raw str_eq(word, "KEEP")) {
             discard(raw expect(s, src, lx, 40u8, "behind KEEP"));
             string:file = raw next_word(src, lx, true);
@@ -706,7 +708,7 @@ func:new_out_sec = ScrOutSec(StrId:name, StrId:file, int64:line) never fails {
         only_if: ScrOnlyIf.Always, off: false, no_contents: false, unloaded: false, read_only: false,
         sh_type: 0u32, addr_expr: NONE, at_expr: NONE, align_expr: NONE, subalign_expr: NONE,
         region: NO_STR, load_region: NO_STR, overlay: NONE, first_phdr: 0i64, phdr_count: 0i64, fill: raw no_fill(),
-        first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, memory: NONE,
+        first_item: 0i64, item_count: 0i64, out: NO_OUT_SEC, has_symbols: false, writable: false, memory: NONE,
         load_memory: NONE, first_tail: 0i64, tail_count: 0i64, vaddr: 0u64,
         lma: 0u64, size: 0u64, align: 1u64
     };
@@ -1189,6 +1191,8 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
     if (raw str_eq(word, "STARTUP")) { drop read_startup(s, src, lx); pass true; }
     if (raw str_eq(word, "VERSION")) { drop read_version(s, src, lx); pass true; }
     if (raw str_eq(word, "FORCE_GROUP_ALLOCATION")) { s.opts.join_groups = true; pass true; }
+    if (raw str_eq(word, "FORCE_COMMON_ALLOCATION")) { s.opts.define_common = true; pass true; }
+    if (raw str_eq(word, "INHIBIT_COMMON_ALLOCATION")) { s.opts.leave_common = true; pass true; }
     if (raw str_eq(word, "OUTPUT_ARCH")) {
         string:arch = raw bracketed_name(s, src, lx, word);
         if (!lx.bad && !(raw str_starts(arch, "i386")) && !(raw str_starts(arch, "x86"))) {
@@ -1224,8 +1228,9 @@ func:read_command = bool(Session->:s, string:src, Lex->:lx, string:word, int64:d
         drop read_apart(s, src, lx, word);
         pass true;
     }
-    if (raw str_eq(word, "LD_FEATURE")) { discard(raw bracketed_name(s, src, lx, word)); pass true; }
-    pass raw str_eq(word, "FORCE_COMMON_ALLOCATION");
+    if (!(raw str_eq(word, "LD_FEATURE"))) { pass false; }
+    discard(raw bracketed_name(s, src, lx, word));
+    pass true;
 };
 
 // INCLUDE file: its statements count as part of this list.

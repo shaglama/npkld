@@ -216,8 +216,9 @@ def test_at03(td: Path):
             ["--build-id=bogus", "a.o"], ["-shared", "-fPIC", "a.o"], ["-z", "start-stop-visibility=no", "a.o"],
         ],
         "NPKLD-CLI-003": [
-            ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["-z", "notext", "a.o"], ["--oformat=srec", "a.o"],
-            ["--pack-dyn-relocs=android", "a.o"], ["--build-id=uuid", "a.o"],
+            ["-m", "elf_i386", "a.o"], ["-melf_i386", "a.o"], ["--oformat=srec", "a.o"],
+            ["--pack-dyn-relocs=android", "a.o"], ["--compress-debug-sections=zlib-gnu", "a.o"],
+            ["--gdb-index", "a.o"], ["-c", "a.o"], ["--out-implib=x.lib", "a.o"], ["-z", "rel", "a.o"],
         ],
         "NPKLD-CLI-006": [[], ["-static"]],
         "NPKLD-CLI-007": [["-shared", "-pie", "a.o"], ["-r", "-shared", "a.o"], ["-F", "libx.so", "a.o"]],
@@ -400,7 +401,7 @@ def test_at07(td: Path):
     run([str(NPKLD), "-static", "-o", str(e64), str(uo), str(a64)])
     assert subprocess.run([str(e64)]).returncode == 13
 
-    # 3. Thin archive inside dir succeeds via nfs.open_beneath
+    # 3. Thin archive with a member beside it
     thin_dir = td / "thin_ok"
     thin_dir.mkdir()
     (thin_dir / "mem.o").write_bytes(ho_bytes)
@@ -410,14 +411,15 @@ def test_at07(td: Path):
     run([str(NPKLD), "-static", "-o", str(ethin), str(uo), str(athin)])
     assert subprocess.run([str(ethin)]).returncode == 13
 
-    # 4. Thin archive trying to escape its directory (../escape.o) MUST be refused (NPKLD-ARC-004)
-    esc_dir = td / "thin_esc"
-    esc_dir.mkdir()
-    (td / "escape.o").write_bytes(ho_bytes)
-    aesc = esc_dir / "libesc.a"
-    build_archive(aesc, [(b"../escape.o", ho_bytes)], [(b"arc_fn", 0)], thin=True)
-    r_esc = run([str(NPKLD), "-static", "-o", str(td / "eesc"), str(uo), str(aesc)], check=False)
-    assert r_esc.returncode == 1 and "NPKLD-ARC-004" in r_esc.stderr, r_esc.stderr
+    # 4. Thin archive with a member outside of its directory (../outside.o)
+    out_dir = td / "thin_out"
+    out_dir.mkdir()
+    (td / "outside.o").write_bytes(ho_bytes)
+    aout = out_dir / "libout.a"
+    build_archive(aout, [(b"../outside.o", ho_bytes)], [(b"arc_fn", 0)], thin=True)
+    eout = td / "eout"
+    run([str(NPKLD), "-static", "-o", str(eout), str(uo), str(aout)])
+    assert subprocess.run([str(eout)]).returncode == 13
 
     # 5. Archive with object and no index refused (NPKLD-ARC-002)
     anoidx = td / "libnoidx.a"
@@ -431,7 +433,7 @@ def test_at07(td: Path):
     r_bsd = run([str(NPKLD), "-static", "-o", str(td / "ebsd"), str(uo), str(absd)], check=False)
     assert r_bsd.returncode == 1 and "NPKLD-ARC-003" in r_bsd.stderr and "ranlib" in r_bsd.stderr, r_bsd.stderr
 
-    print("AT-07 pass: 32-bit/SYM64/odd-size/longname/thin/escape-refusal/noidx/BSD-refusal + version scripts")
+    print("AT-07 pass: 32-bit/SYM64/odd-size/longname/thin/noidx/BSD-refusal + version scripts")
 
 
 def main():

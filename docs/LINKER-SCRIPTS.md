@@ -123,8 +123,10 @@ These stand outside of all braces:
 | `NOCROSSREFS(section ...)` | It's an error (`NPKLD-SCR-021`) if one of these output sections refers to another one of them, for instance because they are never in memory together. |
 | `NOCROSSREFS_TO(section other ...)` | The same if one of the others refers to the first. |
 | `FORCE_GROUP_ALLOCATION` | Like `--force-group-allocation`: with `-r`, section groups end. |
+| `FORCE_COMMON_ALLOCATION` | Like `-d`: with `-r`, common symbols get their place in `.bss`. |
+| `INHIBIT_COMMON_ALLOCATION` | Like `--no-define-common`: a library leaves its common symbols to the program. |
 
-`LD_FEATURE` and `FORCE_COMMON_ALLOCATION` are accepted and do nothing.
+`LD_FEATURE` is accepted and does nothing.
 
 ## Files that a script names
 
@@ -170,10 +172,11 @@ In the braces may stand:
 | `KEEP(file(section ...))` | The same, and `--gc-sections` doesn't take them. |
 | `BYTE(x)`, `SHORT(x)`, `LONG(x)`, `QUAD(x)`, `SQUAD(x)` | A number of 1, 2, 4 or 8 bytes. |
 | `ASCIZ "text"` | The text, and a zero byte behind it. `\n`, `\r` and `\t` work as in C, and so do up to three octal digits behind a backslash. |
+| `LINKER_VERSION` | npkld's name and version, and a zero byte behind it, if `--enable-linker-version` is given. |
 | `FILL(fill)` | What stands in gaps from here on. |
 | assignments, `ASSERT`, `INCLUDE` | As above. |
 
-`CONSTRUCTORS`, `LINKER_VERSION` and `CREATE_OBJECT_SYMBOLS` are accepted and do nothing.
+`CONSTRUCTORS` and `CREATE_OBJECT_SYMBOLS` are accepted and do nothing.
 
 A fill of the form `0x90CC` is a sequence of bytes that is repeated; any other expression gives four bytes. Without a fill, gaps in code hold `INT3` (NOPs in `.init` and `.fini`, through which control runs) and gaps in data hold zeros.
 
@@ -335,4 +338,6 @@ If the options leave no room for the headers in front of the sections, or put a 
 
 ## Not supported
 
-These are refused by name (`NPKLD-SCR-003`): `INHIBIT_COMMON_ALLOCATION`, `ASCII` and `SPECIAL`.
+These are refused by name (`NPKLD-SCR-003`): `ASCII` and `SPECIAL`.
+
+No manual describes them. GNU ld takes `ASCII` for the name of a file, and does nothing when an output section is `SPECIAL`. For texts there is `ASCIZ`.

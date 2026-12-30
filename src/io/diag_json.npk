@@ -18,6 +18,22 @@ use "./text_buf.npk".*;
 
 pub fixed string:LINKER_VERSION = "0.1.0";
 
+// What says in an output who made it (--enable-linker-version).
+pub func:signature = string() never fails {
+    pass string_concat("npkld ", LINKER_VERSION);
+};
+
+// Whether --noinhibit-exec makes a warning of an error of this kind: the output is still of use,
+// and whoever finds one goes on.
+pub func:is_forgiven = bool(Session->:s, int64:code) never fails {
+    if (!s.opts.keep_anyway) { pass false; }
+    if (code == SYM_DUPLICATE || code == SYM_UNDEFINED || code == SYM_SHLIB_UNDEFINED) { pass true; }
+    if (code == SYM_REQUIRE_DEF || code == SYM_VERSION_NAME || code == LAY_RWX) { pass true; }
+    if (code == REL_OVERFLOW || code == REL_DISCARDED || code == REL_SPLIT_STACK) { pass true; }
+    if (code == SCR_ASSERT || code == SCR_REGION_FULL || code == SCR_OVERLAP) { pass true; }
+    pass code == SCR_CROSS_REF || code == SCR_ORPHAN;
+};
+
 // Record a diagnostic, with the severity of its code unless options change that:
 // --fatal-warnings makes warnings errors, -w leaves them out.
 pub func:diag_record = DiagId(Session->:s, int64:code, string:detail, Place:place) never fails {
@@ -25,7 +41,7 @@ pub func:diag_record = DiagId(Session->:s, int64:code, string:detail, Place:plac
 };
 
 pub func:diag_record_as = DiagId(Session->:s, int64:code, DiagSeverity:usual, string:detail, Place:place) never fails {
-    DiagSeverity:sev = usual;
+    DiagSeverity:sev = is (usual == DiagSeverity.Error && raw is_forgiven(s, code)) : DiagSeverity.Warning : usual;
     if (sev == DiagSeverity.Warning) {
         if (s.opts.fatal_warnings) { sev = DiagSeverity.Error; }
         else if (s.opts.no_warnings) { pass DiagId{ i: 0i64 }; }
@@ -383,9 +399,9 @@ pub func:flush_diagnostics = bool(Session->:s, int32:exit_code) never fails {
             uint8[]:report = raw text_view(@t);
             pass (raw bytes_write_fd(report, 2i64)) == report.len;
         }
-        ok = raw write_report_file(s.opts.json_diag_file, @t);
+        ok = raw write_report_file(raw rooted(s, s.opts.json_diag_file), @t);
         if (!ok) {
-            string:why = raw why_unwritten(s.opts.json_diag_file);
+            string:why = raw why_unwritten(raw rooted(s, s.opts.json_diag_file));
             discard(raw diag_simple(s, OUT_WRITE, string_concat(s.opts.json_diag_file, why)));
         }
     }

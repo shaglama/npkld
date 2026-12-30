@@ -3,7 +3,7 @@
 
     python3 tests/check_docs.py
 
-- docs/OPTIONS.md describes the options that src/driver/cli.npk knows, and no others. npkld
+- docs/OPTIONS.md describes the options that the parser in src/driver/ knows, and no others. npkld
   takes each of them in every form in which it may be written. What is described as the
   default or as without effect doesn't change the output, and what is described as refused is.
   It has the names that src/resolve/synth_syms.npk defines, which programs can refer to.
@@ -152,6 +152,8 @@ FILES = {
             .data : { *(.data .data.*) }
         }""",
     "names.list": "{ work; _st*; };",
+    "kept.list": "_start\nwork\n",
+    "files.list": "nothing.o = other.o\n",
     "versions.map": "V1 { global: work; local: *; };",
 }
 
@@ -181,7 +183,7 @@ class Links:
     def assemble(self, name, text):
         """The object says all that npkld may ask about, so that no option gives a warning."""
         text += '\n.section .note.GNU-stack,"",@progbits\n.section .note.gnu.property,"a",@note\n.balign 8\n'
-        text += '.long 4, 16, 5\n.asciz "GNU"\n.long 0xc0000002, 4, 3, 0\n'
+        text += '.long 4, 16, 5\n.asciz "GNU"\n.long 0xc0000002, 4, 15, 0\n'
         subprocess.run([os.path.join(LLVM_BIN, "clang"), "-c", "-Wa,-L", "-x", "assembler", "-", "-o", name], cwd=self.folder,
                        input=text, text=True, check=True)
 
@@ -199,7 +201,7 @@ BRANCH = re.compile(r"if \((.*?)\) \{\s*(.*?)\}", re.S)
 
 
 def words(code, argument):
-    """The names with which a piece of cli.npk compares `argument`."""
+    """The names with which a piece of the parser compares `argument`."""
     found = set(re.findall(rf'str_eq\({argument}, "([^"]*)"\)', code))
     for several in re.findall(rf'one_of\("([^"]*)", {argument}\)', code):
         found.update(several.split())
@@ -207,9 +209,9 @@ def words(code, argument):
 
 
 def options_in_code():
-    """What cli.npk knows: all options, those without effect, the refused ones, and the
+    """What the parser knows: all options, those without effect, the refused ones, and the
     values that it knows by name. Keywords of -z are written `-z NAME`."""
-    source = read("src/driver/cli.npk")
+    source = "".join(read(f"src/driver/{name}.npk") for name in ("cli", "option_values", "z_keywords"))
     bodies = dict(re.findall(r"^(?:pub )?func:(\w+) = [^\n]*\{\n(.*?)^\};", source, re.M | re.S))
     known = {name for body in ("takes_value", "is_ignored_flag", "is_ignored_value", "is_unsupported", "apply_value",
                                "apply_input_state", "apply_flag", "apply_optional")
@@ -222,14 +224,13 @@ def options_in_code():
         elif 'if (raw str_eq(v, "none")) { pass Applied.Yes;' in action: # refused with any other value
             silent |= words(condition, "name")
             refused |= words(condition, "name")
-    keywords = words(bodies["apply_z"], "a") | words(bodies["apply_z"], "key")
-    known |= {f"-z {word}" for word in keywords}
+    closed = words(bodies["is_unsupported_z"], "a")
+    known |= {f"-z {word}" for word in words(bodies["apply_z"], "a") | words(bodies["apply_z"], "key") | closed}
+    refused |= {f"-z {word}" for word in closed}
     for condition, action in BRANCH.findall(bodies["apply_z"]):
         found = {f"-z {word}" for word in words(condition, "a")}
         if action.strip() == "pass Applied.Yes;":
             silent |= found
-        elif "CLI_UNSUPPORTED_OPT" in action:
-            refused |= found
     return known - {"z"}, silent, refused, words(source, "v")
 
 
@@ -273,18 +274,23 @@ VALUES = {
     "l": "work", "library": "work",
     "T": "place.ld", "script": "place.ld", "dT": "place.ld", "default-script": "place.ld", "just-symbols": "host", "defsym": "zero=0", "section-start": ".text=0x500000",
     "version-script": "versions.map", "dynamic-list": "names.list", "export-dynamic-symbol-list": "names.list",
+    "retain-symbols-file": "kept.list",
     "exclude-libs": "ALL", "unresolved-symbols": "report-all", "orphan-handling": "place",
     "hash-style": "both", "pack-dyn-relocs": "relr", "build-id": "0x1234", "package-metadata": '{"type":"none"}',
     "Map": "out.map", "json-diag": "out.json", "dependency-file": "out.d", "compress-debug-sections": "zstd", "-z cet-report": "error",
     "-z start-stop-visibility": "hidden",
-    "demangle": "gnu-v3", "sort-section": "name",
-    "FORMAT": "default", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
+    "-z lam-report": "error", "-z lam-u48-report": "error", "-z lam-u57-report": "error", "-z call-nop": "suffix-nop",
+    "demangle": "gnu-v3", "sort-section": "name", "a": "default", "rsp-quoting": "posix",
+    "remap-inputs": "nothing.o=other.o", "remap-inputs-file": "files.list", "why-extract": "why.txt",
+    "print-archive-stats": "stats.txt", "undefined-glob": "wor?", "N": "3",
+    "compress-sections": ".comm*=zlib", "reproduce": "case.tar", "-z isa-level-report": "all",
+    "FORMAT": "default", "LEVEL": "2", "SYMBOL": "_start", "ADDRESS": "0x500000", "SIZE": "0x10000", "PATTERN": "_st*", "DIR": ".", "NAME": "libx.so.1",
 }
 # What has to stand in front of an option, or behind it.
 PARTNERS = {"pop-state": ("--push-state", None), "start-group": (None, "--end-group"), "(": (None, "-)"),
             "end-group": ("--start-group", None), ")": ("-(", None),
             "start-lib": (None, "--end-lib"), "end-lib": ("--start-lib", None),
-            **{name: ("-shared", None) for name in ("F", "filter", "f", "auxiliary")}}
+            **{name: ("-shared", None) for name in ("F", "filter", "f", "auxiliary", "no-define-common")}}
 # With these, a shared library is an error.
 ONLY_STATIC = {"r", "i", "relocatable", "Ur"}
 
@@ -303,7 +309,7 @@ def check_options(links):
         for name in sorted(code - described):
             fault(where, f"{name} isn't described{place}")
         for name in sorted(described - code):
-            fault(where, f"{name} is described{place}, but cli.npk doesn't treat it so")
+            fault(where, f"{name} is described{place}, but the parser doesn't treat it so")
     for name, times in collections.Counter(option.name for option in options).items():
         if times > 1 and name != "icf":
             fault(where, f"{name} is described {times} times")
@@ -440,7 +446,7 @@ def check_messages(links, codes):
 
 # A statement with each word that is refused, and whether it stands in a section.
 UNSUPPORTED = {
-    "INHIBIT_COMMON_ALLOCATION": "INHIBIT_COMMON_ALLOCATION", "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
+    "ASCII": 'SECTIONS { .a : { ASCII (8) "text" } }', "SPECIAL": "SECTIONS { .a : SPECIAL { *(.a) } }",
 }
 
 

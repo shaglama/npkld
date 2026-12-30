@@ -16,7 +16,7 @@ What npkld follows, and the versions of the tools that it is built and tested wi
 | Names of C++ | [*Itanium C++ ABI*](https://itanium-cxx-abi.github.io/cxx-abi/abi.html), section 5.1 |
 | Debug information | *DWARF Debugging Information Format*, versions 2 to 5: the line tables, for messages, and what becomes of references to dropped code |
 | Package notes | [UAPI.8](https://uapi-group.org/specifications/specs/package_metadata_for_executable_files/), *Package Metadata for Executable Files*, version 1.0 |
-| Digests for the build ID | RFC 7693 (BLAKE2b), FIPS 180-4 (SHA-1, SHA-256) |
+| Digests for the build ID | RFC 7693 (BLAKE2b), FIPS 180-4 (SHA-1, SHA-256), RFC 1321 (MD5) |
 | Linker scripts and options | the manual of GNU ld 2.46, and what ld.lld 20.1.8 does. Where they differ, see [DIFFERENCES.md](DIFFERENCES.md). |
 
 ## Tools

@@ -340,6 +340,7 @@ pub struct:SlotPlan = {
     SymId:tls_base;        // _TLS_MODULE_BASE_ if the linker made it, or NO_SYM
     bool:has_static_tls;
     bool:has_descriptors;  // TLS descriptors are left for the loader
+    SecId:text_reloc_in;   // the last section found that the loader writes to though it isn't writable
     int64:got_count;
     int64:plt_count;
     int64:plt_got_count;
@@ -418,6 +419,8 @@ pub struct:DynTables = {
     int64:verdef_num;
     int64:verneed_num;
     int64:eh_listed;     // entries of .eh_frame_hdr
+    uint64:stub_frames_at; // where .eh_frame has the records of the linker's stubs,
+    int64:stub_cie;        // and the inputs' CIE that they use, or -1
 };
 
 // Parsed .eh_frame CIE & FDE records (WP-10, WP-28).
@@ -430,10 +433,15 @@ pub struct:EhCie = {
     bool:is_64bit_len;
     uint8:fde_enc;       // 'R' pointer encoding
     uint8:lsda_enc;      // 'L' pointer encoding
+    uint8:pers_enc;      // 'P' pointer encoding
+    uint64:fde_enc_at;   // where its section has these three, or 0
+    uint64:lsda_enc_at;
+    uint64:pers_enc_at;
     int64:pers_rel;      // the relocation of its personality routine, or -1
     int64:first_rel;     // relocations that may lie in the record, numbered in its section
     int64:rel_count;
     bool:live;
+    bool:loose;          // the output has distances for the addresses that it and its FDEs hold
     int64:canon_cie;     // deduplicated canonical CIE index
     uint64:out_offset;
 };
@@ -472,6 +480,7 @@ pub struct:ArchiveMember = {
     int64:file_off;      // offset of member header inside archive raw_bytes
     int64:data_off;      // offset of member payload in Session.raw_bytes (or -1 for unextracted thin)
     int64:data_len;
+    int64:inside;        // in a thin archive: `name` is an archive, which has this member's header here; or 0
     bool:extracted;
 };
 
@@ -482,6 +491,13 @@ pub struct:ArchiveOffer = {
     int64:member;        // in Session.archive_members
 };
 
+// A member that is in the link, and the symbol for which it was taken, for --why-extract.
+#[derive(Copy)]
+pub struct:TakenMember = {
+    FileId:file;
+    SymId:sym;
+};
+
 #[derive(Copy)]
 pub struct:Archive = {
     StrId:path;
@@ -489,6 +505,7 @@ pub struct:Archive = {
     StrId:dir;           // directory containing the archive (for thin archives)
     bool:is_thin;
     bool:is_object;      // it's no archive, but an object behind --start-lib
+    bool:is_nested;      // only a thin archive names it, and that one has the index for its members
     int64:last_pos;      // InputFile.pos of its last mention, for --warn-backrefs
     int64:first_member;  // range in Session.archive_members
     int64:member_count;
@@ -754,6 +771,7 @@ pub struct:ScrOutSec = {
     // For this link:
     OutSecId:out;        // NO_OUT_SEC if it isn't in the output
     bool:has_symbols;    // it assigns to some
+    bool:writable;       // because something in it is
     int64:memory;        // in Script.memories, or -1
     int64:load_memory;
     int64:first_tail;    // range in Session.members: what no pattern in it takes

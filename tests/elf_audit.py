@@ -2,9 +2,8 @@
 """Independent ELF64 output auditor for npkld (doc 04 section 2, WP-36).
 
 Shares zero code with npkld. Parses an output ELF64 file and optional input
-object files, verifies all 10 checks (Mapping, Sections, Relro, Exports, GnuHash, DynamicTags,
-Relocations, KeptRelocations, Stubs, UnwindTable,
-Compressed), and emits ElfAuditReportV1 JSON.
+object files, makes its checks (Mapping, Sections, Relro, Exports, GnuHash, Versions, DynamicTags,
+Relocations, KeptRelocations, Stubs, UnwindTable, Compressed), and emits ElfAuditReportV1 JSON.
 """
 
 import argparse
@@ -21,7 +20,7 @@ try:
 except ImportError:
     zstd = None  # it came with Python 3.14
 
-AUDIT_VERSION = "1.3.0"
+AUDIT_VERSION = "1.4.0"
 
 PT_LOAD = 1
 PT_DYNAMIC = 2
@@ -100,6 +99,7 @@ DT_SONAME = 14
 DT_RPATH = 15
 DT_PLTREL = 20
 DT_DEBUG = 21
+DT_TEXTREL = 22
 DT_JMPREL = 23
 DT_INIT_ARRAY = 25
 DT_FINI_ARRAY = 26
@@ -122,6 +122,7 @@ DT_VERNEED = 0x6FFFFFFE
 DT_VERNEEDNUM = 0x6FFFFFFF
 
 DF_SYMBOLIC = 0x2
+DF_TEXTREL = 0x4
 DF_BIND_NOW = 0x8
 DF_STATIC_TLS = 0x10
 DF_1_NOW = 0x1
@@ -199,14 +200,14 @@ HOLD_OFFSET = (R_X86_64_GOTTPOFF, 44, 47, 50)
 
 def gnu_hash(name: str) -> int:
     h = 5381
-    for b in name.encode("utf-8"):
+    for b in name.encode("utf-8", errors="surrogateescape"):
         h = ((h << 5) + h + b) & 0xFFFFFFFF
     return h
 
 
 def sysv_hash(name: str) -> int:
     h = 0
-    for b in name.encode("utf-8"):
+    for b in name.encode("utf-8", errors="surrogateescape"):
         h = ((h << 4) + b) & 0xFFFFFFFF
         h ^= (h >> 24) & 0xF0
         h &= 0x0FFFFFFF
@@ -223,7 +224,7 @@ def read_cstr(blob: bytes, off: int) -> str:
     end = blob.find(b"\x00", off)
     if end == -1:
         end = len(blob)
-    return blob[off:end].decode("utf-8", errors="replace")
+    return blob[off:end].decode("utf-8", errors="surrogateescape")  # a name may be any bytes
 
 
 class ElfFile:
@@ -798,6 +799,96 @@ def check_gnu_hash(elf: ElfFile) -> dict:
     return out
 
 
+def chain(raw: bytes, at: int, layout: str, count: int):
+    """`count` records from `at` on. Each one ends with the distance to the next, and the last one with 0."""
+    for left in range(count - 1, -1, -1):
+        if at < 0 or at + struct.calcsize(layout) > len(raw):
+            raise ValueError(f"a record at {at:#x} isn't inside its section")
+        record = struct.unpack_from(layout, raw, at)
+        if bool(record[-1]) != bool(left):
+            raise ValueError(f"the record at {at:#x} says that the next one is {record[-1]} bytes on, and {left} are left")
+        yield at, record[:-1]
+        at += record[-1]
+
+
+def check_versions(elf: ElfFile) -> dict:
+    """The versions that a library defines (.gnu.version_d), those that the image needs of its libraries
+    (.gnu.version_r), and which of all of them each name has (.gnu.version)."""
+    defined, needed, names = (elf.section_by_type(t) for t in (SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_GNU_VERSYM))
+    if not (defined or needed or names):
+        return {"name": "Versions", "result": "DoesNotApply", "examined": 0}
+    findings, examined = [], 0
+    entries = elf.read_dynamic()
+    tags = dict(entries)
+    for sh, tag, count_tag in ((defined, DT_VERDEF, DT_VERDEFNUM), (needed, DT_VERNEED, DT_VERNEEDNUM), (names, DT_VERSYM, None)):
+        if not sh:
+            continue
+        if tags.get(tag) != sh["sh_addr"]:
+            findings.append(f"{sh['name']} is at {sh['sh_addr']:#x}, and .dynamic says {tags.get(tag)}")
+        if count_tag and tags.get(count_tag) != sh["sh_info"]:
+            findings.append(f"{sh['name']} has {sh['sh_info']} records, and .dynamic says {tags.get(count_tag)}")
+
+    def strings(sh: dict) -> bytes:
+        return elf.section_bytes(elf.shdrs[sh["sh_link"]]) if sh["sh_link"] < len(elf.shdrs) else b""
+
+    own, all_of_them = set(), {0: "", 1: ""}  # by number: 0 is for local names, 1 for those without a version
+
+    def enter(number: int, hashed: int, version: str):
+        if hashed != sysv_hash(version):
+            findings.append(f"version {version} has the hash {hashed:#x}, not {sysv_hash(version):#x}")
+        if number in all_of_them and (number, version) != (1, all_of_them[1]):
+            findings.append(f"version {version} has the number {number}, as {all_of_them[number]!r} does")
+        all_of_them[number] = version
+
+    try:
+        if defined:
+            raw, text = elf.section_bytes(defined), strings(defined)
+            for at, (form, flags, number, count, hashed, first) in chain(raw, 0, "<HHHHIII", defined["sh_info"]):
+                parts = [read_cstr(text, name) for _, (name,) in chain(raw, at + first, "<II", count)]
+                examined += 1
+                # The first record is about the library itself.
+                if (form, flags & 1, number == 1) != (1, int(at == 0), at == 0) or not parts:
+                    findings.append(f"{defined['name']}+{at:#x}: form {form}, flags {flags}, number {number}, {count} names")
+                    continue
+                if at == 0:
+                    called = [read_cstr(text, v) for t, v in entries if t == DT_SONAME]
+                    if called and called != parts:
+                        findings.append(f"the library is called {parts} here, and its DT_SONAME is {called}")
+                    all_of_them[1] = parts[0]
+                enter(number, hashed, parts[0])
+                own.add(number)
+        if needed:
+            raw, text = elf.section_bytes(needed), strings(needed)
+            libraries = [read_cstr(text, v) for t, v in entries if t == DT_NEEDED]
+            for at, (form, count, file, first) in chain(raw, 0, "<HHIII", needed["sh_info"]):
+                library = read_cstr(text, file)
+                if form != 1 or library not in libraries:
+                    findings.append(f"{needed['name']}+{at:#x}: form {form}, versions of {library}, needed are {libraries}")
+                for _, (hashed, flags, number, name) in chain(raw, at + first, "<IHHII", count):
+                    examined += 1
+                    enter(number, hashed, read_cstr(text, name))
+    except ValueError as damaged:
+        findings.append(str(damaged))
+    if names:
+        syms = elf.read_symtab(SHT_DYNSYM)
+        raw = elf.section_bytes(names)
+        numbers = [n & 0x7FFF for n in struct.unpack(f"<{len(raw) // 2}H", raw[:len(raw) // 2 * 2])]
+        if len(numbers) != len(syms):
+            findings.append(f"{len(numbers)} numbers for {len(syms)} names")
+        for sym, number in zip(syms, numbers):
+            examined += 1
+            if number not in all_of_them:
+                findings.append(f"{sym['name']} has the version {number}, which isn't there")
+            elif sym["shndx"] == SHN_UNDEF and number > 1 and number in own:
+                findings.append(f"{sym['name']} is another file's, and has the version {all_of_them[number]} of this one")
+    elif own or len(all_of_them) > 2:
+        findings.append("there are versions, but no .gnu.version")
+    out = {"name": "Versions", "result": "Failed" if findings else "Passed", "examined": examined}
+    if findings:
+        out["findings"] = findings[:20]
+    return out
+
+
 def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
     has_dyn = any(p["p_type"] == PT_DYNAMIC for p in elf.phdrs)
     if not has_dyn:
@@ -890,6 +981,9 @@ def check_dynamic_tags(elf: ElfFile, link_mode: str, zf: dict) -> dict:
     else:
         if (df & DF_BIND_NOW) or (df1 & DF_1_NOW):
             findings.append("-z lazy must not set DF_BIND_NOW / DF_1_NOW")
+
+    if (DT_TEXTREL in tags) != bool(df & DF_TEXTREL):
+        findings.append("DT_TEXTREL and DF_TEXTREL don't agree")
 
     if link_mode in ("PieExec", "StaticPie"):
         if not (df1 & DF_1_PIE):
@@ -1094,8 +1188,8 @@ def check_packed(elf: ElfFile, findings: list) -> dict:
     held = {}
     for place in packed_places(elf.section_bytes(sh)):
         home = next((p for p in loads if p["p_vaddr"] <= place and place + 8 <= p["p_vaddr"] + p["p_filesz"]), None)
-        if home is None or home["p_flags"] & PF_W == 0:
-            findings.append(f".relr.dyn: {place:#x} isn't in the writable part of the file")
+        if home is None:
+            findings.append(f".relr.dyn: {place:#x} isn't in the file")
             continue
         if place in held:
             findings.append(f".relr.dyn: {place:#x} is moved twice")
@@ -1195,6 +1289,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
     # Part A: every relocation the output leaves to the loader or to itself.
     moved = check_packed(elf, findings)
     examined += len(moved)
+    places = set(moved)
     for rname in (".rela.dyn", ".rela.plt", ".rela.iplt"):
         rsh = elf.section_by_name(rname)
         if not rsh or rsh["sh_size"] == 0:
@@ -1211,6 +1306,7 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
                 findings.append(f"{rname}[{i}]: r_sym {r_sym} >= dynsym len {len(dynsyms)}")
             if not any(p["p_vaddr"] <= r_off < p["p_vaddr"] + p["p_memsz"] for p in loads):
                 findings.append(f"{rname}[{i}]: r_offset {r_off:#x} outside PT_LOAD")
+            places.add(r_off)
             if rname == ".rela.dyn":
                 if r_type == R_X86_64_RELATIVE:
                     if r_off in moved:
@@ -1228,6 +1324,15 @@ def check_relocations(elf: ElfFile, input_paths: list, link_mode: str, zf: dict)
                 findings.append(f".rela.plt[{i}]: unexpected r_type {r_type}")
             elif rname == ".rela.iplt" and r_type != R_X86_64_IRELATIVE:
                 findings.append(f".rela.iplt[{i}]: unexpected r_type {r_type}")
+
+    # The loader only makes read-only memory writable if it's told to.
+    fixed = [p for p in loads if p["p_flags"] & PF_W == 0]
+    text = sorted(r_off for r_off in places if any(p["p_vaddr"] <= r_off < p["p_vaddr"] + p["p_memsz"] for p in fixed))
+    told = any(tag == DT_TEXTREL for tag, _ in elf.read_dynamic())
+    if text and not told:
+        findings.append(f"a relocation at {text[0]:#x}, which isn't writable, without DT_TEXTREL")
+    if told and not text:
+        findings.append("DT_TEXTREL without a relocation in memory that isn't writable")
 
     # Part B: the fields that the linker filled in itself. With an archive among the
     # inputs, --gc-sections or a script the model can't tell what goes where.
@@ -1424,7 +1529,7 @@ def decode_eh_ptr(buf: bytes, pos: int, enc: int, field_va: int):
         pos += 8
     else:
         return 0, pos
-    if app == 0x10:  # DW_EH_PE_pcrel
+    if app == 0x10 and v:  # DW_EH_PE_pcrel. 0 says that there's none
         v = (field_va + v) & 0xFFFFFFFFFFFFFFFF
     return v, pos
 
@@ -1534,8 +1639,18 @@ def check_unwind_table(elf: ElfFile) -> dict:
 
     findings = []
     examined = 0
-    cies = {}  # offset_in_eh -> fde_enc
+    cies = {}  # offset_in_eh -> fde_enc, lsda_enc
     fdes = {}  # fde_va -> pc_begin
+    # What can be loaded anywhere holds no address, unless the loader fills it in.
+    moves = eh_sh and elf.e_type == 3
+    filled = KeptFields(elf).loader if moves else {}
+
+    def pointer(at: int, enc: int, what: str) -> int:
+        """The pointer at `at` of .eh_frame, and the end of it."""
+        value, end = decode_eh_ptr(raw, at, enc, eh_sh["sh_addr"] + at)
+        if moves and value and enc != 0xFF and not enc & 0x70 and eh_sh["sh_addr"] + at not in filled:
+            findings.append(f".eh_frame+{at:#x} holds the address of {what} as it is, and it moves")
+        return value, end
 
     if eh_sh:
         raw = elf.section_bytes(eh_sh)
@@ -1573,7 +1688,7 @@ def check_unwind_table(elf: ElfFile) -> dict:
                     p += 1
                 else:
                     _, p = read_uleb(raw, p)
-                fde_enc = 0x00
+                fde_enc, lsda_enc = 0x00, 0xFF
                 if aug.startswith("z"):
                     alen, p = read_uleb(raw, p)
                     aend = p + alen
@@ -1582,21 +1697,27 @@ def check_unwind_table(elf: ElfFile) -> dict:
                             fde_enc = raw[p]
                             p += 1
                         elif ch == "L" and p < aend:
+                            lsda_enc = raw[p]
                             p += 1
                         elif ch == "P" and p < aend:
                             penc = raw[p]
                             p += 1
-                            _, p = decode_eh_ptr(raw, p, penc, eh_sh["sh_addr"] + p)
-                cies[pos] = fde_enc
+                            _, p = pointer(p, penc, "a routine")
+                cies[pos] = fde_enc, lsda_enc
             else:
                 cie_off = (pos + hdr_sz) - cid
                 if cie_off not in cies:
                     findings.append(f".eh_frame FDE at +{pos:#x} has invalid CIE_pointer -> {cie_off:#x}")
                 else:
-                    fde_enc = cies[cie_off]
-                    pc_pos = pos + hdr_sz + 4
-                    pc_begin, _ = decode_eh_ptr(raw, pc_pos, fde_enc, eh_sh["sh_addr"] + pc_pos)
+                    fde_enc, lsda_enc = cies[cie_off]
+                    pc_begin, p = pointer(pos + hdr_sz + 4, fde_enc, "code")
                     fdes[eh_sh["sh_addr"] + pos] = pc_begin
+                    p += decode_eh_ptr(bytes(8), 0, fde_enc & 0x0F, 0)[1]  # how long the code is
+                    if lsda_enc != 0xFF and p < rec_end:
+                        alen, p = read_uleb(raw, p)
+                        size = decode_eh_ptr(bytes(8), 0, lsda_enc, 0)[1]
+                        if size <= alen <= rec_end - p:
+                            pointer(p, lsda_enc, "language data")
             pos = rec_end
 
     if hdr_sh:
@@ -1670,6 +1791,18 @@ def check_compressed(elf: ElfFile) -> dict:
     return out
 
 
+def check_tables(elf: ElfFile) -> list:
+    """Whatever can be seen from the file alone, without the options and inputs it was made with."""
+    return [
+        check_gnu_hash(elf),
+        check_versions(elf),
+        check_kept_relocs(elf),
+        check_stubs(elf),
+        check_unwind_table(elf),
+        check_compressed(elf),
+    ]
+
+
 def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -> dict:
     data = Path(output_path).read_bytes()
     elf = ElfFile(data, output_path)
@@ -1681,13 +1814,9 @@ def audit_elf(output_path: str, link_mode: str, link_args: list, inputs: list) -
         check_sections(elf),
         check_relro(elf, zf),
         check_exports(elf, link_mode, zf, inputs),
-        check_gnu_hash(elf),
         check_dynamic_tags(elf, link_mode, zf),
         check_relocations(elf, inputs, link_mode, zf),
-        check_kept_relocs(elf),
-        check_stubs(elf),
-        check_unwind_table(elf),
-        check_compressed(elf),
+        *check_tables(elf),
     ]
 
     return {

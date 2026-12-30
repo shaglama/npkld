@@ -109,6 +109,7 @@ pub func:put_plain_contents = bool(Session->:s) never fails {
     drop put_script_data(s, img);
     drop emit_property_note(s, img);
     drop emit_package_note(s, img);
+    drop emit_signature(s, img);
     pass true;
 };
 
@@ -306,7 +307,7 @@ pub struct:FileHeader = {
     uint8:os_abi;
     uint64:entry;
     int64:phdrs;         // how many program headers there are, right behind this one
-    int64:sections;      // where the section headers are
+    int64:sections;      // where the section headers are, or 0 if there are none
     int64:section_count; // the last one is that of their names
 };
 
@@ -329,6 +330,7 @@ pub func:put_file_header = NIL(uint8[]:img, FileHeader:h) never fails {
     drop patch_u16(img, 52i64, ELF64_EHDR_SIZE);
     drop patch_u16(img, 54i64, is (h.e_type == ET_REL) : 0u16 : ELF64_PHDR_SIZE);
     drop patch_u16(img, 56i64, h.phdrs =>! uint16);
+    if (h.sections == 0i64) { pass NIL; }
     drop patch_u16(img, 58i64, ELF64_SHDR_SIZE);
     // Numbers that 16 bits don't hold are in the first section header.
     bool:many = h.section_count >= (SHN_LORESERVE => int64);
@@ -378,9 +380,12 @@ pub func:write_output = bool(Session->:s, int64:mode) never fails {
 pub func:emit_output = bool(Session->:s) never fails {
     if (!(raw put_contents(s))) { pass false; }
     if (s.opts.mode != LinkMode.FlatBinary) {
-        drop pack_debug_sections(s);
         List<SecHeader>:headers = raw list_init::<SecHeader>(s.out_secs.count + 4i64);
-        int64:sections = raw append_tables(s, @headers);
+        int64:sections = 0i64;
+        if (!s.opts.no_sec_headers) {
+            drop pack_sections(s);
+            sections = raw append_tables(s, @headers);
+        }
         uint8[]:img = raw region_view(s.img_map);
         drop put_file_header(img, raw file_header(s, sections, headers.count));
         drop put_program_headers(s, img);

@@ -1,5 +1,6 @@
 """What the output file consists of."""
 
+import random
 import re
 import struct
 
@@ -11,10 +12,10 @@ R_X86_64_JUMP_SLOT = 7
 RET = ".text\n.globl _start\n.type _start,@function\n_start: ret\n"
 
 
-def property_note(features=None, isa=None):
+def property_note(features=None, isa=None, used=None):
     """Assembler for a .note.gnu.property with these values."""
     words = []
-    for number, value in ((0xC0000002, features), (0xC0008002, isa)):
+    for number, value in ((0xC0000002, features), (0xC0008002, isa), (0xC0010002, used)):
         if value is not None:
             words += [number, 4, value, 0]
     body = "".join(f" .long {w}\n" for w in words)
@@ -31,7 +32,7 @@ def properties(elf):
     at = 16
     while at < len(data):
         number, length = struct.unpack_from("<II", data, at)
-        found[number], = struct.unpack_from("<I", data, at + 8)
+        found[number] = struct.unpack_from("<I", data, at + 8)[0] if length else 0
         at += 8 + (length + 7 & ~7)
     return found
 
@@ -275,6 +276,52 @@ def equal_strings_are_stored_once(t):
     expect(elf.data.count(b"the same words"), 1, "copies of the string")
     comment = [c for c in elf.content(".comment").split(b"\0") if c and b"LLD" not in c]
     expect(len(comment), len(set(comment)), "distinct strings in .comment")
+
+
+@case(differs={"bfd": "does that without being asked"})
+def strings_share_their_ends(t):
+    """With -O2, a string that another one ends with is a part of that."""
+    texts = ["hello world", "world", "d", "world!", "held"]
+    a = t.obj("a.c", f"""
+        int printf(const char *, ...);
+        const char *all[] = {{ {", ".join(f'"{text}"' for text in texts)} }};
+        int main(void) {{ for (int i = 0; i < 5; i++) printf("%s,%ld;", all[i], (long)(all[i] - all[0])); }}""", "-O1")
+    for options, shared in ([], False), (["-Wl,-O1"], False), (["-Wl,-O2"], True), (["-Wl,-O3"], True), (["-Wl,-O2,-O0"], False):
+        places = dict(word.split(",") for word in t.run(t.link("p", a, *options)).out.split(";")[:5])
+        expect(list(places), texts, f"strings with {options}")
+        expect((places["world"] == "6", places["d"] in ("10", str(int(places["held"]) + 3))), (shared, shared), f"places with {options}")
+    t.refused(t.cc_link("p", a, "-Wl,-Ofast"), "NPKLD-CLI-001", "fast")
+
+
+@case
+def strings_with_all_kinds_of_ends(t):
+    """Whatever strings there are, of characters of 1, 2 or 4 bytes, each reference finds its own."""
+    rng = random.Random(6)
+    for width, align in (1, 1), (1, 2), (1, 8), (2, 2), (2, 8), (4, 4):
+        alphabet = [1, 0x61, 0xFF] if width == 1 else [1, 0x100, 0x8000] if width == 2 else [1, 0x100, 0x80000000]
+        strings = [()]
+        for _ in range(500):  # most end like an earlier one, some with very much of it
+            end = rng.choice(strings)[-rng.randrange(1, 40):] if rng.random() < 0.8 else ()
+            strings.append(tuple(rng.choices(alphabet, k=rng.randrange(4))) + end)
+        size = {1: ".byte", 2: ".2byte", 4: ".4byte"}[width]
+        objs = []
+        for name, some in ("a", strings[:300]), ("b", strings[300:]):
+            text = "".join(f".balign {align}\n.L{i}: {size} {', '.join(map(str, (*one, 0)))}\n" for i, one in enumerate(some))
+            table = "".join(f".quad .L{i}\n" for i in range(len(some)))
+            objs.append(t.obj(f"{name}.s", f'.section .rodata.str{width}.{align},"aMS",@progbits,{width}\n{text}.data\n{table}'
+                              + RET * (name == "a")))
+        t.ld("ab.o", "-r", "-O2", *objs)
+        for inputs in objs, ["ab.o"]:
+            elf = t.elf(t.ld("p", "-O2", *inputs))
+            home, data = elf.section(".rodata"), elf.content(".rodata")
+            for string, (address,) in zip(strings, struct.iter_unpack("<Q", elf.content(".data")), strict=True):
+                at = address - home["sh_addr"]
+                found = tuple(int.from_bytes(data[k:k + width], "little") for k in range(at, at + (len(string) + 1) * width, width))
+                expect((found, address % align), ((*string, 0), 0), f"a string of {width}-byte characters aligned to {align}")
+            if t.npkld and width == align:
+                there = set(strings)
+                whole = there - {one[k:] for one in there for k in range(1, len(one) + 1)}
+                expect(len(data), sum((len(one) + 1) * width for one in whole), f"size for {width}-byte characters")
 
 
 # Prints the strings that a table of distances refers to, and the one that by_code() finds.
@@ -553,8 +600,8 @@ def objects_without_protection_are_reported(t):
         named = [name for name in (full, half, none) if name in r.err]
         expect(named, [] if how == "none" else [half, none], f"objects with {how}")
     if t.npkld:
-        expect_in("half.o: object doesn't have the properties that -z cet-report looks for: SHSTK", r.err)
-        expect_in("none.o: object doesn't have the properties that -z cet-report looks for: IBT and SHSTK", r.err)
+        expect_in("half.o: object doesn't have the properties that an option asks for: SHSTK", r.err)
+        expect_in("none.o: object doesn't have the properties that an option asks for: IBT and SHSTK", r.err)
         # What an option claims is nobody's fault.
         r = t.ld_try("-o", "p", "-z", "cet-report=error", "-z", "shstk", full, half)
         expect((r.rc, r.err), (0, ""), "with -z shstk")

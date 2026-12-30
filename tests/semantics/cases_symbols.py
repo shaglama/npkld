@@ -1,11 +1,13 @@
 """Symbol resolution: which definition a name means, and what modules share."""
 
 import os
+import re
 
 from harness import (DT_NEEDED, DT_RUNPATH, LLVM_BIN, PT_LOAD, SHN_ABS, SHN_UNDEF, SHT_DYNSYM, STB_GLOBAL, STB_LOCAL,
                      STB_WEAK, STT_FUNC, STT_GNU_IFUNC, STV_DEFAULT, STV_HIDDEN, STV_PROTECTED, case, expect, expect_in,
                      expect_not_in)
 
+DT_TEXTREL = 22
 MODES = {"pie": ("-fPIE", "-pie"), "static": ("-static",), "no-pie": ("-fno-pie", "-no-pie")}
 
 
@@ -65,6 +67,231 @@ def record_of_no_code_hides_no_other(t):
     result = t.cc_link("p", "m.o", "a.o", cc="g++")
     expect((result.rc, result.err), (0, ""), "the link")
     t.prints("p", "caught")
+
+
+# Functions that call each other, down to one that throws. Their unwind records hold addresses, of 8 bytes and of 4.
+OWN_RECORDS = """
+        .text
+        .hidden wide, short
+        .globl wide
+        wide: sub $8, %rsp
+        call thrower
+        add $8, %rsp
+        ret
+        .globl short
+        short: sub $8, %rsp
+        call wide
+        add $8, %rsp
+        ret
+        end:
+        .section .eh_frame,"a",@unwind
+        .macro record format, size, code, stop
+        1: .long 3f - 2f
+        2: .long 0
+        .byte 1
+        .string "zR"
+        .byte 1, 0x78, 16, 1, \\format, 0x0c, 7, 8, 0x90, 1
+        .balign 8
+        3: .long 5f - 4f
+        4: .long 4b - 1b
+        .\\size \\code, \\stop - \\code
+        .byte 0, 0x44, 0x0e, 16, 0x49, 0x0e, 8
+        .balign 8
+        5:
+        .endm
+        record 0, quad, wide, short
+        record 3, long, short, end
+"""
+
+
+@case(differs={"lld": "refuses it", "bfd": "refuses short addresses"})
+def unwind_records_need_no_loader(t):
+    """Where an image can be loaded anywhere, addresses in its unwind records become distances. The loader has
+    nothing to do with them, so -z notext isn't needed either."""
+    # Of this one, nothing but the record holds addresses, since it catches without naming a type.
+    guard = t.obj("guard.cc", """
+        int shorter(int) __asm__("short");
+        int guard(int n) { try { return shorter(n); } catch (...) { return n + 1; } }""", "-O1", "-fno-pie")
+    expect({r[1] for r in t.elf(guard).relocs(".rela.eh_frame")}, {2, 10}, "types of relocations in it")
+    main = t.obj("main.cc", """
+        #include <cstdio>
+        int guard(int); int main() { printf("%d\\n", guard(4)); }""", "-fPIC")
+    parts = [guard, t.obj("own.s", OWN_RECORDS), t.obj("thrower.cc", 'extern "C" void thrower(int n) { throw n; }', "-fPIC")]
+    t.link("libguard.so", *parts, "-shared", cc="g++")
+    for name, args in (("moved", [main, *parts, "-pie"]), ("alone", [main, *parts, "-static-pie"]),
+                       ("fixed", [main, *parts, "-no-pie"]), ("user", [main, "libguard.so"])):
+        t.prints(t.link(name, *args, cc="g++"), "5")
+    for name in ("moved", "alone", "libguard.so"):
+        elf = t.elf(name)
+        start, size = (elf.section(".eh_frame")[what] for what in ("sh_addr", "sh_size"))
+        expect([r for r in elf.relocs(".rela.dyn") if start <= r[0] < start + size], [], f"what the loader changes in {name}")
+        expect(elf.dynamic(DT_TEXTREL), [], f"mark of {name}")
+    # With --emit-relocs they say what's there now: distances (2, 24), or some to a slot (9).
+    elf = t.elf(t.link("kept", main, *parts, "-pie", "-Wl,--emit-relocs", cc="g++"))
+    kept = {(r[1], r[2]) for r in elf.kept_relocs(".eh_frame")}
+    for one in ((9, "__gxx_personality_v0"), (24, "wide"), (2, "short"), (2, ".gcc_except_table")):
+        expect_in(one, kept, "relocations that are kept")
+    expect({r[1] for r in elf.kept_relocs(".eh_frame")} - {2, 9, 24}, set(), "other types")
+
+
+@case(differs={"lld": "refuses it"})
+def unwind_records_without_their_routine(t):
+    """If nobody defines a weak routine for exceptions, they pass by. That it's absent isn't a distance."""
+    parts = [t.obj("m.cc", """
+        #include <cstdio>
+        extern "C" void thrower() { throw 3; }
+        extern "C" void between();
+        int main() { try { between(); } catch (int n) { std::printf("%d\\n", n); } }""", "-fPIC"), t.obj("between.s", """
+        .weak nobody
+        .globl between
+        .type between, @function
+        between: .cfi_startproc
+        .cfi_personality 0, nobody
+        sub $8, %rsp
+        .cfi_adjust_cfa_offset 8
+        call thrower@PLT
+        add $8, %rsp
+        ret
+        .cfi_endproc""")]
+    for kind in "-pie", "-no-pie", "-static", "-static-pie":
+        t.prints(t.link("p", *parts, kind, cc="g++"), "3")
+
+
+# A program that stops behind each instruction while it calls CALLED, and counts those in the stubs of
+# the linker, and from how many of them the unwinder doesn't find the function that calls.
+STEPPER = """
+    #include <ctype.h>
+    #include <execinfo.h>
+    #include <link.h>
+    #include <signal.h>
+    #include <stdio.h>
+    #include <ucontext.h>
+    OWN
+    extern char __start_calling[], __stop_calling[];
+    static unsigned long low, high;
+    static int seen, lost;
+    static int find(struct dl_phdr_info *info, size_t size, void *data) {
+        for (int i = 0; i < info->dlpi_phnum; i++) {
+            const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+            if (p->p_type == PT_LOAD && p->p_flags & PF_X) { low = info->dlpi_addr + p->p_vaddr; high = low + p->p_memsz; }
+        }
+        return 1; // the first one is the program
+    }
+    static int calls(void *at) { return (char *)at >= __start_calling && (char *)at < __stop_calling; }
+    static void step(int number, siginfo_t *info, void *context) {
+        unsigned long at = ((ucontext_t *)context)->uc_mcontext.gregs[REG_RIP];
+        if (at < low || at >= high || calls((void *)at) || at == (unsigned long)DONE) return;
+        void *trace[32]; int found = 0;
+        for (int n = backtrace(trace, 32), i = 0; i < n; i++) found |= calls(trace[i]);
+        seen++; lost += !found;
+    }
+    __attribute__((noinline, section("calling"))) int caller(int x) {
+        __asm__ volatile("pushfq; orl $0x100, (%%rsp); popfq" ::: "cc", "memory"); // the trap flag
+        int got = CALLED(x);
+        __asm__ volatile("pushfq; andl $~0x100, (%%rsp); popfq" ::: "cc", "memory");
+        return got;
+    }
+    int main(void) {
+        void *trace[4]; backtrace(trace, 4); dl_iterate_phdr(find, 0);
+        struct sigaction act = {.sa_sigaction = step, .sa_flags = SA_SIGINFO}; sigaction(SIGTRAP, &act, 0);
+        caller(5);
+        printf("%d %d\\n", seen, lost); }"""
+STEPPED = "-O1", "-D_GNU_SOURCE", "-mno-red-zone", "-fno-builtin"
+
+
+def with_records(t, name):
+    """The ranges of addresses that have an unwind record."""
+    found = re.findall(r"FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", t.must(["readelf", "-wf", name]).out)
+    return {(int(start, 16), int(end, 16)) for start, end in found}
+
+
+@case(differs={"lld": "has no records for stubs"})
+def callers_are_found_from_stubs(t):
+    """Someone who looks at the stack at any moment, as profilers do, finds the caller from each instruction of a stub."""
+    source = STEPPER.replace("OWN", "").replace("DONE", "0")
+    marked = t.obj("marked.c", source, *STEPPED, "-DCALLED=isalnum")
+    plain = t.obj("plain.c", source, *STEPPED, "-DCALLED=isalnum", "-fPIC", "-fcf-protection=none")
+    taken = t.obj("taken.c", "int isalnum(int); int (*get(void))(int) { return isalnum; }", "-O1", "-fPIC", "-fno-builtin")
+    # The first call goes on to the loader, unless that had to find all functions before.
+    for args, steps, home in (([marked, "-no-pie", "-Wl,-z,lazy"], 7, ".plt.sec"), ([marked, "-no-pie", "-Wl,-z,now"], 2, ".plt.sec"),
+                              ([plain, "-pie", "-Wl,-z,lazy"], 5, ".plt"), ([plain, "-pie", "-Wl,-z,now"], 1, ".plt"),
+                              ([plain, taken, "-pie", "-Wl,-z,now"], 1, ".plt.got")):
+        t.prints(t.link("p", *args), f"{steps} 0")
+        ranges = with_records(t, "p")
+        for sh in t.elf("p").shdrs[1:]:
+            if sh["name"] in (".plt", ".plt.got", ".plt.sec"):
+                expect_in((sh["sh_addr"], sh["sh_addr"] + sh["sh_size"]), ranges, f"records with {args}")
+        expect_in(home, t.elf("p").section_names(), "where the stub should be")
+
+
+@case(differs={"lld": "has no records for stubs", "bfd": "has none in a static program"})
+def callers_are_found_from_stubs_of_ifuncs(t):
+    """The same for a function that the program chooses when it starts, in static programs too."""
+    own = """static int one(int x) { return x + 1; } static void *choose(void) { return one; }
+             int chosen(int) __attribute__((ifunc("choose")));"""
+    source = STEPPER.replace("OWN", own).replace("DONE", "one")
+    marked = t.obj("marked.c", source, *STEPPED, "-DCALLED=chosen")
+    plain = t.obj("plain.c", source, *STEPPED, "-DCALLED=chosen", "-fPIC", "-fcf-protection=none")
+    for args in ([marked, "-no-pie"], [plain, "-pie"], [marked, "-static"], [plain, "-static-pie"]):
+        r = t.run(t.link("p", *args))
+        steps, lost = map(int, r.out.split())
+        expect((steps > 0, lost), (True, 0), f"places in the stub, and those from which nobody is found, with {args}")
+
+
+@case(differs={"lld": "has no records for stubs"})
+def records_for_stubs_are_an_extra(t):
+    """They're only added to those of the inputs, and --no-ld-generated-unwind-info leaves them out."""
+    t.link("libf.so", t.obj("f.c", "int f(void){ return 7; }", "-fPIC"), "-shared")
+    call = ".globl _start\n_start: .cfi_startproc\n call f@PLT\n mov %eax, %edi\n mov $60, %eax\n syscall\n .cfi_endproc"
+    a = t.obj("a.s", call)
+    b = t.obj("b.s", call.replace(".cfi_startproc\n", "").replace(".cfi_endproc", ""))
+    dynamic = ["libf.so", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-rpath", str(t.dir)]
+    for args, wanted in ([a], {".text", ".plt"}), ([a, "--no-ld-generated-unwind-info"], {".text"}), (
+            [a, "--no-ld-generated-unwind-info", "--ld-generated-unwind-info"], {".text", ".plt"}), ([b], set()):
+        elf = t.elf(t.ld("p", *args, *dynamic, "--eh-frame-hdr"))
+        starts = {start for start, _ in with_records(t, "p")}
+        expect({sh["name"] for sh in elf.shdrs[1:] if sh["sh_addr"] in starts}, wanted, f"sections with a record with {args}")
+        expect(t.run("p").rc, 7, f"exit code with {args}")
+    # What a CIE of the inputs says otherwise doesn't hold for stubs: here the return address isn't in its place.
+    odd = t.obj("odd.s", call.replace(" call", " .cfi_undefined rip\n .cfi_return_column 15\n call"))
+    for one in odd, a:
+        elf = t.elf(t.ld("p", one, *dynamic, "--eh-frame-hdr"))
+        shown = t.must(["readelf", "-wF", "p"]).out.replace("\n\n", "\n").split("FDE ")
+        record = next(text for text in shown if f"pc={elf.section('.plt')['sh_addr']:016x}" in text)
+        expect_in("rsp+16   c-8", record, "the first line for .plt")
+
+
+@case
+def stubs_far_from_unwind_records(t):
+    """A script can put stubs where no distance in a record reaches. They go without one, and nothing else is wrong."""
+    t.link("libf.so", t.obj("f.c", "int f(void){ return 7; }", "-fPIC"), "-shared")
+    a = t.obj("a.s", """
+        .globl _start
+        _start: call f@PLT
+        mov %eax, %edi
+        mov $60, %eax
+        syscall
+        .section .between,"aw"
+        .byte 1
+        .section .near,"ax"
+        .cfi_startproc
+        ret
+        .cfi_endproc""")
+    # What's in between keeps ld.lld from making one segment of 4 GiB.
+    t.file("s.ld", """SECTIONS {
+        . = 0x400000 + SIZEOF_HEADERS;
+        .interp : { *(.interp) } .gnu.hash : { *(.gnu.hash) } .hash : { *(.hash) } .dynsym : { *(.dynsym) }
+        .dynstr : { *(.dynstr) } .gnu.version : { *(.gnu.version) } .rela.plt : { *(.rela.plt) }
+        .eh_frame_hdr : { *(.eh_frame_hdr) } .eh_frame : { *(.eh_frame) }
+        . = ALIGN(0x1000); .near : { *(.near) }
+        . = ALIGN(0x1000); .between : { *(.between) }
+        . = 0x100000000; .text : { *(.text) } .plt : { *(.plt) }
+        . = ALIGN(0x1000); .dynamic : { *(.dynamic) } .got : { *(.got) } .got.plt : { *(.got.plt) } }""")
+    for more in [], ["--eh-frame-hdr"]:
+        elf = t.elf(t.ld("p", a, "libf.so", "-T", "s.ld", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2", *more))
+        near = elf.section(".near")
+        expect_in((near["sh_addr"], near["sh_addr"] + 1), with_records(t, "p"), "records")
+        expect(t.run("p").rc, 7, f"exit code with {more}")
 
 
 @case
@@ -369,6 +596,30 @@ def thin_archives_name_their_members(t):
     for args in (["libf.a", "lib/libg.a"], ["./libf.a", str(t.dir / "lib/libg.a")], ["-L.", "-Llib", "-lf", "-lg"],
                  ["-Wl,--whole-archive", "libf.a", "lib/../lib/libg.a", "-Wl,--no-whole-archive"]):
         expect(t.run(t.link("p", "main.o", *args)).rc, 42, f"exit code with {args}")
+
+
+@case(differs={"lld": "knows no members of other archives"})
+def thin_archives_with_members_elsewhere(t):
+    """The members may stand in any directory, and may be those of another archive, thin or not."""
+    for name in ("obj", "lib", "other"):
+        (t.dir / name).mkdir()
+    main = t.obj("main.c", "int a(void); int main(void){ return a(); }")
+    for name, then in (("a", "b"), ("b", "c"), ("c", "d"), ("d", "e")):
+        t.obj(f"{name}.c", f"int {then}(void); int {name}(void){{ return {then}(); }}")
+    t.obj("e.c", "int e(void){ return 42; }")
+    os.replace(t.dir / "a.o", t.dir / "obj/a.o")
+    os.replace(t.dir / "c.o", t.dir / "a_name_that_needs_the_long_table.o")
+    t.ar("other/libplain.a", "b.o", "a_name_that_needs_the_long_table.o")
+    t.must(["ar", "rcsT", "other/libthin.a", "d.o"])
+    t.must(["ar", "rcsT", "lib/liball.a", "obj/a.o", "other/libplain.a", "other/libthin.a", str(t.dir / "e.o")])
+    for args in (["lib/liball.a"], [str(t.dir / "lib/liball.a")], ["-Wl,--whole-archive", "lib/liball.a", "-Wl,--no-whole-archive"],
+                 ["lib/liball.a", "other/libplain.a", "lib/liball.a"]):
+        expect(t.run(t.link("p", main, *args)).rc, 42, f"exit code with {args}")
+    said = t.must([t.ld_path, "-r", "--whole-archive", "lib/liball.a", "-o", "r.o", "--trace"]).out
+    if t.npkld:
+        expect(said.split(), ["lib/liball.a(../obj/a.o)", "lib/../other/libplain.a(b.o)",
+                              "lib/../other/libplain.a(a_name_that_needs_the_long_table.o)", "lib/liball.a(../d.o)",
+                              f"lib/liball.a({t.dir}/e.o)"], "the names of the members")
 
 
 @case
@@ -695,6 +946,22 @@ def protected_symbol_is_exported_but_not_replaced(t):
     main = t.obj("m.c", "int printf(const char*, ...); int pf(void){ return 2; } int call(void);"
                  " int main(void){ printf(\"%d %d\\n\", pf(), call()); return 0; }")
     t.prints(t.link("p", main, "libp.so"), "2 1")
+
+
+@case
+def names_of_any_bytes(t):
+    """A name doesn't have to be a text in UTF-8: the loader finds one of other bytes too."""
+    lib = t.obj("lib.c", "int cafX(void) { return 7; } int na_ve(void) { return cafX() + 1; }", "-fPIC")
+    (t.dir / lib).write_bytes((t.dir / lib).read_bytes().replace(b"cafX", b"caf\xe9").replace(b"na_ve", b"na\xc3\xafe"))
+    use = t.obj("use.c", """
+        #include <dlfcn.h>
+        int main(int argc, char **argv) {
+            int (*f)(void) = dlsym(dlopen(argv[1], RTLD_NOW), "caf\\351"), (*g)(void) = dlsym(dlopen(argv[1], RTLD_NOW), "na\\303\\257e");
+            return f && g ? f() * 10 + g() : 1;
+        }""")
+    for style in "gnu", "sysv", "both":
+        t.link("lib.so", "-shared", lib, f"-Wl,--hash-style={style}")
+        expect(t.run(t.link("p", use), t.dir / "lib.so").rc, 78, f"calls with --hash-style={style}")
 
 
 @case

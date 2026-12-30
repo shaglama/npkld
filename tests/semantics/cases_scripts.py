@@ -4,9 +4,10 @@ import struct
 import subprocess
 
 from harness import (LINKERS, PF_R, PF_W, PF_X, PT_GNU_RELRO, PT_LOAD, PT_NOTE, PT_TLS, SHF_ALLOC, SHF_EXECINSTR,
-                     SHF_WRITE, SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in)
+                     SHF_WRITE, SHN_ABS, SHN_COMMON, STB_GLOBAL, STB_LOCAL, STT_FUNC, case, expect, expect_in)
 
 SHT_PROGBITS, SHT_NOTE, SHT_NOBITS = 1, 7, 8
+DT_TEXTREL = 22
 # What a dynamic program needs, for scripts with a layout of their own.
 DYNAMIC = """
   .interp : { *(.interp) } .gnu.hash : { *(.gnu.hash) } .dynsym : { *(.dynsym) } .dynstr : { *(.dynstr) }
@@ -1297,14 +1298,33 @@ def wrong_syntax_is_refused_with_its_line(t):
         t.refused(r, code, also)
 
 
+@case(differs={"lld": "knows no such command"})
+def common_symbols_of_objects_get_their_place(t):
+    """FORCE_COMMON_ALLOCATION: with -r, common symbols go into .bss, as with -d."""
+    a = t.obj("a.c", "int shared;", "-fcommon")
+    for args, there in ([], False), ([script(t, "FORCE_COMMON_ALLOCATION")], True), (["s.ld"], True), (["-d"], True):
+        elf = t.elf(t.ld("o.o", "-r", a, *args))
+        expect((elf.home("shared") == ".bss", elf.sym("shared")["shndx"] == SHN_COMMON), (there, not there), f"with {args}")
+
+
+@case(differs={"lld": "knows no such command"})
+def the_name_of_the_linker_in_a_section(t):
+    """LINKER_VERSION puts the linker's name where it stands, if --enable-linker-version is given."""
+    a = t.obj("a.s", RET + '.data\n .byte 1\n')
+    place = script(t, "SECTIONS { . = 0x401000; .text : { *(.text) } . = 0x402000; .data : { *(.data) LINKER_VERSION; BYTE(7) } }")
+    expect(t.elf(t.ld("p", a, place)).content(".data"), b"\1\7", "without the option")
+    data = t.elf(t.ld("p", a, "--enable-linker-version", place)).content(".data")
+    who = b"npkld " if t.npkld else b"GNU ld "
+    expect((data[:1 + len(who)], data[-2:], data.count(b"\0")), (b"\1" + who, b"\0\7", 1), "with it")
+
+
 @case
 def unsupported_commands_are_named(t):
     """The parts of the language that npkld doesn't have are refused, not ignored."""
     a = t.obj("a.s", RET)
     if not t.npkld:
         return
-    for text, what in (("INHIBIT_COMMON_ALLOCATION", "INHIBIT_COMMON_ALLOCATION"),
-                       ("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
+    for text, what in (("SECTIONS { .text : { *(.text) ASCII (8) \"x\" } }", "ASCII"),
                        ("SECTIONS { .text : SPECIAL { *(.text) } }", "SPECIAL")):
         t.refused(t.ld_try("-o", "p", a, script(t, text)), "NPKLD-SCR-003", what)
     for text in "OUTPUT_FORMAT(elf32-i386)", "TARGET(elf32-i386)":
@@ -1837,6 +1857,37 @@ def arrays_go_by_output_names(t):
     for name, count in ((".init_array", 1), (".data", 0)):
         elf = t.elf(t.ld("p.so", a, "-shared", script(t, text.format(DYNAMIC, name))))
         expect((len(elf.dynamic(25)), elf.dynamic(27)), (count, [8] * count), f"DT_INIT_ARRAY and its size for {name}")
+
+
+@case(differs={"lld": "goes by the section of the object"})
+def addresses_go_by_the_output_section(t):
+    """The loader can fill in an address if the script puts it among what's writable, and only there."""
+    a = t.obj("a.s", """
+        .globl _start
+        _start: movq p(%rip), %rax
+         movl (%rax), %edi
+         movq q(%rip), %rax
+         addl (%rax), %edi
+         movl $60, %eax
+         syscall
+        .section .rodata.q,"a"
+        .balign 8
+        q: .quad own
+        .data
+        .balign 8
+        p: .quad own
+        own: .long 21
+        """)
+    start = "SECTIONS { . = SIZEOF_HEADERS; " + DYNAMIC + " .text : ALIGN(0x1000) { *(.text) } "
+    writable = script(t, start + ".dynamic : ALIGN(0x1000) { *(.dynamic) } .data : { *(.rodata.q) *(.data) } }", "writable.ld")
+    fixed = script(t, start + """ .fixed (READONLY) : ALIGN(0x1000) { *(.data) }
+        .dynamic : ALIGN(0x1000) { *(.dynamic) } .data : { *(.rodata.q) } }""", "fixed.ld")
+    args = [a, "-pie", "-dynamic-linker", "/lib64/ld-linux-x86-64.so.2"]
+    elf = t.elf(t.ld("p", *args, "-z", "text", writable))
+    expect((t.run("p").rc, elf.dynamic(DT_TEXTREL)), (42, []), "exit code and DT_TEXTREL, all writable")
+    t.refused(t.ld_try("-o", "p", *args, "-z", "text", fixed), "NPKLD-REL-003", "a.o:.data")
+    elf = t.elf(t.ld("p", *args, "-z", "notext", fixed))
+    expect((t.run("p").rc, elf.dynamic(DT_TEXTREL)), (42, [0]), "exit code and DT_TEXTREL, not all writable")
 
 
 @case(differs={"lld": "writes a search table without entries"})

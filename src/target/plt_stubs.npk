@@ -76,13 +76,13 @@ func:put_stub = bool(uint8[]:img, int64:pos, uint64:vaddr, uint64:slot, PltSlot-
 };
 
 // A linker script can put the two anywhere.
-func:stub_error = NIL(Session->:s, Made:home, Made:slots, SymId:sym) never fails {
+func:stub_error = bool(Session->:s, Made:home, Made:slots, SymId:sym) never fails {
     string:what = string_concat("a stub in ", raw str_text(s, s.input_secs[(raw made_id(s, home)).i - 1i64].name));
     what = string_concat(what, string_concat(" is more than 2 GiB from ", raw str_text(s, s.input_secs[(raw made_id(s, slots)).i - 1i64].name)));
     Place:p = raw no_place();
     if (sym.i > 0i64) { p.symbol = s.symbols[sym.i - 1i64].name; }
     discard(raw diag_record(s, REL_OVERFLOW, what, p));
-    pass NIL;
+    pass raw is_forgiven(s, REL_OVERFLOW);
 };
 
 // Fill in .plt, .plt.sec, .plt.got and .iplt, and .got.plt with them. False after an error.
@@ -101,7 +101,7 @@ func:put_stubs = bool(Session->:s, uint8[]:img) never fails {
     if (raw has_made(s, Made.Plt)) {
         plt_pos = raw made_pos(s, Made.Plt);
         ok = raw put_plt0(img, plt_pos, plt, got_plt);
-        if (!ok) { drop stub_error(s, Made.Plt, Made.GotPlt, NO_SYM); }
+        if (!ok) { ok = raw stub_error(s, Made.Plt, Made.GotPlt, NO_SYM); }
     }
     for (int64:i in 0i64...s.plt_slots.count) {
         PltSlot:ps = s.plt_slots[i];
@@ -111,8 +111,7 @@ func:put_stubs = bool(Session->:s, uint8[]:img) never fails {
         int64:pos = (raw made_pos(s, home)) + (ps.plt_off =>! int64);
         uint64:slot = (is (slots == Made.Got) : got : got_plt) +% ps.got_plt_off;
         if (!(raw put_stub(img, pos, vaddr, slot, @ps, s.marked_stubs))) {
-            drop stub_error(s, home, slots, ps.sym);
-            ok = false;
+            ok = raw stub_error(s, home, slots, ps.sym);
         }
         if (slots == Made.Got) { continue; }
         // Entry n of .plt. Until the function has been found, the slot leads to its request.

@@ -128,6 +128,18 @@ func:run_items = NIL(Session->:s, Eval->:ev, ScrOutSec:o, OutSecId:id) never fai
     pass NIL;
 };
 
+// Move the start of a section up as its contents need it, and say so if --warn-section-align
+// is given.
+func:aligned_start = uint64(Session->:s, Eval->:ev, ScrOutSec->:o, uint64:at, uint64:align) never fails {
+    uint64:to = raw align_addr(at, align);
+    if (to == at || !s.opts.warn_moved || !ev.report || o.out.i <= 0i64) { pass to; }
+    string:what = string_concat(raw str_text(s, o.name), string_concat(" from ", raw hex_text(at)));
+    what = string_concat(what, string_concat(" to ", raw hex_text(to)));
+    if (o.line == 0i64) { discard(raw diag_simple(s, SCR_MOVED, what)); } // it isn't in the script
+    else { discard(raw diag_record(s, SCR_MOVED, raw at_line(o.line, what), raw script_place(o.file))); }
+    pass to;
+};
+
 // Where output section `o` goes: at the address it asks for, or behind the last one
 // in its region of MEMORY, or else at `.`. In an object every section begins at 0.
 // In an OVERLAY that `goes_on`, it's where the first section went.
@@ -137,9 +149,9 @@ func:start_of = uint64(Session->:s, Eval->:ev, Walk->:w, ScrOutSec->:o, uint64:a
     if (tls_zeros) { at = is (w.has_tls) : w.tls_at : ev.dot; }
     else if (o.memory != NONE) { at = s.script.memories[o.memory].pos; }
     if (goes_on) { at = w.shared_at; }
-    else if (o.addr_expr == NONE) { pass raw align_addr(at, align); }
+    else if (o.addr_expr == NONE) { pass raw aligned_start(s, ev, o, at, align); }
     else { at = (raw eval_expr(s, ev, o.addr_expr)).v; }
-    if (o.align_expr != NONE) { pass raw align_addr(at, align); }
+    if (o.align_expr != NONE) { pass raw aligned_start(s, ev, o, at, align); }
     if ((at & (align - 1u64)) != 0u64 && ev.report) {
         string:what = string_concat(raw str_text(s, o.name), string_concat(" at ", raw hex_text(at)));
         discard(raw diag_record(s, SCR_MISALIGNED, raw at_line(o.line, what), raw script_place(o.file)));
@@ -829,7 +841,7 @@ func:check_regions = bool(Session->:s) never fails {
         string:what = string_concat(raw str_text(s, m.name), string_concat(", by ", int_to_string(over =>! int64)));
         what = string_concat(what, string_concat(" bytes, beginning with ", raw str_text(s, m.full)));
         discard(raw diag_simple(s, SCR_REGION_FULL, what));
-        ok = false;
+        ok = raw is_forgiven(s, SCR_REGION_FULL);
     }
     pass ok;
 };
@@ -870,7 +882,7 @@ func:check_overlaps = bool(Session->:s, bool:load) never fails {
         string:both = string_concat(raw str_text(s, a.name), string_concat(" and ", raw str_text(s, b.name)));
         string:at = string_concat(is (load) : " at the load address " : " at ", raw hex_text(order[k].key));
         discard(raw diag_simple(s, SCR_OVERLAP, string_concat(both, at)));
-        ok = false;
+        ok = raw is_forgiven(s, SCR_OVERLAP);
     }
     pass ok;
 };

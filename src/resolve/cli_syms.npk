@@ -11,6 +11,7 @@ use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
 use "../resolve/symtab.npk".*;
+use "../resolve/name_rules.npk".*;
 use "../io/diag_json.npk".*;
 
 // With -r, common symbols are left to the last link.
@@ -37,6 +38,27 @@ pub func:seed_cli_undefs = NIL(Session->:s) never fails {
     pass NIL;
 };
 
+// After the inputs are read: --undefined-glob means every name that an object defines or an
+// archive offers. The caller has to take what is wanted now.
+pub func:refer_to_globs = NIL(Session->:s) never fails {
+    if (s.opts.undef_globs.count == 0i64) { pass NIL; }
+    for (int64:i in 1i64...s.strings.len) {
+        StrEntry:e = s.strings[i];
+        bool:known = e.cand >= 0i64;
+        if (e.sym.i > 0i64) {
+            DefKind:def = s.symbols[e.sym.i - 1i64].def;
+            known = known || (def != DefKind.None && def != DefKind.SharedDef);
+        }
+        if (!known) { continue; }
+        bool:fits = false;
+        for (int64:k in 0i64...s.opts.undef_globs.count) {
+            fits = fits || raw glob_match(raw str_text(s, s.opts.undef_globs[k]), raw str_text(s, StrId{ i: i }));
+        }
+        if (fits) { drop refer_to(s, StrId{ i: i }); }
+    }
+    pass NIL;
+};
+
 // After the inputs are read. A program's entry symbol may be in an archive, and
 // nothing else refers to it. The caller has to take what is wanted now.
 pub func:refer_to_entry = NIL(Session->:s) never fails {
@@ -55,7 +77,7 @@ pub func:check_required_symbols = bool(Session->:s) never fails {
         SymId:sid = raw sym_find(s, s.opts.req_def_syms[i]);
         if (s.symbols[sid.i - 1i64].def != DefKind.None) { continue; }
         discard(raw diag_simple(s, SYM_REQUIRE_DEF, raw str_text(s, s.opts.req_def_syms[i])));
-        ok = false;
+        ok = raw is_forgiven(s, SYM_REQUIRE_DEF);
     }
     pass ok;
 };
@@ -96,7 +118,7 @@ pub func:define_cli_aliases = bool(Session->:s) never fails {
             string:why = is (t.def == DefKind.CommonDef) : (raw no_place_yet()) : "";
             why = string_concat(raw str_text(s, d.target), string_concat(" (named by --defsym)", why));
             discard(raw diag_record(s, SYM_UNDEFINED, why, p));
-            ok = false;
+            ok = raw is_forgiven(s, SYM_UNDEFINED);
             continue;
         }
         drop forget_definition(@g);

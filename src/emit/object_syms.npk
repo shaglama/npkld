@@ -47,15 +47,23 @@ func:put_symbol = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, StrId:name,
 func:put_file_locals = NIL(Session->:s, ObjectSyms->:o, Entries->:entries, StrTable->:names, int64:fi) never fails {
     InputFile:f = s.files[fi];
     if (f.kind != InputFileKind.ObjFile) { pass NIL; }
+    int64:source = 0i64 - 1i64; // the name of the source, until a symbol from it is kept
     for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
         InputSym:isym = s.input_syms[k];
         if (isym.global_sym.i > 0i64) { continue; }
-        if (entries.locals[k] != WANTED) {
-            if (s.opts.strip_all || isym.bind != STB_LOCAL || !(raw is_listed_local(s, @isym))) { continue; }
+        bool:listed = !s.opts.strip_all && isym.bind == STB_LOCAL && (raw is_listed_local(s, @isym));
+        if (listed && s.kept_names.count > 0i64) {
+            if (isym.typ == STT_FILE) { source = k; continue; }
+            listed = !(raw is_unlisted(s, isym.name));
+            if (listed && source >= 0i64) {
+                InputSym:named = s.input_syms[source];
+                drop put_symbol(s, o, names, named.name, raw local_entry(s, @named), named.vis);
+                source = 0i64 - 1i64;
+            }
         }
+        if (entries.locals[k] != WANTED && !listed) { continue; }
         entries.locals[k] = o.count =>! uint32;
-        StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
-        drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
+        drop put_symbol(s, o, names, raw local_name(s, @isym), raw local_entry(s, @isym), isym.vis);
     }
     pass NIL;
 };
@@ -72,6 +80,7 @@ func:put_global = NIL(Session->:s, ObjectSyms->:o, StrTable->:names, Symbol:g) n
     if (g.def == DefKind.CommonDef) {
         e.shndx = g.def_shndx;
         e.value = g.def_align;
+        if (s.opts.common_type != STT_NOTYPE) { e.info = raw elf64_st_info(raw elf64_st_bind(e.info), s.opts.common_type); }
     }
     drop put_symbol(s, o, names, raw full_name(s, @g), e, g.visibility);
     pass NIL;
@@ -95,7 +104,7 @@ func:signature_of = Signature(Session->:s, ComdatGroup:g) never fails {
     SymId:sid = is (isym.global_sym.i > 0i64) : isym.global_sym : (raw sym_find(s, g.name));
     if (sid.i > 0i64) {
         Symbol:named = s.symbols[sid.i - 1i64];
-        if ((raw is_listed_global(s, @named)) && (raw full_name(s, @named)).i == g.name.i) {
+        if ((raw is_global_of_object(s, @named)) && (raw full_name(s, @named)).i == g.name.i) {
             found.global = sid.i - 1i64;
             pass found;
         }
@@ -169,7 +178,7 @@ pub func:emit_object_syms = ObjectSyms(Session->:s, Entries->:entries, StrTable-
     drop put_signatures(s, @o, entries, names);
     o.locals = o.count;
     for (int64:i in 0i64...s.symbols.len) {
-        if (!(raw is_listed_global(s, @s.symbols[i]))) { continue; }
+        if (!(raw is_global_of_object(s, @s.symbols[i]))) { continue; }
         entries.globals[i] = o.count =>! uint32;
         drop put_global(s, @o, names, s.symbols[i]);
     }

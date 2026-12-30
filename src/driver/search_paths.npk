@@ -1,23 +1,35 @@
-// Library & script path search (-L, -l, -l:, --sysroot) (plan doc 01 & WP-05).
+// Library & script path search (-L, -l, -l:, --sysroot), and what takes the place of inputs
+// (--remap-inputs) (plan doc 01 & WP-05).
 
 mod:search_paths;
 
 use "../../.nitpick/lib/nsys.npk".*;
 use "../contracts/handles.npk".*;
 use "../contracts/elf64_spec.npk".*;
+use "../contracts/elf_raw.npk".*;
+use "../contracts/diag_catalog.npk".*;
 use "../contracts/session.npk".*;
 use "../resolve/intern.npk".*;
+use "../resolve/name_rules.npk".*;
+use "../io/diag_json.npk".*;
 use "../io/paths.npk".*;
+use "../io/region.npk".*;
+use "./reproduce.npk".*;
 
-// Note a file that the output depends on, for --dependency-file.
+// Note a file that the output depends on, for --dependency-file and --reproduce.
 pub func:note_read = NIL(Session->:s, string:path) never fails {
     if (s.opts.dep_file.len > 0i64) { drop list_push(@s.read_files, raw intern_str(s, path)); }
+    drop reproduce_file(s, path);
     pass NIL;
+};
+
+func:is_readable = bool(Session->:s, string:path) never fails {
+    pass raw path_readable(raw rooted(s, path));
 };
 
 // Read all of a file. False if that's impossible.
 pub func:read_text_file = bool(Session->:s, string:path, string->:out) never fails {
-    Result<cstring>:cp = to_cstring(path);
+    Result<cstring>:cp = to_cstring(raw rooted(s, path));
     if (cp.is_error) { pass false; }
     Result<string>:r = read_file(cp.value);
     if (r.is_error) { pass false; }
@@ -54,20 +66,95 @@ func:std_dir = string(int64:i) pure never fails {
     }
 };
 
+// --- libraries for other processors ------------------------------------------
+
+func:begins_with = bool(uint8[]:b, string:magic) never fails {
+    if (b.len < magic.len) { pass false; }
+    for (int64:i in 0i64...magic.len) {
+        if (b[i] != magic.ptr[i]) { pass false; }
+    }
+    pass true;
+};
+
+func:is_elf = bool(uint8[]:b) never fails {
+    pass b.len >= 20i64 && b[0i64] == ELFMAG0 && b[1i64] == ELFMAG1 && b[2i64] == ELFMAG2 && b[3i64] == ELFMAG3;
+};
+
+// Whether an ELF file that begins with these bytes is for another processor, or for programs
+// of 32 bits.
+func:is_foreign_elf = bool(uint8[]:b) never fails {
+    pass b[4i64] != ELFCLASS64 || b[5i64] != ELFDATA2LSB || (raw load_u16(b, 18i64)) != EM_X86_64;
+};
+
+// The same for an archive, which the first object in it tells. One without an object among its
+// first members is left to whoever reads it.
+func:is_foreign_archive = bool(string:path) never fails {
+    int64:at = 8i64;
+    for (int64:k in 0i64...8i64) {
+        uint8[80]:b = []; // the header of a member, and the beginning of what is in it
+        if ((raw path_peek(path, at, b[0i64...80i64])) < 80i64) { pass false; }
+        if (raw is_elf(b[60i64...80i64])) { pass raw is_foreign_elf(b[60i64...80i64]); }
+        int64:size = 0i64;
+        for (int64:i in 48i64...58i64) {
+            if (b[i] >= 48u8 && b[i] <= 57u8) { size = (size * 10i64) + ((b[i] - 48u8) => int64); }
+        }
+        at = at + 60i64 + size + (size % 2i64);
+    }
+    pass false;
+};
+
+// The same for a linker script, which may say so with OUTPUT_FORMAT.
+func:is_foreign_script = bool(uint8[]:b) never fails {
+    for (int64:i in 0i64...b.len) {
+        if (b[i] != 79u8 || !(raw begins_with(b[i...b.len], "OUTPUT_FORMAT"))) { continue; }
+        int64:at = i + 13i64;
+        while (at < b.len && (b[at] <= 32u8 || b[at] == 40u8 || b[at] == 34u8)) decreases b.len - at { at = at + 1i64; }
+        uint8[]:format = b[at...b.len];
+        if (raw begins_with(format, "elf32-")) { pass true; }
+        pass raw begins_with(format, "elf64-") && !(raw begins_with(format, "elf64-x86-64"));
+    }
+    pass false;
+};
+
+func:is_foreign = bool(string:path) never fails {
+    uint8[1024]:b = [];
+    int64:n = raw path_peek(path, 0i64, b[0i64...1024i64]);
+    if (raw is_elf(b[0i64...n])) { pass raw is_foreign_elf(b[0i64...n]); }
+    if (raw begins_with(b[0i64...n], "!<arch>\n")) { pass raw is_foreign_archive(path); }
+    if (n == 0i64 || raw begins_with(b[0i64...n], "!<thin>\n")) { pass false; }
+    pass raw is_foreign_script(b[0i64...n]);
+};
+
+// Whether a library that a search has come to is there, and can be used. If it's for another
+// processor, that's worth a message, but only once.
+func:is_usable = bool(Session->:s, string:path) never fails {
+    if (!(raw is_readable(s, path))) { pass false; }
+    if (!(raw is_foreign(raw rooted(s, path)))) { pass true; }
+    StrId:id = raw intern_str(s, path);
+    for (int64:i in 0i64...s.foreign_libs.count) {
+        if (s.foreign_libs[i].i == id.i) { pass false; }
+    }
+    drop list_push(@s.foreign_libs, id);
+    if (s.opts.warn_search) { discard(raw diag_record(s, CLI_FOREIGN_LIBRARY, "", raw place_of(id, NO_STR, NO_STR))); }
+    pass false;
+};
+
+// --- the search --------------------------------------------------------------
+
 // Look for a library in one directory. Returns "" if it isn't there.
-func:library_in = string(string:dir, string:name, bool:is_exact_file, bool:static_only) never fails {
+func:library_in = string(Session->:s, string:dir, string:name, bool:is_exact_file, bool:static_only) never fails {
     if (is_exact_file) {
-        string:file = raw path_join(dir, name);
-        if (raw path_readable(file)) { pass file; }
+        string:file = raw path_in(dir, name);
+        if (raw is_usable(s, file)) { pass file; }
         pass "";
     }
-    string:stem = raw path_join(dir, string_concat("lib", name));
+    string:stem = raw path_in(dir, string_concat("lib", name));
     if (!static_only) {
         string:shared = string_concat(stem, ".so");
-        if (raw path_readable(shared)) { pass shared; }
+        if (raw is_usable(s, shared)) { pass shared; }
     }
     string:archive = string_concat(stem, ".a");
-    if (raw path_readable(archive)) { pass archive; }
+    if (raw is_usable(s, archive)) { pass archive; }
     pass "";
 };
 
@@ -77,49 +164,90 @@ pub func:only_static = bool(Session->:s, bool:bstatic) never fails {
     pass bstatic || s.opts.mode == LinkMode.FlatBinary || s.opts.mode == LinkMode.Relocatable;
 };
 
-// The path of -lNAME, or of -l:FILE: in the -L directories first, in their order, then in
-// the usual ones unless -nostdlib is given. Returns "" if there is none.
+// How many directories options name, and what they are: those of -L, and then those of -Y.
+func:named_dirs = int64(Session->:s) never fails {
+    pass s.opts.lib_paths.count + s.opts.last_paths.count;
+};
+
+func:named_dir = string(Session->:s, int64:i) never fails {
+    int64:first = s.opts.lib_paths.count;
+    if (i < first) { pass raw expand_sysroot(s, s.opts.lib_paths[i]); }
+    pass raw expand_sysroot(s, s.opts.last_paths[i - first]);
+};
+
+// The path of -lNAME, or of -l:FILE: in the directories that options name first, in their
+// order, then in the usual ones unless -nostdlib is given. Returns "" if there is none.
 pub func:resolve_library = string(Session->:s, string:name, bool:is_exact_file, bool:bstatic) never fails {
     bool:static_only = raw only_static(s, bstatic);
-    for (int64:i in 0i64...s.opts.lib_paths.count) {
-        string:dir = raw expand_sysroot(s, s.opts.lib_paths[i]);
-        string:path = raw library_in(dir, name, is_exact_file, static_only);
+    for (int64:i in 0i64...(raw named_dirs(s))) {
+        string:dir = raw named_dir(s, i);
+        string:path = raw library_in(s, dir, name, is_exact_file, static_only);
         if (path.len > 0i64) { pass path; }
     }
     if (s.opts.nostdlib) { pass ""; }
     for (int64:i in 0i64...STD_DIR_COUNT) {
         string:dir = string_concat(s.opts.sysroot, raw std_dir(i));
-        string:path = raw library_in(dir, name, is_exact_file, static_only);
+        string:path = raw library_in(s, dir, name, is_exact_file, static_only);
         if (path.len > 0i64) { pass path; }
     }
     pass "";
 };
 
-// The path of a file that a script names: from here, then in the -L directories. Beside the
+// The path of a file that a script names: from here, then in the directories of -L. Beside the
 // script it's looked for before that if `beside_first` is true, and else at last. Absolute names
 // are those of the --sysroot if the script is from there, and those with a `=` in front always
 // are. Returns "" if there's no such file.
 pub func:resolve_script_file = string(Session->:s, string:script_path, string:target, bool:beside_first) never fails {
     if (raw str_starts(target, "=") || raw str_starts(target, "$SYSROOT")) {
         string:under = raw expand_sysroot(s, target);
-        if (raw path_readable(under)) { pass under; }
+        if (raw is_readable(s, under)) { pass under; }
         pass "";
     }
     if (raw str_starts(target, "/")) {
         if (s.opts.sysroot.len > 0i64 && raw str_starts(script_path, s.opts.sysroot)) {
             string:under = string_concat(s.opts.sysroot, target);
-            if (raw path_readable(under)) { pass under; }
+            if (raw is_readable(s, under)) { pass under; }
         }
-        if (raw path_readable(target)) { pass raw str_copy(target); }
+        if (raw is_readable(s, target)) { pass raw str_copy(target); }
         pass "";
     }
     string:beside = raw path_join(raw path_dirname(script_path), target);
-    if (beside_first && raw path_readable(beside)) { pass beside; }
-    if (raw path_readable(target)) { pass raw str_copy(target); }
-    for (int64:i in 0i64...s.opts.lib_paths.count) {
-        string:path = raw path_join(raw expand_sysroot(s, s.opts.lib_paths[i]), target);
-        if (raw path_readable(path)) { pass path; }
+    if (beside_first && raw is_readable(s, beside)) { pass beside; }
+    if (raw is_readable(s, target)) { pass raw str_copy(target); }
+    for (int64:i in 0i64...(raw named_dirs(s))) {
+        string:path = raw path_join(raw named_dir(s, i), target);
+        if (raw is_readable(s, path)) { pass path; }
     }
-    if (raw path_readable(beside)) { pass beside; }
+    if (raw is_readable(s, beside)) { pass beside; }
     pass "";
+};
+
+// --- what takes the place of an input ----------------------------------------
+
+#[derive(Copy)]
+pub enum:Swap = { SwapNone; SwapDone; SwapOut; };
+
+// Put the file into `path` that --remap-inputs has for it. SwapOut means that the input is to be
+// left out.
+pub func:swap_input = Swap(Session->:s, string->:path) never fails {
+    for (int64:i in 0i64...s.opts.remaps.count) {
+        Remap:r = s.opts.remaps[i];
+        if (!(raw glob_match(raw str_text(s, r.pattern), <-path))) { continue; }
+        if (r.file.i <= 0i64) { pass Swap.SwapOut; }
+        (<-path) = raw str_copy(raw str_text(s, r.file));
+        pass Swap.SwapDone;
+    }
+    pass Swap.SwapNone;
+};
+
+// Look up a file that a script names, as resolve_script_file does, or what takes its place:
+// that of the name in the script counts, or else that of the path. False if it's to be left out.
+pub func:find_script_file = bool(Session->:s, string:script_path, string:target, bool:beside_first,
+                                 string->:path) never fails {
+    string:name = raw str_copy(target);
+    Swap:swap = raw swap_input(s, @name);
+    if (swap == Swap.SwapOut) { pass false; }
+    (<-path) = raw resolve_script_file(s, script_path, name, beside_first);
+    if (swap == Swap.SwapDone || path.len == 0i64) { pass true; }
+    pass (raw swap_input(s, path)) != Swap.SwapOut;
 };

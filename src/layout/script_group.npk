@@ -181,11 +181,10 @@ func:orphan_sections = List<SortItem>(Session->:s) never fails {
         if (!(raw is_orphan(s, i)) || s.input_secs[i].body == SecBody.Records) { continue; }
         StrId:name = s.input_secs[i].name;
         if (name.i == common.i || name.i == large_common.i) { name = raw home_of_commons(s, s.input_secs[i].sh_flags); }
-        if (named[name.i] == NONE) {
-            int64:made = raw add_orphan(s, name);
-            named[name.i] = made;
-        }
-        drop list_push(@items, SortItem{ key: named[name.i] =>! uint64, val: i });
+        int64:to = named[name.i];
+        if (raw is_unique(s, @s.input_secs[i])) { to = raw add_orphan(s, name); }
+        else if (to == NONE) { to = raw add_orphan(s, name); named[name.i] = to; }
+        drop list_push(@items, SortItem{ key: to =>! uint64, val: i });
     }
     drop sort_items(@items);
     pass items;

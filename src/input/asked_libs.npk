@@ -1,0 +1,62 @@
+// Libraries that objects ask for themselves (plan doc 01 section 1.8). `#pragma comment(lib, "m")`
+// in C puts the name into the section .deplibs, and a link that has the object needs no -lm.
+
+mod:asked_libs;
+
+use "../contracts/handles.npk".*;
+use "../contracts/diag_catalog.npk".*;
+use "../contracts/ir_link.npk".*;
+use "../contracts/session.npk".*;
+use "../driver/search_paths.npk".*;
+use "../io/diag_json.npk".*;
+use "../io/region.npk".*;
+use "../resolve/intern.npk".*;
+use "./archive.npk".*;
+use "./elf_reader.npk".*;
+
+// Load the library `name` for an object: the one that -lNAME finds, or a file of this name in the
+// directories of -L or here. False after an error, which has been recorded.
+func:load_asked = bool(Session->:s, StrId:name, SecId:by) never fails {
+    for (int64:i in 0i64...s.asked.count) {
+        if (s.asked[i].i == name.i) { pass true; }
+    }
+    drop list_push(@s.asked, name);
+    string:text = raw str_text(s, name);
+    InputArg:like = s.opts.asked_like;
+    bool:is_library = true;
+    string:path = raw resolve_library(s, text, false, like.bstatic);
+    if (path.len == 0i64) {
+        is_library = false;
+        path = raw resolve_script_file(s, "", text, true);
+    }
+    if (path.len == 0i64) {
+        InputFile:f = s.files[s.input_secs[by.i - 1i64].file.i - 1i64];
+        discard(raw diag_record(s, CLI_LIB_NOT_FOUND, text, raw file_place(f.path, f.member)));
+        pass false;
+    }
+    if ((raw swap_input(s, @path)) == Swap.SwapOut) { pass true; }
+    s.input_pos = like.pos;
+    s.input_in_lib = false;
+    pass raw load_input_path(s, path, is_library, like.as_needed, false, like.bstatic, 17i64);
+};
+
+// Load what the objects of the link ask for. That may bring more objects, which ask for more.
+pub func:load_asked_libs = bool(Session->:s) never fails {
+    bool:ok = true;
+    int64:next = 0i64;
+    while (next < s.asking.count) unbounded { // every section is there once
+        SecId:id = s.asking[next];
+        next = next + 1i64;
+        InputSec:sec = s.input_secs[id.i - 1i64];
+        int64:at = s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64);
+        int64:stop = at + (sec.sh_size =>! int64);
+        while (at < stop) decreases stop - at {
+            int64:n = raw bytes_cstr_len(s.raw_bytes, at, stop);
+            if (n < 0i64) { n = stop - at; } // the last one may lack its zero
+            if (n > 0i64) { ok = (raw load_asked(s, raw intern_raw(s, at, n), id)) && ok; }
+            at = at + n + 1i64;
+        }
+    }
+    drop list_clear(@s.asking);
+    pass ok;
+};

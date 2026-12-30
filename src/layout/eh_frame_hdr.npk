@@ -18,6 +18,7 @@ use "../input/eh_split.npk".*;
 use "../input/reloc_view.npk".*;
 use "../reloc/addresses.npk".*;
 use "../reloc/apply_x64.npk".*;
+use "../target/stub_frames.npk".*;
 use "../io/sort.npk".*;
 use "./made_secs.npk".*;
 use "./sec_group.npk".*;
@@ -75,9 +76,10 @@ func:cie_hash = uint64(Session->:s, EhCie->:c) never fails {
 // header without a table does that much for records that are copied as they are.
 fixed uint64:HDR_WITHOUT_TABLE = 8u64;
 
-// .eh_frame sections that hold something this linker can't take apart are
-// copied whole.
+// If something in an .eh_frame section can't be taken apart, all of them are copied whole.
+// They're worth a header unless a linker script drops them.
 func:has_copied_records = bool(Session->:s) never fails {
+    if (!s.eh_fallback_raw) { pass false; }
     for (int64:i in 0i64...s.input_secs.len) {
         InputSec->:sec = @s.input_secs[i];
         if (sec.discarded || sec.body != SecBody.FromFile || sec.sh_size == 0u64) { continue; }
@@ -136,12 +138,12 @@ pub func:plan_eh_frame = NIL(Session->:s) never fails {
         s.eh_fdes[fi] = fde;
     }
 
-    off = off + (raw eh_end_size(s));
-    drop set_made_size(s, Made.EhFrame, off);
     s.dyn_tbls.eh_listed = listed;
-    if (s.opts.eh_frame_hdr && listed > 0i64) {
+    off = raw plan_stub_frames(s, off);
+    drop set_made_size(s, Made.EhFrame, off + (raw eh_end_size(s)));
+    if (s.opts.eh_frame_hdr && s.dyn_tbls.eh_listed > 0i64) {
         // 4B header (01 1B 03 3B) + 4B eh_frame_ptr + 4B count + 8B for each pair.
-        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((listed =>! uint64) * 8u64));
+        drop set_made_size(s, Made.EhFrameHdr, 12u64 + ((s.dyn_tbls.eh_listed =>! uint64) * 8u64));
     }
     pass NIL;
 };
@@ -161,6 +163,21 @@ func:copy_record = NIL(Session->:s, uint8[]:img, SecId:sec_id, uint64:from, uint
     pass NIL;
 };
 
+// A CIE says how its pointers are stored. `to` is where the image has it.
+func:state_distances = NIL(Session->:s, uint8[]:img, EhCie:c, uint64:to) never fails {
+    if (c.fde_enc_at > 0u64 && (raw eh_holds_address(c.fde_enc))) {
+        drop patch_u8(img, (to + (c.fde_enc_at - c.offset)) =>! int64, raw eh_as_distance(c.fde_enc));
+    }
+    if (c.lsda_enc_at > 0u64 && (raw eh_holds_address(c.lsda_enc))) {
+        drop patch_u8(img, (to + (c.lsda_enc_at - c.offset)) =>! int64, raw eh_as_distance(c.lsda_enc));
+    }
+    InputSec->:sec = @s.input_secs[c.sec.i - 1i64];
+    if (c.pers_rel < 0i64 || !(raw reloc_as_distance(s, sec, c.pers_rel))) { pass NIL; }
+    uint8:way = is (raw reloc_by_slot(s, sec, c.pers_rel)) : DW_EH_PE_INDIRECT : 0u8;
+    drop patch_u8(img, (to + (c.pers_enc_at - c.offset)) =>! int64, (raw eh_as_distance(c.pers_enc)) | way);
+    pass NIL;
+};
+
 // Write the records of .eh_frame that stay, with zeros behind the last one. Their
 // relocations still have to be applied.
 pub func:copy_records = NIL(Session->:s, uint8[]:img) never fails {
@@ -168,7 +185,9 @@ pub func:copy_records = NIL(Session->:s, uint8[]:img) never fails {
     uint64:base = (raw made_pos(s, Made.EhFrame)) =>! uint64;
     for (int64:ci in 0i64...s.eh_cies.count) {
         EhCie:c = s.eh_cies[ci];
-        if (c.live && c.canon_cie == ci) { drop copy_record(s, img, c.sec, c.offset, c.length, base + c.out_offset); }
+        if (!c.live || c.canon_cie != ci) { continue; }
+        drop copy_record(s, img, c.sec, c.offset, c.length, base + c.out_offset);
+        if (c.loose) { drop state_distances(s, img, c, base + c.out_offset); }
     }
     for (int64:fi in 0i64...s.eh_fdes.len) {
         EhFde:fde = s.eh_fdes[fi];
@@ -192,9 +211,11 @@ func:relocate_record = bool(Session->:s, uint8[]:img, EhPlace:eh, uint64:got_bas
         uint64:off = raw reloc_offset(s, sec, ri);
         if (off < from || off >= (from + length)) { continue; }
         // As if the whole section were in place around this record.
-        if (!(raw apply_reloc(s, img, sec, ri, (eh.file_off + to) -% from, (eh.vaddr +% to) -% from, got_base))) {
-            ok = false;
-        }
+        uint64:sec_off = (eh.file_off + to) -% from;
+        uint64:sec_va = (eh.vaddr +% to) -% from;
+        bool:done = is (raw reloc_as_distance(s, sec, ri)) : (raw apply_as_distance(s, img, sec, ri, sec_off, sec_va))
+                                                          : (raw apply_reloc(s, img, sec, ri, sec_off, sec_va, got_base));
+        if (!done) { ok = false; }
     }
     pass ok;
 };
@@ -248,6 +269,7 @@ pub func:emit_eh_frame_and_hdr = bool(Session->:s, uint8[]:img) never fails {
         uint64:pc = raw input_vaddr(s, fde.target_sec, fde.target_off);
         drop list_push(@table, SortItem{ key: pc, val: (eh_os.vaddr +% fde.out_offset) =>! int64 });
     }
+    drop put_stub_frames(s, img, eh_os.file_off =>! int64, eh_os.vaddr, @table);
 
     if (!(raw has_made(s, Made.EhFrameHdr))) { pass ok; }
     uint64:hdr_va = raw made_vaddr(s, Made.EhFrameHdr);

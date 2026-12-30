@@ -25,7 +25,7 @@ The function `link` in `src/npkld.npk` is the whole link, one step after the oth
 ```
 command line                                              driver/cli
   │
-  ▼  read -T scripts, version scripts, lists of names     input/layout_script, version_script
+  ▼  read -T scripts, version scripts, lists of names     input/layout_script, version_script, name_list
   ▼  read the inputs, and take members from archives      input/archive, elf_reader, linker_script
   │    ... resolving symbols on the way                   resolve/symtab
   │
@@ -160,7 +160,7 @@ Damaged inputs are errors like any other: every read of an input checks its rang
 
 ## Rules the code keeps
 
-- **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs.
+- **The same inputs give the same bytes.** Nothing depends on the clock, on addresses in memory or on the order in a hash table. What needs an order gets it from the inputs. Only `--build-id=uuid` asks for a random number.
 - **One thread.** What this costs and why it is still fast is explained in [PERFORMANCE.md](PERFORMANCE.md).
 - **No library but Nitpick's own.** npkld is a static program without libc and talks to the kernel itself.
 - **Raw memory in one place.** Numbers become slices of memory in `src/io/region.npk` and nowhere else, and each of its functions checks its range first. All other code uses slices and lists, whose accesses the language checks.
@@ -193,8 +193,11 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | File | What it does |
 | --- | --- |
 | `src/driver/cli.npk` | options, from arguments and response files |
-| `src/driver/search_paths.npk` | where libraries and scripts are looked for |
+| `src/driver/option_values.npk` | what the values of options mean |
+| `src/driver/z_keywords.npk` | the keywords of `-z` |
+| `src/driver/search_paths.npk` | where libraries and scripts are looked for, and which files take the place of others |
 | `src/driver/trace.npk` | `-y`, which tells where a symbol is defined and used |
+| `src/driver/reproduce.npk` | `--reproduce`, which packs all that is needed to do a link again |
 
 ### `input`: reading
 
@@ -206,6 +209,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/unpack.npk` | compressed sections |
 | `src/input/binary_file.npk` | any file as data, for `-b binary` |
 | `src/input/names_file.npk` | the names of another program, for `--just-symbols` |
+| `src/input/asked_libs.npk` | the libraries that objects ask for themselves |
 | `src/input/reloc_view.npk` | relocations, where they lie in the inputs |
 | `src/input/eh_split.npk` | `.eh_frame`, cut into records |
 | `src/input/source_lines.npk` | the function and the line of the source that the place in a message belongs to |
@@ -216,6 +220,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/input/script_lexer.npk` | the words of both |
 | `src/input/default_script.npk` | the built-in script, for `-Ttext` and the like, and for `INSERT` |
 | `src/input/version_script.npk` | version scripts and dynamic lists |
+| `src/input/name_list.npk` | the lists of `--retain-symbols-file` and `--remap-inputs-file` |
 
 ### `resolve`: names, and what is kept
 
@@ -231,6 +236,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/resolve/exports.npk` | exports, versions, libraries that are needed |
 | `src/resolve/gc_merge.npk` | `--gc-sections` |
 | `src/resolve/str_merge.npk` | equal strings and constants |
+| `src/resolve/str_tails.npk` | strings that others end with, for `-O2` |
 | `src/resolve/mangled_name.npk` | C++ symbols such as `_ZN2ns3varE`, taken apart |
 | `src/resolve/demangle.npk` | and written as the source has them, `ns::var` |
 
@@ -242,6 +248,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/target/tls_ifunc_plan.npk` | thread-local accesses and their shorter forms |
 | `src/target/slots.npk` | GOT slots, stubs, copies of library objects, dynamic relocations |
 | `src/target/plt_stubs.npk` | the machine code of the stubs |
+| `src/target/stub_frames.npk` | the unwind records of the stubs |
 | `src/target/target_ops.npk` | base address, and the limit for avoided slots |
 
 ### `layout`: places and tables
@@ -262,9 +269,10 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/layout/gnu_hash.npk` | the order of `.dynsym`, `.gnu.hash`, `.hash` |
 | `src/layout/dyn_relocs.npk` | `.rela.dyn`, `.rela.plt`, `.rela.iplt` |
 | `src/layout/relr.npk` | `.relr.dyn`, the packed form |
+| `src/layout/relative_report.npk` | `-z report-relative-reloc` |
 | `src/layout/eh_frame_hdr.npk` | `.eh_frame` and its search table |
 | `src/layout/property_note.npk` | `.note.gnu.property` |
-| `src/layout/package_note.npk` | `.note.package` |
+| `src/layout/package_note.npk` | `.note.package`, and npkld's name in `.comment` |
 
 ### `reloc`: values
 
@@ -287,12 +295,13 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/emit/object_out.npk` | the file for `-r` |
 | `src/emit/object_syms.npk` | its symbol table |
 | `src/emit/kept_relocs.npk` | the relocations in it, and those that `--emit-relocs` keeps in an image |
-| `src/emit/pack_debug.npk` | `--compress-debug-sections` |
+| `src/emit/pack_debug.npk` | `--compress-debug-sections`, `--compress-sections` |
 | `src/emit/build_id.npk` | `--build-id` |
 | `src/emit/map_file.npk` | `-Map` |
 | `src/emit/cross_table.npk` | `--cref` |
 | `src/emit/memory_usage.npk` | `--print-memory-usage` |
 | `src/emit/dep_file.npk` | `--dependency-file` |
+| `src/emit/archive_reports.npk` | `--why-extract`, `--print-archive-stats` |
 
 ### `io`: tools
 
@@ -301,6 +310,7 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/region.npk` | memory: regions, copying, comparing, loading and storing numbers |
 | `src/io/cursor.npk` | reading inputs with checks |
 | `src/io/out_file.npk` | writing files |
+| `src/io/tar_file.npk` | writing archives for `tar` |
 | `src/io/paths.npk` | names of files, and why one can't be read or written |
 | `src/io/diag_json.npk` | messages, as text and as JSON |
 | `src/io/text_buf.npk` | putting text together |
@@ -311,13 +321,13 @@ About 26,000 lines, all in `src/`. Every file begins with a comment that says mo
 | `src/io/bit_sink.npk` | writing bits and Huffman codes, for both |
 | `src/io/deflate.npk` | packing as zlib |
 | `src/io/zstd_pack.npk` | packing as Zstandard |
-| `src/io/digest.npk` | BLAKE2b, SHA-256, SHA-1 |
+| `src/io/digest.npk` | BLAKE2b, SHA-256, SHA-1, MD5 |
 
 ## How to add something
 
 Build with `scripts/build.sh -O2 src/npkld.npk`, and run the tests that [TESTING.md](TESTING.md) describes. In each case below, a test fails if a step is forgotten.
 
-**An option.** Add a field to `Options` in `src/contracts/session.npk`, its first value to `options_default`, and its name to `src/driver/cli.npk`. Describe it in [OPTIONS.md](OPTIONS.md); `tests/check_docs.py` compares that page with the code. Add a case to `tests/semantics/cases_options.py` and see whether ld.lld and GNU ld agree with it.
+**An option.** Add a field to `Options` in `src/contracts/session.npk`, its first value to `options_default`, and its name to `src/driver/cli.npk`, or to `src/driver/z_keywords.npk` for a keyword of `-z`. Describe it in [OPTIONS.md](OPTIONS.md); `tests/check_docs.py` compares that page with the code. Add a case to `tests/semantics/cases_options.py` or `tests/semantics/cases_rare.py` and see whether ld.lld and GNU ld agree with it.
 
 **A message.** Add its number, severity and text to `src/contracts/diag_catalog.npk` and a line to [DIAGNOSTICS.md](DIAGNOSTICS.md). The semantics suite needs a case that raises it, or a full run fails.
 

@@ -226,7 +226,7 @@ func:first_violated = int64(Session->:s) never fails {
 pub func:is_orphan = bool(Session->:s, int64:si) never fails {
     int64:home = s.script.homes[si];
     if (home == HOME_DISCARD) { pass false; }
-    if (home != HOME_NONE && !(raw stands_alone(s, @s.input_secs[si]))) { pass false; }
+    if (home != HOME_NONE && !(raw stands_alone(s, @s.input_secs[si])) && !(raw is_set_apart(s, @s.input_secs[si]))) { pass false; }
     if (s.input_secs[si].body == SecBody.Records) { pass s.input_secs[si].live && !s.input_secs[si].discarded; }
     pass raw goes_out(s, @s.input_secs[si]);
 };
@@ -258,7 +258,7 @@ pub func:match_inputs = NIL(Session->:s) never fails {
         if (o.thrown_out) {
             s.input_secs[i].discarded = true;
             s.script.homes[i] = HOME_DISCARD;
-        } else if (o.unloaded && !(raw stands_alone(s, @s.input_secs[i]))) {
+        } else if (o.unloaded && !(raw is_orphan(s, i))) {
             s.input_secs[i].sh_flags = s.input_secs[i].sh_flags & (~SHF_ALLOC);
         }
     }
@@ -285,10 +285,29 @@ func:is_vital = bool(int64:n) pure never fails {
     pass relocations || stubs || n >= (Made.Got =>! int64);
 };
 
+// Which output sections the loader can write to, now that it's known what stays in them.
+func:note_writable = NIL(Session->:s) never fails {
+    for (int64:i in 0i64...s.script.homes.count) {
+        int64:home = s.script.homes[i];
+        if (home < 0i64 || s.input_secs[i].discarded || (s.input_secs[i].sh_flags & SHF_WRITE) == 0u64) { continue; }
+        ScrOutSec->:o = @s.script.out_secs[s.script.pats[home].out];
+        o.writable = !o.read_only;
+    }
+    pass NIL;
+};
+
+// Whether the loader finds a section of an object in memory that it can write to.
+pub func:is_writable = bool(Session->:s, InputSec->:sec) never fails {
+    int64:home = is (s.script.has_sections) : s.script.homes[sec.id.i - 1i64] : HOME_NONE;
+    if (home < 0i64) { pass (sec.sh_flags & SHF_WRITE) != 0u64; }
+    pass s.script.out_secs[s.script.pats[home].out].writable;
+};
+
 // Match the sections that the linker has just made. Those that go to /DISCARD/
 // stay empty, unless they are vital (see check_needed_sections).
 pub func:match_made_sections = NIL(Session->:s) never fails {
     if (!s.script.has_sections) { pass NIL; }
+    drop note_writable(s);
     while (s.script.homes.count < s.input_secs.len) decreases s.input_secs.len - s.script.homes.count {
         drop list_push(@s.script.homes, HOME_NONE);
     }

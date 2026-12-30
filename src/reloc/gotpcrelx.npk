@@ -1,6 +1,6 @@
 // Relaxed GOT loads (plan doc 02 section 2.3 & WP-31):
 //   [prefix] 8B /r  mov  slot(%rip), %reg -> 8D /r  lea sym(%rip), %reg
-//   FF 15           call *slot(%rip)      -> 67 E8  call sym
+//   FF 15           call *slot(%rip)      -> 67 E8  call sym, or as -z call-nop says
 //   FF 25           jmp  *slot(%rip)      -> E9     jmp sym, and a nop
 // and in a program at a fixed address:
 //   [prefix] 03+8n /r  op   slot(%rip), %reg -> 81 /n  op $sym, %reg
@@ -65,8 +65,14 @@ pub func:relax_got_load = bool(Session->:s, uint8[]:img, InputSec->:sec, int64:r
         drop patch_u32(img, dst, disp);
         pass true;
     }
+    if (op == 0FFhexu8 && mrm == 015hexu8 && s.opts.filler_behind) {
+        drop patch_u8(img, dst - 2i64, 0E8hexu8);
+        drop patch_u32(img, dst - 1i64, disp +% 1u32);
+        drop patch_u8(img, dst + 3i64, s.opts.call_filler);
+        pass true;
+    }
     if (op == 0FFhexu8 && mrm == 015hexu8) {
-        drop patch_u8(img, dst - 2i64, 067hexu8);
+        drop patch_u8(img, dst - 2i64, s.opts.call_filler);
         drop patch_u8(img, dst - 1i64, 0E8hexu8);
         drop patch_u32(img, dst, disp);
         pass true;

@@ -83,9 +83,43 @@ func:is_listed_private = bool(Session->:s, Symbol->:g) never fails {
     pass raw is_listed_global(s, g);
 };
 
-// True if -s takes this symbol away: no relocation that stays needs it.
+// The name without the "@version" of a .symver directive.
+func:plain_name = StrId(Session->:s, StrId:name) never fails {
+    string:base = raw sym_base_name(s, name);
+    if (base.len == (raw str_len(s, name))) { pass name; }
+    pass raw intern_str(s, base);
+};
+
+// The name of a local symbol of an input with its number behind it, if -z unique-symbol asks for
+// that: name.0, name.1 and so on. Those of the sources stay as they are.
+pub func:local_name = StrId(Session->:s, InputSym->:isym) never fails {
+    if (isym.typ == STT_SECTION) { pass NO_STR; }
+    if (!s.opts.number_locals || isym.name.i <= 0i64 || isym.typ == STT_FILE) { pass isym.name; }
+    while (s.name_counts.count <= isym.name.i) decreases (isym.name.i + 1i64) - s.name_counts.count {
+        drop list_push(@s.name_counts, 0i64);
+    }
+    int64:n = s.name_counts[isym.name.i];
+    s.name_counts[isym.name.i] = n + 1i64;
+    pass raw intern_str(s, string_concat(raw str_text(s, isym.name), string_concat(".", int_to_string(n))));
+};
+
+// True if there is a --retain-symbols-file and it doesn't have this name.
+pub func:is_unlisted = bool(Session->:s, StrId:name) never fails {
+    if (s.kept_names.count == 0i64) { pass false; }
+    StrId:plain = raw plain_name(s, name);
+    pass plain.i >= s.kept_names.count || !s.kept_names[plain.i];
+};
+
+// True if an option takes this symbol away: no relocation that stays needs it.
 func:is_stripped = bool(Session->:s, Symbol->:g) never fails {
-    pass s.opts.strip_all && (g.needs & NEED_ENTRY) == 0u8;
+    if ((g.needs & NEED_ENTRY) != 0u8) { pass false; }
+    pass s.opts.strip_all || raw is_unlisted(s, g.name);
+};
+
+// True for a global symbol that an object of -r has.
+pub func:is_global_of_object = bool(Session->:s, Symbol->:g) never fails {
+    if (!(raw is_listed_global(s, g))) { pass false; }
+    pass (g.needs & NEED_ENTRY) != 0u8 || !(raw is_unlisted(s, g.name));
 };
 
 // --- the numbers of entries --------------------------------------------------
@@ -142,13 +176,6 @@ func:put_symbol = NIL(Session->:s, SymtabOut->:o, StrTable->:names, StrId:name, 
     pass NIL;
 };
 
-// The name without the "@version" of a .symver directive.
-func:plain_name = StrId(Session->:s, StrId:name) never fails {
-    string:base = raw sym_base_name(s, name);
-    if (base.len == (raw str_len(s, name))) { pass name; }
-    pass raw intern_str(s, base);
-};
-
 func:put_global = NIL(Session->:s, SymtabOut->:o, StrTable->:names, Entries->:entries, int64:i, bool:as_local) never fails {
     if (raw is_stripped(s, @s.symbols[i])) { pass NIL; }
     SymEntry:e = raw sym_entry(s, @s.symbols[i]);
@@ -183,15 +210,24 @@ pub func:local_entry = SymEntry(Session->:s, InputSym->:isym) never fails {
 func:put_file_locals = NIL(Session->:s, SymtabOut->:o, StrTable->:names, Entries->:entries, int64:fi) never fails {
     InputFile:f = s.files[fi];
     if (f.kind != InputFileKind.ObjFile) { pass NIL; }
+    int64:source = 0i64 - 1i64; // the name of the source, until a symbol from it is kept
     for (int64:k in f.first_sym...(f.first_sym + f.sym_count)) {
         InputSym:isym = s.input_syms[k];
         if (isym.bind == STB_LOCAL || isym.global_sym.i <= 0i64) { // nobody else can mean one without a name
             bool:wanted = raw is_wanted(entries, k);
             bool:listed = isym.bind == STB_LOCAL && !s.opts.strip_all && (raw is_listed_local(s, @isym));
+            if (listed && s.kept_names.count > 0i64) {
+                if (isym.typ == STT_FILE) { source = k; continue; }
+                listed = !(raw is_unlisted(s, isym.name));
+                if (listed && source >= 0i64) {
+                    InputSym:named = s.input_syms[source];
+                    drop put_symbol(s, o, names, named.name, raw local_entry(s, @named), named.vis);
+                    source = 0i64 - 1i64;
+                }
+            }
             if (!wanted && !listed) { continue; }
             if (wanted) { entries.locals[k] = o.count =>! uint32; }
-            StrId:name = is (isym.typ == STT_SECTION) : NO_STR : isym.name;
-            drop put_symbol(s, o, names, name, raw local_entry(s, @isym), isym.vis);
+            drop put_symbol(s, o, names, raw local_name(s, @isym), raw local_entry(s, @isym), isym.vis);
             continue;
         }
         int64:g = isym.global_sym.i - 1i64;

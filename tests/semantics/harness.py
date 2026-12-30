@@ -16,7 +16,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
-from elf_audit import ElfFile, check_kept_relocs  # noqa: E402
+from elf_audit import ElfFile, check_kept_relocs, check_tables  # noqa: E402
 from tool_paths import LLVM_BIN, NPKLD  # noqa: E402
 
 LINKERS = {
@@ -28,6 +28,7 @@ LINKERS = {
 SEEN_CODES = set()
 NOTE_STACK = '\n.section .note.GNU-stack,"",@progbits\n'
 
+ET_REL = 1
 SHT_SYMTAB, SHT_DYNSYM = 2, 11
 STB_LOCAL, STB_GLOBAL, STB_WEAK, STB_GNU_UNIQUE = 0, 1, 2, 10
 STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION, STT_FILE, STT_TLS, STT_GNU_IFUNC = 0, 1, 2, 3, 4, 6, 10
@@ -219,6 +220,7 @@ class Box:
         return out
 
     def ar(self, name, *members, flags="rcsD"):
+        (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
         self.must(["ar", flags, name, *members])
         return name
 
@@ -230,7 +232,7 @@ class Box:
     def link(self, out, *args, cc="gcc"):
         """Link with the compiler driver, which has to succeed."""
         self.must([cc, "-B.tools/", "-o", out, *args])
-        return out
+        return self.sound(out)
 
     def ld_try(self, *args):
         return self.command([self.ld_path, *args])
@@ -238,6 +240,17 @@ class Box:
     def ld(self, out, *args):
         """Call the linker itself."""
         self.must([self.ld_path, "-o", out, *args])
+        return self.sound(out)
+
+    def sound(self, out):
+        """The tables of an image that npkld made must agree with each other."""
+        path = self.dir / out
+        if not self.npkld or not path.is_file() or path.read_bytes()[:4] != b"\x7fELF":
+            return out
+        elf = self.elf(out)
+        if elf.e_type != ET_REL and elf.shdrs:
+            wrong = [found for check in check_tables(elf) for found in check.get("findings", [])]
+            expect(wrong, [], f"what the audit finds in {out}")
         return out
 
     def refused(self, result, code="", also=""):

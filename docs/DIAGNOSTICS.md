@@ -82,10 +82,11 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-CLI-002` | Fatal | unknown option | There is no such option. [OPTIONS.md](OPTIONS.md) lists those that there are. |
 | `NPKLD-CLI-003` | Fatal | unsupported option | npkld knows the option but [doesn't do what it asks for](OPTIONS.md#refused). |
 | `NPKLD-CLI-004` | Fatal | cannot read input file | The message says why: it isn't there, it's a directory, permission is missing, or a limit like `ulimit -v` leaves no address space for it. With the line of a script, it's a file that [only a pattern names](LINKER-SCRIPTS.md#files-that-a-script-names). If you mean a member of an archive, write `archive.a:member.o`, or `*member.o`. |
-| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l` asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
+| `NPKLD-CLI-005` | Error | cannot find library | No directory has what `-l`, or an object by itself (`#pragma comment(lib, ...)`), asks for. Name its directory with `-L`. Under `-static` and with `-r` only `libNAME.a` counts. |
 | `NPKLD-CLI-006` | Fatal | no input files | There is nothing to link. |
-| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` without `-shared`. |
-| `NPKLD-OUT-001` | Fatal | failed to write output file | The output, the JSON report or the dependency file can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
+| `NPKLD-CLI-007` | Fatal | conflicting linker options | Two options ask for different files, such as `-shared` and `-pie`, or `-r` and `-pie`. Or `--gc-sections` is given with `-r` and nothing says what to keep, or `--filter` or `--no-define-common` without `-shared`, or `-z nosectionheader` with an output that is nothing without its sections, or `--compress-sections` with one that is loaded. |
+| `NPKLD-CLI-008` | Warning | library is for another kind of processor, so the search goes on | `-l` has found a library for another processor, or for programs of 32 bits, and takes the next one of this name. If there is none, you have only the wrong one. `--no-warn-search-mismatch` turns this off. |
+| `NPKLD-OUT-001` | Fatal | failed to write output file | The output, a report, the dependency file or the archive of `--reproduce` can't be written. If only some of the bytes could, the disk is full, or a quota or limit is reached. |
 | `NPKLD-OUT-002` | Fatal | failed to atomically rename output file | The finished output can't take its place, for instance because a directory has this name. |
 | `NPKLD-OUT-003` | Fatal | failed to write -Map file | Then there is no output either. |
 
@@ -113,7 +114,6 @@ The schema is `DiagnosticReportV1` in [`npkld-contracts.schema.json`](../roadmap
 | `NPKLD-ARC-001` | Error | invalid archive member header | The archive is damaged. |
 | `NPKLD-ARC-002` | Error | archive has object members but no symbol index | Run `ranlib` on it. |
 | `NPKLD-ARC-003` | Error | BSD archive index not supported; run ranlib | GNU's or LLVM's `ranlib` make the usual index. |
-| `NPKLD-ARC-004` | Error | thin archive member path escapes archive directory | A thin archive may only name files in its own directory and below. |
 | `NPKLD-ARC-005` | Error | truncated archive | The archive ends within a member. |
 | `NPKLD-ARC-010` | Warning | symbol also provided by another archive member | `--warn-archive-duplicates`: the note says which member was taken. |
 
@@ -144,6 +144,7 @@ The details begin with the number of the line.
 | `NPKLD-SCR-020` | Warning | a script among the inputs adds its sections behind all others, where -T would make it the layout | If the script is the whole layout, give it with `-T`. If it's right to [add to the usual one](LINKER-SCRIPTS.md#adding-to-the-usual-layout), say where with `INSERT`, or leave it like this. |
 | `NPKLD-SCR-021` | Error | reference between output sections that NOCROSSREFS keeps apart | Also for `NOCROSSREFS_TO`, and for `NOCROSSREFS` in an [`OVERLAY`](LINKER-SCRIPTS.md#overlays). Such sections may never be in memory together. Move what both need to a section that always is. |
 | `NPKLD-SCR-022` | Warning | a version script has a name twice, and only one of them counts | It's the one in the first version, and the one behind `global:` if both are in the same one. See [which line counts](OPTIONS.md#version-scripts). |
+| `NPKLD-SCR-023` | Warning | output section moves up to be aligned | Only with `--warn-section-align`. What's in the section has to be aligned, and `.` isn't in front of it, so there is a gap. |
 
 ### Symbols
 
@@ -167,7 +168,7 @@ The details begin with the number of the line.
 |---|---|---|---|
 | `NPKLD-REL-001` | Error | refused relocation type | The type is unknown, or one that only the loader applies. |
 | `NPKLD-REL-002` | Error | reserved relocation type | The ABI has no meaning for this number. |
-| `NPKLD-REL-003` | Error | dynamic relocation in non-writable section (-z text) | Code or constants hold an address that is only known at run time. Compile with `-fPIC`, or `-fPIE` for a program. |
+| `NPKLD-REL-003` | Error | dynamic relocation in non-writable section (-z text) | Code or constants hold an address that is only known at run time. Compile with `-fPIC`, or `-fPIE` for a program. If that can't be done, [`-z notext`](OPTIONS.md#keywords-of--z) allows it. |
 | `NPKLD-REL-004` | Error | relocation value out of range | The target is too far away. The details give the value and the range. More than 2 GiB of code and data need `-mcmodel=medium`. |
 | `NPKLD-REL-005` | Error | relocation needs a value that only the loader knows | Compile with `-fPIC`, or `-fPIE` for a program, or link with `-no-pie`. |
 | `NPKLD-REL-006` | Error | relocation offset out of section bounds | The object is damaged. |
@@ -176,6 +177,7 @@ The details begin with the number of the line.
 | `NPKLD-REL-009` | Error | relocation refers to a symbol in a discarded section | A linker script put it into `/DISCARD/`, or it is in a group of which another file's copy was kept. |
 | `NPKLD-REL-010` | Error | a function that checks its stack calls one that doesn't, and can't be made to ask for more | The caller was compiled with `-fsplit-stack`, or by Nitpick, and what it calls was not. The message says what is in the way: `__morestack_non_split` isn't defined, or the caller doesn't begin like the functions of GCC, Clang and Nitpick. |
 | `NPKLD-REL-011` | Error | functions that check their stack and others can't be in one object | With `-r`, code compiled with `-fsplit-stack` is joined with code that wasn't. Nobody could tell them apart later. Join each kind on its own. |
+| `NPKLD-REL-012` | Warning | the loader has to write to memory that is meant to be read-only (DT_TEXTREL) | `--warn-textrel`, once for each section, or `--warn-ifunc-textrel`. The details name the first place in the section. |
 
 ### Thread-local storage
 
@@ -194,7 +196,7 @@ The details begin with the number of the line.
 | `NPKLD-LAY-004` | Error | writable and executable at the same time | An object has such a section. If a linker script leads to it, this is a warning, which `--no-warn-rwx-segments` turns off and `--error-rwx-segments` makes an error. With `-N` it's neither. |
 | `NPKLD-LAY-005` | Error | output is too big | Its addresses reach beyond 2^47, or it has more than 65,000 sections. |
 | `NPKLD-LAY-020` | Warning | object asks for an executable stack, or has no .note.GNU-stack; the stack stays non-executable | Add `.section .note.GNU-stack,"",@progbits` to the assembly code. Only `-z execstack` makes the stack executable. `--error-execstack` makes this an error. |
-| `NPKLD-LAY-021` | Warning | object doesn't have the properties that -z cet-report looks for | IBT, SHSTK or both. Compile it with `-fcf-protection`, or let assembly code say it. With `-z cet-report=error` this is an error. |
+| `NPKLD-LAY-021` | Warning | object doesn't have the properties that an option asks for | With `-z cet-report` these are IBT and SHSTK: compile it with `-fcf-protection`, or let assembly code say it. With `-z lam-report` they are LAM_U48 and LAM_U57, which only assembly code says so far. If the option says `error`, this is an error. |
 
 ### Unwind tables
 

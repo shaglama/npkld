@@ -3,11 +3,14 @@
 //
 // The number of a property says how those of several objects are joined: some hold
 // only if every object has them, others if one does.
-// An image says two things. What the processor may check about its jumps holds if every
-// object says so, or if an option does: shadow stacks (-z shstk), and that each indirect
-// jump leads to an ENDBR64 (-z ibt). The PLT is made to suit the latter. And the
-// instruction sets that some object needs, the image needs. An object that is made of
-// others (-r) says all that holds for them.
+// An image says four things. What the processor may check about its jumps, or ignore in its
+// addresses, holds if every object says so, or if an option does: shadow stacks (-z shstk),
+// that each indirect jump leads to an ENDBR64 (-z ibt), and tags in pointers (-z lam-u48). The
+// PLT is made to suit the second of them. The instruction sets that some object needs, the
+// image needs, and so it does what an option names (-z x86-64-v3). If the code of some object
+// goes through pointers to what is defined elsewhere (-mno-direct-extern-access), others have to
+// do that with what the image defines, unless it has copies itself. And -z memory-seal wants that
+// nobody changes its loads. An object that is made of others (-r) says all that holds for them.
 
 mod:property_note;
 
@@ -25,13 +28,7 @@ use "../io/region.npk".*;
 use "../io/sort.npk".*;
 use "./made_secs.npk".*;
 
-fixed uint32:STACK_SIZE             = 1u32;
-fixed uint32:NO_COPY_ON_PROTECTED   = 2u32;
-fixed uint32:X86_FEATURE_1_AND      = 0C0000002hexu32;
-fixed uint32:X86_ISA_1_NEEDED       = 0C0008002hexu32;
-fixed uint32:FEATURE_IBT            = 1u32;
-fixed uint32:FEATURE_SHSTK          = 2u32;
-fixed uint32:GNU_NAME               = 000554E47hexu32; // "GNU\0"
+fixed uint32:GNU_NAME = 000554E47hexu32; // "GNU\0"
 
 // How what several objects say is joined.
 #[derive(Copy)]
@@ -45,8 +42,8 @@ enum:Rule = {
 };
 
 func:rule_for = Rule(uint32:kind) pure never fails {
-    if (kind == STACK_SIZE) { pass Rule.Greatest; }
-    if (kind == NO_COPY_ON_PROTECTED) { pass Rule.Mark; }
+    if (kind == PROPERTY_STACK_SIZE) { pass Rule.Greatest; }
+    if (kind == PROPERTY_NO_COPY_ON_PROTECTED || kind == PROPERTY_MEMORY_SEAL) { pass Rule.Mark; }
     // These are for all processors, and the ones below for x86.
     if (kind >= 0B0000000hexu32 && kind <= 0B0007FFFhexu32) { pass Rule.BitsOfAll; }
     if (kind >= 0B0008000hexu32 && kind <= 0B000FFFFhexu32) { pass Rule.BitsOfAny; }
@@ -129,38 +126,71 @@ func:join_claims = Property(List<Claim>->:claims, List<SortItem>->:sorted, int64
     pass Property{ kind: kind, value: value };
 };
 
-// The bits of X86_FEATURE_1_AND that options ask for.
-func:features_asked = uint64(Session->:s) never fails {
-    uint32:bits = is (s.opts.ibt) : FEATURE_IBT : 0u32;
-    pass (bits | (is (s.opts.shstk) : FEATURE_SHSTK : 0u32)) => uint64;
-};
-
-// Add bits to X86_FEATURE_1_AND, whatever the objects say.
-func:claim_features = NIL(Session->:s, uint64:bits) never fails {
+// Add bits to a property, whatever the objects say.
+func:claim = NIL(Session->:s, uint32:kind, uint32:bits) never fails {
+    if (bits == 0u32) { pass NIL; }
     int64:at = 0i64;
-    while (at < s.properties.count && s.properties[at].kind < X86_FEATURE_1_AND) decreases s.properties.count - at {
-        at = at + 1i64;
+    while (at < s.properties.count && s.properties[at].kind < kind) decreases s.properties.count - at { at = at + 1i64; }
+    if (at == s.properties.count || s.properties[at].kind != kind) {
+        drop list_insert(@s.properties, at, Property{ kind: kind, value: 0u64 });
     }
-    if (at == s.properties.count || s.properties[at].kind != X86_FEATURE_1_AND) {
-        drop list_insert(@s.properties, at, Property{ kind: X86_FEATURE_1_AND, value: 0u64 });
-    }
-    s.properties[at].value = s.properties[at].value | bits;
+    s.properties[at].value = s.properties[at].value | (bits => uint64);
     pass NIL;
 };
 
-// For -z cet-report: say what's missing in an object, whose claims begin with `first`.
-func:report_features = NIL(Session->:s, InputFile->:f, List<Claim>->:claims, int64:first) never fails {
-    uint64:has = raw features_asked(s);
-    for (int64:i in first...claims.count) {
-        if ((<-claims)[i].kind == X86_FEATURE_1_AND) { has = has | (<-claims)[i].value; }
-    }
-    bool:ibt = (has & (FEATURE_IBT => uint64)) != 0u64;
-    bool:shstk = (has & (FEATURE_SHSTK => uint64)) != 0u64;
-    if (ibt && shstk) { pass NIL; }
-    string:what = is (ibt) : "SHSTK" : (is (shstk) : "IBT" : "IBT and SHSTK");
-    DiagSeverity:severity = is (s.opts.cet_report == CetReport.CetReportError) : DiagSeverity.Error : DiagSeverity.Warning;
-    discard(raw diag_record_as(s, LAY_NO_CET, severity, what, raw file_place(f.path, f.member)));
+func:report_missing = NIL(Session->:s, InputFile->:f, FeatureReport:how, string:what) never fails {
+    if (how == FeatureReport.FeatureReportNone || what.len == 0i64) { pass NIL; }
+    DiagSeverity:severity = is (how == FeatureReport.FeatureReportError) : DiagSeverity.Error : DiagSeverity.Warning;
+    discard(raw diag_record_as(s, LAY_NO_FEATURE, severity, what, raw file_place(f.path, f.member)));
     pass NIL;
+};
+
+// Say what's missing in an object, whose claims begin with `first`, if options ask for that:
+// -z cet-report and -z lam-report.
+func:report_features = NIL(Session->:s, InputFile->:f, List<Claim>->:claims, int64:first) never fails {
+    uint32:has = s.opts.features;
+    for (int64:i in first...claims.count) {
+        if ((<-claims)[i].kind == X86_FEATURE_1_AND) { has = has | ((<-claims)[i].value =>! uint32); }
+    }
+    bool:ibt = (has & X86_FEATURE_1_IBT) != 0u32;
+    bool:shstk = (has & X86_FEATURE_1_SHSTK) != 0u32;
+    string:cet = is (ibt && shstk) : "" : (is (ibt) : "SHSTK" : (is (shstk) : "IBT" : "IBT and SHSTK"));
+    drop report_missing(s, f, s.opts.cet_report, cet);
+    drop report_missing(s, f, s.opts.lam_u48_report, is ((has & X86_FEATURE_1_LAM_U48) != 0u32) : "" : "LAM_U48");
+    drop report_missing(s, f, s.opts.lam_u57_report, is ((has & X86_FEATURE_1_LAM_U57) != 0u32) : "" : "LAM_U57");
+    pass NIL;
+};
+
+// The instruction sets among the bits of a property, as names.
+func:isa_names = string(uint64:bits) never fails {
+    string:t = "";
+    if ((bits & (X86_ISA_1_BASELINE => uint64)) != 0u64) { t = string_concat(t, ", x86-64-baseline"); }
+    if ((bits & (X86_ISA_1_V2 => uint64)) != 0u64) { t = string_concat(t, ", x86-64-v2"); }
+    if ((bits & (X86_ISA_1_V3 => uint64)) != 0u64) { t = string_concat(t, ", x86-64-v3"); }
+    if ((bits & (X86_ISA_1_V4 => uint64)) != 0u64) { t = string_concat(t, ", x86-64-v4"); }
+    pass raw str_slice_safe(t, 2i64, t.len);
+};
+
+// -z isa-level-report: say what an object needs or uses, whose claims begin with `first`.
+func:report_isa = NIL(Session->:s, FileId:file, List<Claim>->:claims, int64:first) never fails {
+    if (s.again) { pass NIL; }
+    for (int64:i in first...claims.count) {
+        Claim:c = (<-claims)[i];
+        bool:needed = s.opts.tell_isa_needed && c.kind == X86_ISA_1_NEEDED;
+        if (!needed && !(s.opts.tell_isa_used && c.kind == X86_ISA_1_USED)) { continue; }
+        string:names = raw isa_names(c.value);
+        if (names.len == 0i64) { continue; }
+        string:line = string_concat(raw file_name_text(s, file), is (needed) : ": x86 ISA needed: " : ": x86 ISA used: ");
+        drop print_out(string_concat(line, string_concat(names, "\n")));
+    }
+    pass NIL;
+};
+
+// Whether the output says what its objects do about a property.
+func:is_for_output = bool(Session->:s, uint32:kind) never fails {
+    if (s.opts.mode == LinkMode.Relocatable) { pass true; }
+    if (kind == PROPERTY_1_NEEDED) { pass s.opts.indirect != IndirectAccess.IndirectNever; }
+    pass kind == X86_FEATURE_1_AND || kind == X86_ISA_1_NEEDED;
 };
 
 // Take the property notes from the inputs, which don't go out themselves, and decide on the
@@ -181,7 +211,8 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
             drop read_notes(s, at, at + (sec.sh_size =>! int64), objects, @claims);
             s.input_secs[i].discarded = true;
         }
-        if (s.opts.cet_report != CetReport.CetReportNone) { drop report_features(s, @f, @claims, before); }
+        drop report_features(s, @f, @claims, before);
+        drop report_isa(s, f.id, @claims, before);
     }
     List<SortItem>:sorted = raw list_init::<SortItem>(claims.count + 1i64);
     for (int64:i in 0i64...claims.count) {
@@ -193,19 +224,21 @@ pub func:combine_property_notes = NIL(Session->:s) never fails {
         int64:stop = first + 1i64;
         while (stop < sorted.count && sorted[stop].key == sorted[first].key) decreases sorted.count - stop { stop = stop + 1i64; }
         Property:p = raw join_claims(@claims, @sorted, first, stop, objects);
-        bool:goes_out = s.opts.mode == LinkMode.Relocatable || p.kind == X86_FEATURE_1_AND || p.kind == X86_ISA_1_NEEDED;
-        if (goes_out && p.value != 0u64) { drop list_push(@s.properties, p); }
+        if ((raw is_for_output(s, p.kind)) && p.value != 0u64) { drop list_push(@s.properties, p); }
         first = stop;
     }
     if (objects == 0i64 && s.opts.mode == LinkMode.Relocatable) {
         // It's all data (-b binary), which is in the way of none of these.
-        drop list_push(@s.properties, Property{ kind: X86_FEATURE_1_AND, value: (FEATURE_IBT | FEATURE_SHSTK) => uint64 });
+        drop claim(s, X86_FEATURE_1_AND, X86_FEATURE_1_IBT | X86_FEATURE_1_SHSTK);
     }
-    if ((raw features_asked(s)) != 0u64) { drop claim_features(s, raw features_asked(s)); }
+    drop claim(s, X86_FEATURE_1_AND, s.opts.features);
+    drop claim(s, X86_ISA_1_NEEDED, s.opts.isa_needed);
+    drop claim(s, PROPERTY_MEMORY_SEAL, is (s.opts.seal_memory) : 1u32 : 0u32);
+    drop claim(s, PROPERTY_1_NEEDED, is (s.opts.indirect == IndirectAccess.IndirectAlways) : PROPERTY_1_INDIRECT_ACCESS : 0u32);
     s.marked_stubs = s.opts.ibt_plt;
     for (int64:i in 0i64...s.properties.count) {
         Property:p = s.properties[i];
-        if (p.kind == X86_FEATURE_1_AND && (p.value & (FEATURE_IBT => uint64)) != 0u64) { s.marked_stubs = true; }
+        if (p.kind == X86_FEATURE_1_AND && (p.value & (X86_FEATURE_1_IBT => uint64)) != 0u64) { s.marked_stubs = true; }
     }
     pass NIL;
 };
@@ -222,9 +255,19 @@ pub func:property_note_size = uint64(Session->:s) never fails {
     pass n;
 };
 
+// Whether the image has an object or the address of a function that a library defines.
+func:takes_directly = bool(Session->:s) never fails {
+    for (int64:i in 0i64...s.needy_syms.count) {
+        Symbol->:g = @s.symbols[s.needy_syms[i].i - 1i64];
+        if (g.needs_copy || (g.canonical_plt && g.def == DefKind.SharedDef)) { pass true; }
+    }
+    pass false;
+};
+
 pub func:emit_property_note = NIL(Session->:s, uint8[]:img) never fails {
     if (!(raw has_made(s, Made.Property))) { pass NIL; }
     int64:at = raw made_pos(s, Made.Property);
+    bool:has_copies = s.opts.indirect == IndirectAccess.IndirectAsObjects && raw takes_directly(s);
     drop patch_u32(img, at, 4u32);
     drop patch_u32(img, at + 4i64, ((raw property_note_size(s)) - 16u64) =>! uint32);
     drop patch_u32(img, at + 8i64, NT_GNU_PROPERTY_TYPE_0);
@@ -235,6 +278,7 @@ pub func:emit_property_note = NIL(Session->:s, uint8[]:img) never fails {
         int64:size = raw value_size(raw rule_for(p.kind));
         drop patch_u32(img, at, p.kind);
         drop patch_u32(img, at + 4i64, size =>! uint32);
+        if (p.kind == PROPERTY_1_NEEDED && has_copies) { p.value = p.value & (~(PROPERTY_1_INDIRECT_ACCESS => uint64)); }
         if (size == 4i64) { drop patch_u32(img, at + 8i64, p.value =>! uint32); }
         if (size == 8i64) { drop patch_u64(img, at + 8i64, p.value); }
         at = at + ((raw property_size(p.kind)) =>! int64);

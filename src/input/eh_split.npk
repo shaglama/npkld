@@ -50,6 +50,18 @@ pub func:eh_enc_supported = bool(uint8:enc, bool:allow_indirect) pure never fail
     pass (raw eh_enc_size(enc)) > 0i64;
 };
 
+// Whether a pointer is stored as an address, in 4 bytes or 8.
+pub func:eh_holds_address = bool(uint8:enc) pure never fails {
+    if (enc == DW_EH_PE_OMIT || (enc & 070hexu8) != 0u8) { pass false; }
+    pass (raw eh_enc_size(enc)) >= 4i64;
+};
+
+// The format that has the distance to the same place instead, in as many bytes.
+pub func:eh_as_distance = uint8(uint8:enc) pure never fails {
+    uint8:size = is ((raw eh_enc_size(enc)) == 4i64) : DW_EH_PE_SDATA4 : DW_EH_PE_SDATA8;
+    pass (enc & DW_EH_PE_INDIRECT) | DW_EH_PE_PCREL | size;
+};
+
 func:read_uleb = uint64(Session->:s, BinCursor:c, uint64->:off) {
     uint64:res = 0u64;
     uint64:shift = 0u64;
@@ -123,6 +135,15 @@ func:find_cie = int64(Session->:s, int64:first, uint64:off) never fails {
     pass 0i64 - 1i64;
 };
 
+// Where an FDE that ends at `stop` has the pointer to its language data, or 0 if it has none.
+// Its augmentation data begins with it, and stands at `at`.
+func:find_lsda = uint64(Session->:s, BinCursor:cur, EhCie:cie, uint64:at, uint64:stop) {
+    if (cie.lsda_enc == DW_EH_PE_OMIT || at >= stop) { pass 0u64; }
+    uint64:p = at;
+    uint64:length = relay read_uleb(s, cur, @p);
+    pass is (length > 0u64 && p < stop && length <= (stop - p)) : p : 0u64;
+};
+
 func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
     InputSec->:sec = @s.input_secs[sec_id.i - 1i64];
     InputFile:f = s.files[sec.file.i - 1i64];
@@ -156,8 +177,8 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             hdr_sz = 12u64;
             body_len = relay cur_u64(s, cur, off + 4u64);
         }
-        uint64:total_len = hdr_sz + body_len;
-        if (body_len < 4u64 || total_len > (sz - rec_start)) {
+        uint64:total_len = hdr_sz +% body_len;
+        if (body_len < 4u64 || body_len > sz || total_len > (sz - rec_start)) {
             discard(raw diag_record(s, EHF_DAMAGED, "record extends past .eh_frame end", sp));
             pass false;
         }
@@ -210,6 +231,9 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             uint8:fde_enc = DW_EH_PE_ABSPTR;
             uint8:lsda_enc = DW_EH_PE_OMIT;
             uint8:pers_enc = DW_EH_PE_OMIT;
+            uint64:fde_enc_at = 0u64;
+            uint64:lsda_enc_at = 0u64;
+            uint64:pers_enc_at = 0u64;
             int64:pers_rel = 0i64 - 1i64;
 
             bool:unsupported_aug = false;
@@ -227,6 +251,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                         uint8:ac = relay cur_u8(s, cur, aug_start + ai);
                         if (ac == 82u8) { // 'R'
                             fde_enc = relay cur_u8(s, cur, p);
+                            fde_enc_at = p;
                             p = p + 1u64;
                             if (!(raw eh_enc_supported(fde_enc, false))) {
                                 discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'R' FDE encoding", sp));
@@ -236,6 +261,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                             }
                         } else if (ac == 76u8) { // 'L'
                             lsda_enc = relay cur_u8(s, cur, p);
+                            lsda_enc_at = p;
                             p = p + 1u64;
                             if (!(raw eh_enc_supported(lsda_enc, false))) {
                                 discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'L' LSDA encoding", sp));
@@ -245,6 +271,7 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
                             }
                         } else if (ac == 80u8) { // 'P'
                             pers_enc = relay cur_u8(s, cur, p);
+                            pers_enc_at = p;
                             p = p + 1u64;
                             if (!(raw eh_enc_supported(pers_enc, true))) {
                                 discard(raw diag_record(s, EHF_UNSUPPORTED_AUG, "unsupported 'P' personality encoding", sp));
@@ -280,9 +307,10 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
             int64:cidx = s.eh_cies.count;
             drop list_push(@s.eh_cies, EhCie{
                 idx: cidx, sec: sec_id, offset: rec_start, length: total_len,
-                is_64bit_len: is64, fde_enc: fde_enc, lsda_enc: lsda_enc,
+                is_64bit_len: is64, fde_enc: fde_enc, lsda_enc: lsda_enc, pers_enc: pers_enc,
+                fde_enc_at: fde_enc_at, lsda_enc_at: lsda_enc_at, pers_enc_at: pers_enc_at,
                 pers_rel: pers_rel,
-                first_rel: first_rel, rel_count: rel_count, live: false,
+                first_rel: first_rel, rel_count: rel_count, live: false, loose: false,
                 canon_cie: cidx, out_offset: 0u64
             });
         } else {
@@ -335,17 +363,12 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
 
             // Optional LSDA pointer relocation, behind the start and the length of the range.
             SecId:lsec = NO_SEC;
-            if (cie.lsda_enc != DW_EH_PE_OMIT) {
-                uint64:aug_p = init_loc_off + ((enc_sz * 2i64) =>! uint64);
-                if (aug_p < rec_end) {
-                    uint64:alen = relay read_uleb(s, cur, @aug_p);
-                    if (alen > 0u64 && (aug_p + alen) <= rec_end) {
-                        int64:lrel = raw find_reloc_at(s, sec, sorted, aug_p);
-                        if (lrel >= 0i64) {
-                            InputReloc:lrl = raw reloc_get(s, sec, lrel);
-                            lsec = s.input_syms[f.first_sym + lrl.sym_index].sec;
-                        }
-                    }
+            uint64:lsda_at = relay find_lsda(s, cur, cie, init_loc_off + ((enc_sz * 2i64) =>! uint64), rec_end);
+            if (lsda_at > 0u64) {
+                int64:lrel = raw find_reloc_at(s, sec, sorted, lsda_at);
+                if (lrel >= 0i64) {
+                    InputReloc:lrl = raw reloc_get(s, sec, lrel);
+                    lsec = s.input_syms[f.first_sym + lrl.sym_index].sec;
                 }
             }
 
@@ -360,6 +383,24 @@ func:split_eh_sec_inner = bool(Session->:s, SecId:sec_id) {
         off = rec_end;
     }
     pass true;
+};
+
+// Where the pointers of an FDE are in its section: to its code, and to its language data, or 0.
+#[derive(Copy)]
+pub struct:FdePointers = {
+    uint64:start;
+    uint64:lsda;
+};
+
+pub func:fde_pointers = FdePointers(Session->:s, EhFde->:fde) never fails {
+    InputSec->:sec = @s.input_secs[fde.sec.i - 1i64];
+    BinCursor:cur = raw cursor_of(s.files[sec.file.i - 1i64].data_off + (sec.sh_offset =>! int64), sec.sh_size =>! int64);
+    EhCie:cie = s.eh_cies[fde.cie_idx];
+    uint64:start = fde.offset + (is (fde.is_64bit_len) : 16u64 : 8u64);
+    uint64:behind = start + (((raw eh_enc_size(cie.fde_enc)) * 2i64) =>! uint64);
+    Result<uint64>:lsda = find_lsda(s, cur, cie, behind, fde.offset + fde.length);
+    if (lsda.is_error) { pass FdePointers{ start: start, lsda: 0u64 }; }
+    pass FdePointers{ start: start, lsda: lsda.value };
 };
 
 pub func:split_eh_frame_section = bool(Session->:s, SecId:sec_id) never fails {

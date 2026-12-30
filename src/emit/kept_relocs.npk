@@ -18,6 +18,7 @@ use "../contracts/elf_raw.npk".*;
 use "../contracts/diag_catalog.npk".*;
 use "../contracts/ir_link.npk".*;
 use "../contracts/session.npk".*;
+use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "../input/reloc_view.npk".*;
 use "../layout/made_secs.npk".*;
@@ -145,7 +146,10 @@ func:drop_reloc = bool(Session->:s, KeptRelocs->:o, InputSec->:sec, int64:ri, St
     InputReloc:rel = raw reloc_get(s, sec, ri);
     bool:loaded = (sec.sh_flags & SHF_ALLOC) != 0u64;
     if (s.opts.mode != LinkMode.Relocatable || o.writes || rel.r_type == R_X86_64_NONE) { pass true; }
-    if (loaded && !(raw may_miss_its_code(s, sec))) { pass raw bad_reloc(s, sec, ri, REL_DISCARDED, ""); }
+    if (loaded && !(raw may_miss_its_code(s, sec))) {
+        discard(raw bad_reloc(s, sec, ri, REL_DISCARDED, ""));
+        if (!(raw is_forgiven(s, REL_DISCARDED))) { pass false; }
+    }
     drop list_push(@o.marks, Mark{ out: part.out, offset: rel.r_offset +% part.shift, width: raw reloc_width(rel.r_type),
                                    value: is (loaded) : 0u64 : (raw debug_tombstone(s, sec)) });
     pass true;

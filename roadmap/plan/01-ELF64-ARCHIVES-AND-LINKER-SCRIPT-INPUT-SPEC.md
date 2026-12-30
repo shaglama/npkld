@@ -22,6 +22,7 @@ Every read goes through `BinCursor`, which checks an offset and a length against
 - An object with no sections is refused. A shared library is read through its section headers; one without them (`sstrip`) is refused by name.
 - Limits: an alignment is a power of two up to 256 MiB, and a NOBITS section or a common symbol has at most 2⁴⁷ bytes. Relocations are `SHT_RELA`, and one table belongs to one section; `SHT_REL` is refused.
 - An object that holds nothing but code for link-time optimization, which is LLVM's bitcode or has GCC's symbol `__gnu_lto_slim`, is refused as such (`NPKLD-ELF-011`). One with ordinary code beside it is an ordinary object.
+- Libraries that an object names itself are inputs too (§1.8).
 - `.sframe` tables are left out: they can't be joined by putting one behind the other, and `.eh_frame` says the same. So is `.note.gnu.build-id`, which identifies the input: a program would have two of them, and debuggers take the first.
 - Symbol, string and relocation tables are about the object and never contents, whatever their flags say.
 - Fixtures: 65,279, 65,280 and 65,281 sections; a name table at index 65,279 and 65,280; a symbol in section 65,280; each table missing or one entry short.
@@ -70,6 +71,12 @@ The file has to be `ET_EXEC`, since only then the values are addresses (`NPKLD-E
 
 Such a definition is weaker than any other in an object, a script or an option, in every order, and stronger than those of shared libraries. The first of several files counts. The names of doc 02 §1.6 are never taken from there, as `npkld` defines them itself. With `-r`, only the names that something refers to are written.
 
+### 1.8 Libraries that objects ask for (`src/input/asked_libs.npk`)
+
+A section of the type `SHT_LLVM_DEPENDENT_LIBRARIES` (`0x6FFF4C04`), which Clang calls `.deplibs`, has names with a zero byte behind each. They are looked up when all inputs of the command line and the archive members they need are there, each name once, in the order of the objects: first as `-lNAME` would do it, then as a file NAME in the directories of `-L` or here. A name that leads nowhere is `NPKLD-CLI-005`. `-Bstatic` and `--as-needed` hold as they do at the end of the command line. What is found this way can take members and ask for more libraries in turn.
+
+A section that goes with a dropped group asks for nothing. With `-r` the names stay in the object, and with `--no-dependent-libraries` nobody looks at them.
+
 ## 2. Archives (`src/input/archive.npk`)
 
 ### 2.1 Reading
@@ -77,7 +84,7 @@ Such a definition is weaker than any other in an object, a script or an option, 
 - Members begin at even offsets, behind a 60-byte header that ends in `` `\n``. Sizes and offsets are decimal; anything else in the field is an error.
 - `!<arch>\n` with `/` (32-bit, big-endian) or `/SYM64/` (64-bit) as the index, told apart by that member's **name**. A small archive may have a 64-bit index.
 - `//` holds long names, ended by `/\n`; `/123` points into it. BSD's `#1/len` puts the name before the data, inside the member's size; a BSD index `__.SYMDEF` or `__.SYMDEF SORTED` is refused with advice to run `ranlib`.
-- Thin archives (`!<thin>\n`): index and name table are inside, members are paths relative to the archive's directory, opened with `nfs.open_beneath`. A name that leaves the directory is refused (`NPKLD-ARC-004`); a member that isn't there is an input that can't be read (`NPKLD-CLI-004`).
+- Thin archives (`!<thin>\n`): index and name table are inside, members are paths, relative to the archive's directory or whole ones. A member that isn't there is an input that can't be read (`NPKLD-CLI-004`). `/12:78` is a member of another archive: its path is at 12 in the table of names, and the member's header at 78 in that archive.
 - An archive with objects and no index is an error, not an empty archive. With `--whole-archive` it doesn't matter, as nobody asks the index.
 - An archive that's named again isn't read again. What it can give has been a candidate since the first time.
 

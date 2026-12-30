@@ -1,5 +1,6 @@
-// --package-metadata: the note in which distributions say which package a program
-// belongs to, as JSON.
+// What options want to have said about where the output comes from. --package-metadata: the note
+// in which distributions say which package a program belongs to, as JSON. --enable-linker-version:
+// a string in .comment, where compilers have theirs.
 
 mod:package_note;
 
@@ -7,6 +8,7 @@ use "../contracts/elf64_spec.npk".*;
 use "../contracts/elf_raw.npk".*;
 use "../contracts/session.npk".*;
 use "../io/cursor.npk".*;
+use "../io/diag_json.npk".*;
 use "../io/region.npk".*;
 use "./made_secs.npk".*;
 
@@ -14,6 +16,17 @@ pub func:package_note_size = uint64(Session->:s) never fails {
     int64:n = s.opts.package_metadata.count;
     if (n == 0i64) { pass 0u64; }
     pass 16u64 + (raw align_up((n + 1i64) =>! uint64, 4u64));
+};
+
+// With the zero at the end. A script says itself where it's to stand, with LINKER_VERSION.
+pub func:signature_size = uint64(Session->:s) never fails {
+    pass is (s.opts.sign && !(raw has_own_layout(s))) : (((raw signature()).len + 1i64) =>! uint64) : 0u64;
+};
+
+pub func:emit_signature = NIL(Session->:s, uint8[]:img) never fails {
+    if (!(raw has_made(s, Made.Comment))) { pass NIL; }
+    drop bytes_put_string(img, raw made_pos(s, Made.Comment), raw signature());
+    pass NIL;
 };
 
 pub func:emit_package_note = NIL(Session->:s, uint8[]:img) never fails {
